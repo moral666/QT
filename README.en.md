@@ -83,6 +83,7 @@ The design accepts more relays. The relay-to-relay protocol is in section 25 of 
 **Next:**
 
 - Distribution through Google Play and the App Store (for now, the app is available by invitation). Already prepared: [`docs/google-play.md`](docs/google-play.md).
+- Accounts and queued messages stored encrypted on disk instead of in memory, to hold far more accounts (goal: 500,000 registered). Not implemented yet.
 
 **Stages:** *closed testing* (0.9.x) → invitation-only *early access* since 1.0.0 (now on 1.1.0) → Google Play and the App Store. The full plan is in [`ROADMAP.md`](ROADMAP.md).
 

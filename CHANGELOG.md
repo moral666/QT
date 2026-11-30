@@ -1,10 +1,17 @@
 # Changelog
 
 Formato inspirado em [Keep a Changelog](https://keepachangelog.com/).
-Datas aproximadas: este projeto ainda não segue versionamento semântico
-formal (não há releases numeradas ainda, ver `ROADMAP.md`).
+Datas aproximadas. As entradas com mudanças nas apps ou nos relays indicam o número
+da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## [Não lançado]
+
+### 30 de novembro de 2026: o que vem a seguir no site e na documentação (sem mudanças nas apps nem nos relays)
+
+- **Site:** a janela "O que vem a seguir" passa a referir a capacidade para 500 mil contas,
+  guardadas cifradas em disco (nas dez línguas).
+- **Documentação:** README (PT e EN) e `ROADMAP.md` com o plano das contas no disco (ainda não
+  implementado); correção da nota inicial deste ficheiro sobre a numeração das versões.
 
 ### 26 de novembro de 2026: site e documentação revistos (sem mudanças nas apps nem nos relays)
 

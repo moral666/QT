@@ -83,6 +83,7 @@ O desenho aceita mais relays. O protocolo entre relays está na secção 25 de [
 **A seguir:**
 
 - Distribuição pela Google Play e pela App Store (por agora, a app chega por convite). Já preparado: [`docs/google-play.md`](docs/google-play.md).
+- Contas e mensagens à espera guardadas cifradas em disco, em vez de na memória, para caberem muito mais contas (objetivo: 500 mil registadas). Ainda não implementado.
 
 **Etapas:** *testes fechados* (0.9.x) → *acesso antecipado* por convite, desde a 1.0.0 (agora, na 1.1.0) → Google Play e App Store. O plano completo está em [`ROADMAP.md`](ROADMAP.md).
 

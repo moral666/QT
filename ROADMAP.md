@@ -116,6 +116,10 @@ seguir.
 - [ ] **Federação, a seguir:** mais relays na Europa; mudar uma conta de relay; continuar
   a receber quando o relay de casa da conta está em baixo (hoje fica à espera que
   volte, a não ser que se recupere a conta no outro com as 12 palavras, desde a 1.1.0)
+- [ ] **Contas no disco:** passar as contas, as chaves públicas e as mensagens à espera da
+  memória (Redis) para bases de dados cifradas (SQLCipher) num disco cifrado, por fases e sem
+  mudanças nas apps. Objetivo: 500 mil contas registadas nos dois relays, com 40 GB por
+  servidor. Estudado a 30/11/2026; ainda não implementado.
 - [ ] **Grupos maiores:** os grupos atuais (até 10 pessoas) enviam uma cópia
   cifrada a cada membro; para grupos grandes faz sentido Sender Keys ou MLS
 
