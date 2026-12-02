@@ -7,6 +7,9 @@
     <uses-sdk tools:overrideLibrary="androidx.core.telecom" />
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Saber quando a rede muda (Wi-Fi <-> dados moveis), para religar ja ao relay. Normal,
+         dada ao instalar (as videochamadas ja a usavam). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Mensagens de voz (ate 10 s): pedida so quando se carrega no microfone. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Notificacoes (Android 13+): "Tens mensagens novas", sem conteudo. Pedida uma vez. -->

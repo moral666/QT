@@ -73,6 +73,8 @@ actor RelayLink {
     /// Para ligar e para escrever na ligacao: cifrar e enviar tem de ser pela mesma ordem.
     private let lock = AsyncLock()
     private var conn: Conn?
+    /// O socket de uma ligacao que ainda esta a abrir (ver `reset`).
+    private var connecting: URLSessionWebSocketTask?
     /// Terminada de vez (`shutdown`): nao volta a ligar, os pedidos falham logo.
     private var shut = false
 
@@ -205,6 +207,14 @@ actor RelayLink {
 
     func close() { close(conn) }
 
+    /// A rede mudou (1.1.2): a ligacao ficou presa a anterior. Corta-a ja, e tambem uma que
+    /// estivesse a meio de abrir. Os pedidos por responder falham (quem pode repetir, repete) e o
+    /// pedido seguinte abre uma ligacao nova. Ao contrario de `shutdown`, continua a poder ligar.
+    func reset() {
+        connecting?.cancel(with: .goingAway, reason: nil)
+        close()
+    }
+
     /// Fecha de vez: um pedido a meio (ou que chegue depois) nao volta a ligar.
     func shutdown() {
         shut = true
@@ -290,6 +300,8 @@ actor RelayLink {
         let ws = session.webSocketTask(with: u)
         ws.maximumMessageSize = 4 * 1024 * 1024
         ws.resume()
+        connecting = ws
+        defer { connecting = nil }
         let c = Conn(ws: ws, noise: noise)
         do {
             // Handshake Noise XX: write, read, write

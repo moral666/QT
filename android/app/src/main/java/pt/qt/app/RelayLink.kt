@@ -51,6 +51,8 @@ class RelayLink(
     /** Para ligar e para escrever na ligacao: cifrar e enviar tem de ser pela mesma ordem. */
     private val sendLock = Mutex()
     @Volatile private var conn: Conn? = null
+    /** A ligacao que ainda esta a abrir (ver [reset]). */
+    @Volatile private var connecting: Conn? = null
     /** Terminada de vez ([shutdown]): nao volta a ligar, os pedidos falham logo. */
     @Volatile private var shut = false
 
@@ -84,6 +86,12 @@ class RelayLink(
             }
             for (d in all) d.completeExceptionally(e)
             inbox.close(e)
+        }
+
+        /** Corta sem o fecho do WebSocket (numa rede morta nunca havia resposta). */
+        fun drop() {
+            ws.cancel()
+            fail(IOException("a rede mudou"))
         }
 
         /** Junta pedidos a fila; falha se a ligacao ja acabou. */
@@ -177,6 +185,18 @@ class RelayLink(
 
     fun close() = close(conn)
 
+    /**
+     * A rede mudou (1.1.2): a ligacao ficou presa a anterior. Corta-a ja, e tambem uma que
+     * estivesse a meio de abrir. Os pedidos por responder falham (quem pode repetir, repete) e o
+     * pedido seguinte abre uma ligacao nova. Ao contrario de [shutdown], continua a poder ligar.
+     */
+    fun reset() {
+        connecting?.drop()
+        val c = conn ?: return
+        c.drop()
+        close(c)
+    }
+
     /** Fecha esta ligacao (se ainda for a atual, deixa de o ser). Os pedidos por responder falham. */
     private fun close(c: Conn?) {
         if (c == null) return
@@ -229,6 +249,7 @@ class RelayLink(
         }
         val ws = http.newWebSocket(Request.Builder().url(url).build(), listener)
         c.ws = ws
+        connecting = c
         try {
             // Handshake Noise XX: write, read, write
             withTimeout(HANDSHAKE_MS) {
@@ -255,6 +276,8 @@ class RelayLink(
             runCatching { ws.cancel() }; inbox.close()
             runCatching { noise.close() }   // ligacao falhada: liberta ja a sessao Noise
             throw e
+        } finally {
+            connecting = null
         }
     }
 

@@ -268,6 +268,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var transferJob: Job? = null
     /** "Ha anexos para enviar/descarregar": acorda o ciclo de transferencias. */
     private val transferKick = Channel<Unit>(Channel.CONFLATED)
+    /** "A rede mudou": a rececao nao espera pelos POLL_MS (ver [awaitRetry]). */
+    private val networkKick = Channel<Unit>(Channel.CONFLATED)
+    /** Para de vigiar a rede (ver [NetworkWatch]). */
+    private var stopNetworkWatch: (() -> Unit)? = null
     /** Chave da lista de contactos; so existe em memoria com a base de dados aberta. */
     private val contactsKey: ByteArray? get() = SealerCore.contactsKey()
     /** Chave do armazenamento a espera do BiometricPrompt para ativar a biometria. */
@@ -404,6 +408,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // Este ecra passa a ser o dono do nucleo (um ecra antigo que acabe ja nao o fecha).
         SealerCore.uiOwner = this
         SystemCalls.listener = systemCalls
+        stopNetworkWatch = NetworkWatch.start(app) { onNewNetwork() }
         ImagePrep.cleanCache(app)
         io { openStorage() }
         presenceJob = viewModelScope.launch(Dispatchers.IO) { presenceLoop() }
@@ -2605,6 +2610,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (changed) refreshViews(client)
     }
 
+    // ----------------------------------------------------------------- mudanca de rede
+
+    /**
+     * O telemovel passou a usar outra rede, ou voltou a ter rede (1.1.2): larga a ligacao ao relay,
+     * presa a anterior, e religa ja, sem esperar pelo ping (podia levar dezenas de segundos).
+     */
+    private fun onNewNetwork() {
+        // Sem ligacao (segundo plano, bloqueada, sem identidade): nao ha nada para religar.
+        val l = link ?: return
+        Log.d(TAG, "rede mudou: a religar ao relay")
+        l.reset()
+        networkKick.trySend(Unit)   // a rececao volta ja, e com ela a outbox
+        transferKick.trySend(Unit)  // anexos a meio retomam
+    }
+
+    /** Pausa entre tentativas de receber, que acaba logo se a rede mudar. */
+    private suspend fun awaitRetry() {
+        withTimeoutOrNull(POLL_MS) { networkKick.receive() }
+    }
+
     // --------------------------------------------------------------------- receber
 
     /**
@@ -2629,7 +2654,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             first = null
             interrupted = false
             val w = link
-            if (w == null || SystemClock.elapsedRealtime() < waitBlockedUntil) { delay(POLL_MS); continue }
+            if (w == null || SystemClock.elapsedRealtime() < waitBlockedUntil) { awaitRetry(); continue }
             try {
                 val t0 = SystemClock.elapsedRealtime()
                 when (val r = w.request(client.relayRequestWait(WAIT_SECONDS.toUInt()), WAIT_TIMEOUT_MS)) {
@@ -2652,14 +2677,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             delivery("Entrega imediata: o relay não a suporta; a verificar de 3 em 3 s")
                         } else {
                             delivery("Entrega imediata: erro do relay (${r.reason})")
-                            delay(POLL_MS)
+                            awaitRetry()
                         }
                         Log.w(TAG, "espera recusada pelo relay: ${r.reason}")
                     }
                     else -> {
                         delivery("Entrega imediata: resposta inesperada (${r.describe()})")
                         Log.w(TAG, "espera: resposta inesperada ${r.describe()}")
-                        delay(POLL_MS)
+                        awaitRetry()
                     }
                 }
             } catch (e: CancellationException) {
@@ -2668,7 +2693,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // Sem rede ou relay em baixo: tenta de novo (e pergunta entretanto).
                 delivery("Entrega imediata falhou: ${e.safeMsg()}")
                 Log.w(TAG, "espera falhou: ${e.javaClass.simpleName}: ${e.safeMsg()}")
-                delay(POLL_MS)
+                awaitRetry()
             }
         }
     }
@@ -3467,6 +3492,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        stopNetworkWatch?.invoke()
+        stopNetworkWatch = null
         val owner = SealerCore.uiOwner === this
         if (owner) SealerCore.uiOwner = null
         if (SystemCalls.listener === systemCalls) SystemCalls.listener = null

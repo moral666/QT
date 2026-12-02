@@ -225,6 +225,11 @@ final class AppModel: ObservableObject {
     private var poller: Task<Void, Never>?
     private var transferTask: Task<Void, Never>?
     private var transferKick: AsyncStream<Void>.Continuation?
+    /// Avisa quando o iPhone muda de rede.
+    private let networkWatch = NetworkWatch()
+    /// A pausa entre tentativas de receber; uma mudanca de rede acaba com ela (ver `awaitRetry`).
+    private var retryPause: Task<Void, Never>?
+    private var retryNow = false
     private let flushLock = AsyncLock()
     private let receiveLock = AsyncLock()
     /// Quando a app foi para segundo plano (relogio monotono).
@@ -304,6 +309,9 @@ final class AppModel: ObservableObject {
         AppFiles.cleanTemporary()
         Task { await openStorage() }
         presenceTask = Task { [weak self] in await self?.presenceLoop() }
+        networkWatch.start { [weak self] in
+            Task { @MainActor in self?.onNewNetwork() }
+        }
     }
 
     // ================================================================ armazenamento
@@ -2451,6 +2459,36 @@ final class AppModel: ObservableObject {
 
     // ================================================================ receber
 
+    /// O iPhone passou a usar outra rede, ou voltou a ter rede (1.1.2): larga a ligacao ao relay,
+    /// presa a anterior, e religa ja, sem esperar que o pedido em curso esgote o tempo.
+    private func onNewNetwork() {
+        // Sem ligacao (segundo plano, bloqueada, sem identidade): nao ha nada para religar.
+        guard let l = link else { return }
+        log("SealerRelay", "rede mudou: a religar ao relay")
+        Task {
+            await l.reset()
+            retryNow = true          // a rececao volta ja, e com ela a outbox
+            retryPause?.cancel()
+            kickTransfers()          // anexos a meio retomam
+        }
+    }
+
+    /// Pausa entre tentativas de receber, que acaba logo se a rede mudar.
+    private func awaitRetry() async {
+        if !retryNow {
+            let pause: Task<Void, Never> = Task {
+                _ = try? await Task.sleep(nanoseconds: Self.pollSeconds * 1_000_000_000)
+            }
+            retryPause = pause
+            await withTaskCancellationHandler {
+                await pause.value
+            } onCancel: {
+                pause.cancel()
+            }
+        }
+        retryNow = false
+    }
+
     private func receiveLoop(_ client: QtClient) async {
         var waitBlockedUntil: Double = 0
         var first: [RelayDelivered]?
@@ -2462,7 +2500,7 @@ final class AppModel: ObservableObject {
             first = nil
             interrupted = false
             guard let w = link, monotonicSeconds() >= waitBlockedUntil else {
-                try? await Task.sleep(nanoseconds: Self.pollSeconds * 1_000_000_000)
+                await awaitRetry()
                 continue
             }
             do {
@@ -2484,16 +2522,16 @@ final class AppModel: ObservableObject {
                     if reason == Self.relayUnknownRequest {
                         waitBlockedUntil = monotonicSeconds() + Self.waitRetrySeconds
                     } else {
-                        try? await Task.sleep(nanoseconds: Self.pollSeconds * 1_000_000_000)
+                        await awaitRetry()
                     }
                     log("SealerRelay", "espera recusada pelo relay: \(reason)")
                 default:
-                    try? await Task.sleep(nanoseconds: Self.pollSeconds * 1_000_000_000)
+                    await awaitRetry()
                 }
             } catch {
                 if Task.isCancelled { return }
                 log("SealerRelay", "espera falhou: \(safeMessage(error))")
-                try? await Task.sleep(nanoseconds: Self.pollSeconds * 1_000_000_000)
+                await awaitRetry()
             }
         }
     }

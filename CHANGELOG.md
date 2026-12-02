@@ -6,6 +6,20 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## [Não lançado]
 
+### 2 de dezembro de 2026: versão 1.1.2 (Android e iPhone 1.1.2, build 81): religar quando a rede muda
+
+Só mudam as apps. Os relays, o protocolo e o site ficam iguais; as versões anteriores continuam a
+funcionar.
+
+- **Mudança de rede:** ao passar de Wi-Fi para dados móveis (ou o contrário), ou quando a rede volta,
+  a app larga logo a ligação antiga ao relay e abre uma nova. Antes só dava por isso quando o pedido
+  em curso esgotava o tempo ou o ping falhava.
+- **O que retoma logo:** a receção, as mensagens por enviar e os anexos a meio. A pausa de 3 segundos
+  entre tentativas acaba assim que a rede volta.
+- **Android:** `NetworkWatch.kt`, `RelayLink.reset`; teste `NetworkTrackerTest`. A permissão
+  `ACCESS_NETWORK_STATE` passa a estar escrita no manifesto.
+- **iPhone:** `Network/NetworkWatch.swift` e `RelayLink.reset`.
+
 ### 30 de novembro de 2026: o que vem a seguir no site e na documentação (sem mudanças nas apps nem nos relays)
 
 - **Site:** a janela "O que vem a seguir" passa a referir a capacidade para 500 mil contas,
