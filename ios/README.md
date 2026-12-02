@@ -1,4 +1,4 @@
-# SEALER para iPhone (0.9.33)
+# SEALER para iPhone (1.1.2)
 
 **Testada a 0.9.15** (20/10/2026) com a app Android 0.9.16, sem erros: contactos, QR, partilha do
 ID, menus, mensagens de texto e voz, GIFs, ficheiros, bloquear, apagar conversas e chamadas
@@ -33,6 +33,7 @@ falam entre si pelo mesmo relay.
 | `Profile.kt`                  | `Views/MediaSupport.swift` (`ProfilePhoto`) e `Views/CallScreen.swift` (`ProfilePhotoSheet`) |
 | `Lang.kt` + `res/values*/strings.xml` | `App/Lang.swift` + `Resources/*.lproj` (gerados)   |
 | `RelayLink.kt`                | `Network/RelayLink.swift`                                  |
+| `NetworkWatch.kt`             | `Network/NetworkWatch.swift`: religar quando a rede muda   |
 | `Qr.kt` (ZXing)               | `Views/QrViews.swift` (câmara do sistema, sem bibliotecas) |
 | `BuildConfig` (gradle)        | `Configs/*.xcconfig` → `Info.plist` → `App/Config.swift`   |
 

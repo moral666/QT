@@ -1,6 +1,6 @@
 # Referência da API FFI (`qt_ffi`, UniFFI)
 
-Índice da API que as apps Android e iPhone usam (1.1.0). O crate `qt_ffi` expõe só `bytes`,
+Índice da API que as apps Android e iPhone usam (1.1.2). O crate `qt_ffi` expõe só `bytes`,
 `string`, records, enums e erros; nenhuma estrutura interna do Rust passa para as apps. Em Kotlin
 e Swift os nomes ficam em camelCase (`create_identity` → `createIdentity`). As chamadas são
 síncronas e *thread-safe*: as apps correm-nas fora da thread da interface.

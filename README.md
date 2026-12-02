@@ -4,7 +4,7 @@
 
 **SEALER** é um mensageiro privado: sem número de telefone, sem email, com cifra ponta a ponta e proteção pós-quântica. **QT** é o nome do protocolo e deste repositório.
 
-**Estado:** versão **1.1.0** para Android e iPhone, em acesso antecipado por convite, com dois relays em federação na União Europeia (Estocolmo e Espanha). A seguir: Google Play e App Store.
+**Estado:** versão **1.1.2** para Android e iPhone, em acesso antecipado por convite, com dois relays em federação na União Europeia (Estocolmo e Espanha). A seguir: Google Play e App Store.
 
 [Read this in English →](README.en.md)
 
@@ -77,7 +77,7 @@ O desenho aceita mais relays. O protocolo entre relays está na secção 25 de [
 - Todo o núcleo em Rust (criptografia, transporte, servidor, armazenamento e ponte para as apps), com a suite de testes a passar.
 - Dois relays em federação na AWS: `wss://relay.sealerapp.com` (Estocolmo) e `wss://relay-es.sealerapp.com` (Espanha), cada um com o Redis só em `127.0.0.1` e protegido por ACL.
 - App Android *release* assinada, em três Samsung e no emulador.
-- **Em telemóveis reais, Android e iPhone, ao longo das versões até à 1.0.0 (e na 1.1.0 no Android):** contactos (adicionar, apagar, código QR, partilhar o ID), mensagens de texto e de voz, GIFs, ficheiros, bloquear contactos, apagar conversas, chamadas de voz entre Androids, entre Android e iPhone e entre iPhones, chamadas de grupo, bloqueio da app, recuperação da conta com as 12 palavras e as dez línguas, árabe incluído. A app iPhone é compilada e testada num Mac.
+- **Em telemóveis reais, Android e iPhone, ao longo das versões até à 1.0.0 (e na 1.1.0 e na 1.1.2 no Android):** contactos (adicionar, apagar, código QR, partilhar o ID), mensagens de texto e de voz, GIFs, ficheiros, bloquear contactos, apagar conversas, chamadas de voz entre Androids, entre Android e iPhone e entre iPhones, chamadas de grupo, bloqueio da app, recuperação da conta com as 12 palavras e as dez línguas, árabe incluído. A app iPhone é compilada e testada num Mac.
 - Teste de campo com cinco aparelhos em três plataformas e envios contínuos: nenhuma mensagem perdida ([`docs/field-tests.md`](docs/field-tests.md)).
 
 **A seguir:**
@@ -85,7 +85,7 @@ O desenho aceita mais relays. O protocolo entre relays está na secção 25 de [
 - Distribuição pela Google Play e pela App Store (por agora, a app chega por convite). Já preparado: [`docs/google-play.md`](docs/google-play.md).
 - Contas e mensagens à espera guardadas cifradas em disco, em vez de na memória, para caberem muito mais contas (objetivo: 500 mil registadas). Ainda não implementado.
 
-**Etapas:** *testes fechados* (0.9.x) → *acesso antecipado* por convite, desde a 1.0.0 (agora, na 1.1.0) → Google Play e App Store. O plano completo está em [`ROADMAP.md`](ROADMAP.md).
+**Etapas:** *testes fechados* (0.9.x) → *acesso antecipado* por convite, desde a 1.0.0 (agora, na 1.1.2) → Google Play e App Store. O plano completo está em [`ROADMAP.md`](ROADMAP.md).
 
 ## Arquitetura
 

@@ -4,7 +4,7 @@
 
 **SEALER** is a private messenger: no phone number, no email, end-to-end encryption and post-quantum protection. **QT** is the name of the protocol and of this repository.
 
-**Status:** version **1.1.0** for Android and iPhone, in invitation-only early access, with two federated relays in the European Union (Stockholm and Spain). Next: Google Play and the App Store.
+**Status:** version **1.1.2** for Android and iPhone, in invitation-only early access, with two federated relays in the European Union (Stockholm and Spain). Next: Google Play and the App Store.
 
 [Ler em português →](README.md)
 
@@ -77,7 +77,7 @@ The design accepts more relays. The relay-to-relay protocol is in section 25 of 
 - The whole Rust core (cryptography, transport, server, storage and the bridge to the apps), with the test suite passing.
 - Two federated relays on AWS: `wss://relay.sealerapp.com` (Stockholm) and `wss://relay-es.sealerapp.com` (Spain), each with Redis only on `127.0.0.1` and protected by an ACL.
 - Signed *release* Android app on three Samsung phones and the emulator.
-- **On real phones, Android and iPhone, across the releases up to 1.0.0 (and 1.1.0 on Android):** contacts (adding, deleting, QR code, sharing the ID), text and voice messages, GIFs, files, blocking contacts, deleting chats, voice calls between Androids, between Android and iPhone and between iPhones, group calls, app lock, account recovery with the 12 words and all ten languages, Arabic included. The iPhone app is built and tested on a Mac.
+- **On real phones, Android and iPhone, across the releases up to 1.0.0 (and 1.1.0 and 1.1.2 on Android):** contacts (adding, deleting, QR code, sharing the ID), text and voice messages, GIFs, files, blocking contacts, deleting chats, voice calls between Androids, between Android and iPhone and between iPhones, group calls, app lock, account recovery with the 12 words and all ten languages, Arabic included. The iPhone app is built and tested on a Mac.
 - Field test with five devices on three platforms and continuous sending: no message lost ([`docs/field-tests.md`](docs/field-tests.md)).
 
 **Next:**
@@ -85,7 +85,7 @@ The design accepts more relays. The relay-to-relay protocol is in section 25 of 
 - Distribution through Google Play and the App Store (for now, the app is available by invitation). Already prepared: [`docs/google-play.md`](docs/google-play.md).
 - Accounts and queued messages stored encrypted on disk instead of in memory, to hold far more accounts (goal: 500,000 registered). Not implemented yet.
 
-**Stages:** *closed testing* (0.9.x) → invitation-only *early access* since 1.0.0 (now on 1.1.0) → Google Play and the App Store. The full plan is in [`ROADMAP.md`](ROADMAP.md).
+**Stages:** *closed testing* (0.9.x) → invitation-only *early access* since 1.0.0 (now on 1.1.2) → Google Play and the App Store. The full plan is in [`ROADMAP.md`](ROADMAP.md).
 
 ## Architecture
 

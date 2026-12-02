@@ -4,9 +4,8 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
 `threat-model.md`. **Nenhum item aqui foi resolvido por "o teste passa".**
 
 ## Segurança / criptografia
-1. **Versão de testes (0.9.x).** Até à 1.0 o protocolo e as apps ainda podem mudar (por
-   exemplo, as apps 0.9.3 não falam com as 0.9.2). Para já, não usar como única proteção de
-   pessoas em risco.
+1. **Acesso antecipado (1.x).** O protocolo e as apps ainda podem mudar. Para já, não usar
+   como única proteção de pessoas em risco.
 2. **Autenticação e Sealed Sender são clássicos** (Ed25519/X25519). Só o segredo
    inicial é híbrido pós-quântico. O transporte Noise é clássico.
 3. ~~**HKDF do PQXDH sem *transcript binding***~~ (resolvido na 0.9.3): PQXDH v2 com

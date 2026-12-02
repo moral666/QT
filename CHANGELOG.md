@@ -6,6 +6,13 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## [Não lançado]
 
+### 2 de dezembro de 2026: documentação e site na 1.1.2 (sem mudanças nas apps nem nos relays)
+
+- **Site:** a versão indicada passa a 1.1.2 (nas dez línguas); datas do `sitemap.xml`.
+- **Documentação:** README (PT e EN), `ROADMAP.md`, `android/README.md`, `ios/README.md`,
+  `docs/android-integration.md` (uma só ligação, novas tentativas e mudança de rede),
+  `docs/ffi-api.md`, `docs/known-limitations.md` (ponto 1) e `docs/field-tests.md` (teste da 1.1.2).
+
 ### 2 de dezembro de 2026: versão 1.1.2 (Android e iPhone 1.1.2, build 81): religar quando a rede muda
 
 Só mudam as apps. Os relays, o protocolo e o site ficam iguais; as versões anteriores continuam a

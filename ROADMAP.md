@@ -75,6 +75,8 @@ seguir.
 - **Recuperar com um relay parado** (1.1.0, 26/11/2026): a cópia de recuperação fica nos dois
   relays. Se o da conta não responder, recupera-se com as 12 palavras no outro; quando o primeiro
   voltar, a conta regressa e as mensagens que chegaram entretanto vão atrás.
+- **Religar quando a rede muda** (1.1.2, 02/12/2026): ao passar de Wi-Fi para dados móveis, ou
+  quando a rede volta, a app liga-se logo outra vez ao relay e retoma o que ficou por enviar.
 
 ## A seguir: tornar isto usável no dia a dia
 

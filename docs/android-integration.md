@@ -7,8 +7,7 @@ Sealed Sender, o storage cifrado e a chave estática Noise vivem no Rust.
 ```
 Compose UI ─► ViewModel ─► QtClient (UniFFI, Rust)   ◄── storage SQLCipher (ficheiro) + anexos cifrados
                   │
-                  ├─► RelayLink (OkHttp WebSocket ⇄ NoiseSession do Rust) ─► Relay
-                  └─► 2.ª RelayLink, só para imagens e GIFs               ─► Relay
+                  └─► RelayLink (OkHttp WebSocket ⇄ NoiseSession do Rust) ─► Relay
 ```
 
 A app de referência está em `android/` (ver `android/README.md`); a app
@@ -196,9 +195,10 @@ Disconnected ─► Connecting ─► NoiseHandshake ─► Authenticating ─�
    blocos seguidos antes de ler as respostas (o relay responde pela ordem).
 6. **Qualquer erro** (timeout, falha de `decrypt`, frame inesperado, fecho):
    fechar o WebSocket, **descartar a `NoiseSession`** (nunca reutilizar) e
-   voltar a *Connecting* com backoff exponencial + jitter (200 ms … 30 s).
-   Um pedido pendente repete-se na nova ligação (é idempotente: o destinatário
-   deduplica).
+   voltar a ligar. Um pedido que se pode repetir tem até 3 novas tentativas
+   (300 ms, 600 ms, 1,2 s). Um envio, um anexo novo, uma denúncia ou uma espera
+   que já tinham saído não se repetem aqui: o envio fica na fila de saída (o
+   destinatário deduplica) e a receção volta a tentar ao fim de 3 s.
 7. **Receber:** `relayRequestFetch()` → `Messages(list)`; para cada mensagem
    `receiveSealed(...)`; tratar `QtException.Replay` como já processada;
    **só depois** de persistir/mostrar tudo: `relayRequestAck(ids)`. Repetir
@@ -227,6 +227,10 @@ Disconnected ─► Connecting ─► NoiseHandshake ─► Authenticating ─�
 9. **Rede perdida:** tratar como erro (passo 6). Ao reconectar nada se perde:
    mensagens por enviar ficam na fila de saída do Rust (`outbox()`, blobs já
    cifrados) e as por receber ficam na fila do relay até ao `Ack`.
+   **Mudança de rede (1.1.2):** a ligação fica presa à rede anterior. Quando a
+   rede por omissão muda ou volta (`registerDefaultNetworkCallback`, permissão
+   `ACCESS_NETWORK_STATE`; no iPhone, `NWPathMonitor`), a app corta-a sem esperar
+   pelo tempo limite, liga de novo e acaba a pausa de 3 s.
 10. **Chamadas bloqueantes:** todas as chamadas a `QtClient` são síncronas
     (SQLCipher + cripto): correr em `Dispatchers.IO`. São *thread-safe*
     (serializadas por um mutex).

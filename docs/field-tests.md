@@ -10,6 +10,13 @@ uso real**. A resistência a um atacante está descrita à parte, em
 
 ---
 
+## 2 de dezembro de 2026: Android 1.1.2 (religar quando a rede muda)
+
+Testado pelo Nuno, com a app *release*, a falar com telemóveis em versões anteriores. Todas as
+funcionalidades, **sem erros**. A 1.1.2 do iPhone não entrou neste teste.
+
+---
+
 ## 23 de outubro de 2026: Android 0.9.29 a 0.9.31 (pedidos dos testadores)
 
 Testado pelo Nuno nos telemóveis de teste (Samsung), com a app *release*. **Sem erros na 0.9.31.**
