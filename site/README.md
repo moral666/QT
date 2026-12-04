@@ -166,6 +166,8 @@ Em `wrangler.jsonc`, `workers_dev: false`: o site só existe em sealerapp.com, s
 
 **Publicar sozinho a cada push.** No painel da Cloudflare: Workers & Pages → `sealer` → Settings → Builds, ligado ao repositório QT no ramo `main`, com a pasta raiz `site`, o comando de compilação `npm run build`, o comando de publicação `npx wrangler deploy` e o caminho a vigiar (build watch paths) `site/*`. Assim só um push que mude o site o publica; um push só da app ou do relay não mexe no site. Desde 29/10/2026 o código e o site estão no mesmo ramo, o `main` (os ramos `p2p-teste` e `site-sealer` ficam no GitHub, parados).
 
+**`versao.json`.** A compilação escreve `dist/versao.json` com o commit publicado (`WORKERS_CI_COMMIT_SHA` na Cloudflare, `git rev-parse HEAD` no PC). Abrir `https://sealerapp.com/versao.json` mostra se um push já está no ar.
+
 **`estado.json` do site.** Fica só com `{"versao": 1}`. As apps 0.9.37 a 0.9.52 ainda o pedem (sem resposta útil, continuam a funcionar); as apps 0.9.53 já não o usam. Não confundir com o `estado.json` do relay (`https://<relay>/estado.json`), que é o do marcador de estado.
 
 **Noutro alojamento.** Envie o conteúdo de `dist/` para qualquer alojamento de sites estáticos.

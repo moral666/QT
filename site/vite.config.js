@@ -1,3 +1,4 @@
+import { execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -73,8 +74,33 @@ function contentSecurityPolicy() {
         '/estado.json',
         '  Cache-Control: public, max-age=300',
         '',
+        '# Commit publicado: sempre o atual.',
+        '/versao.json',
+        '  Cache-Control: no-store',
+        '',
       ].join('\n');
       writeFileSync(join(options.dir, '_headers'), headers);
+    },
+  };
+}
+
+/** Commit que está a ser compilado: o da Cloudflare (Workers Builds) ou, no PC, o do Git. */
+function commitSha() {
+  if (process.env.WORKERS_CI_COMMIT_SHA) return process.env.WORKERS_CI_COMMIT_SHA;
+  try {
+    return execSync('git rev-parse HEAD', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+  } catch {
+    return '';
+  }
+}
+
+/** dist/versao.json: diz que commit está publicado, para confirmar que um push já está no ar. */
+function publishedVersion() {
+  return {
+    name: 'sealer-versao',
+    apply: 'build',
+    writeBundle(options) {
+      writeFileSync(join(options.dir, 'versao.json'), `${JSON.stringify({ commit: commitSha() })}\n`);
     },
   };
 }
@@ -82,7 +108,7 @@ function contentSecurityPolicy() {
 export default defineConfig({
   // Caminhos relativos: a pasta dist/ funciona na raiz do domínio ou numa subpasta.
   base: './',
-  plugins: [contentSecurityPolicy()],
+  plugins: [contentSecurityPolicy(), publishedVersion()],
   build: {
     target: 'es2020',
     // Nada embutido como data: URI, para a CSP poder ficar em img-src 'self'.
