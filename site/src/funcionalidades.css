@@ -126,6 +126,10 @@
   margin: 3.5rem 0 0;
 }
 
+.fx__more--next {
+  margin-top: 1rem;
+}
+
 .fx__back {
   margin: 1rem 0 0;
 }

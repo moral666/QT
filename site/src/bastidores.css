@@ -1,0 +1,45 @@
+/*
+  SEALER, página "Nos bastidores" (bastidores.html).
+
+  Usa legal.css (base) e funcionalidades.css (cartões e secções) e acrescenta só o vídeo e o print.
+*/
+
+.bast-media {
+  margin: 0 0 1rem;
+  display: flex;
+  justify-content: center;
+}
+
+.bast-video {
+  width: min(100%, 22rem);
+  height: auto;
+  aspect-ratio: 4 / 5;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: var(--ink);
+}
+
+.bast-fig {
+  margin: 0;
+  text-align: center;
+}
+
+.bast-fig img {
+  width: min(100%, 24rem);
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+}
+
+.bast-fig figcaption {
+  margin-top: 0.75rem;
+  color: var(--mist);
+  font-size: 0.9375rem;
+}
+
+/* Quatro cartões: 2 por linha (em ecrãs estreitos fica 1, pela grelha de funcionalidades.css). */
+@media (min-width: 40rem) {
+  .bast-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

@@ -126,6 +126,7 @@ export default defineConfig({
         apagarConta: resolve(import.meta.dirname, 'apagar-conta.html'),
         termos: resolve(import.meta.dirname, 'termos.html'),
         funcionalidades: resolve(import.meta.dirname, 'funcionalidades.html'),
+        bastidores: resolve(import.meta.dirname, 'bastidores.html'),
       },
       output: {
         manualChunks(id) {

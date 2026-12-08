@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="pt-PT" data-page="bast">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Nos bastidores · SEALER</title>
+    <meta
+      name="description"
+      content="Conhece o Robot do SEALER, o apoio técnico da equipa: diz-nos como estão os servidores e os alarmes, por voz ou por escrito, e corre no nosso próprio hardware."
+     data-i18n-content="bast.@0"/>
+    <meta name="theme-color" content="#05060d" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="referrer" content="no-referrer" />
+
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+
+    <!-- Pesquisa: cada língua tem o seu endereço (?lang=). O canonical de cada versão é posto por src/i18n.js. -->
+    <link rel="alternate" hreflang="pt" href="https://sealerapp.com/bastidores?lang=pt" />
+    <link rel="alternate" hreflang="en" href="https://sealerapp.com/bastidores?lang=en" />
+    <link rel="alternate" hreflang="fr" href="https://sealerapp.com/bastidores?lang=fr" />
+    <link rel="alternate" hreflang="es" href="https://sealerapp.com/bastidores?lang=es" />
+    <link rel="alternate" hreflang="de" href="https://sealerapp.com/bastidores?lang=de" />
+    <link rel="alternate" hreflang="it" href="https://sealerapp.com/bastidores?lang=it" />
+    <link rel="alternate" hreflang="ja" href="https://sealerapp.com/bastidores?lang=ja" />
+    <link rel="alternate" hreflang="zh-Hans" href="https://sealerapp.com/bastidores?lang=zh" />
+    <link rel="alternate" hreflang="hi" href="https://sealerapp.com/bastidores?lang=hi" />
+    <link rel="alternate" hreflang="ar" href="https://sealerapp.com/bastidores?lang=ar" />
+    <link rel="alternate" hreflang="x-default" href="https://sealerapp.com/bastidores" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Nos bastidores: o Robot do SEALER" />
+    <meta property="og:description" content="Conhece o Robot do SEALER, o apoio técnico da equipa: diz-nos como estão os servidores e os alarmes, por voz ou por escrito, e corre no nosso próprio hardware." />
+    <meta property="og:image" content="https://sealerapp.com/og-image.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+
+    <!-- O Robot: o apoio técnico da equipa. O texto tem de continuar verdadeiro em relação ao painel
+         da equipa (só lê e resume; nunca recebe IPs, chaves nem palavras-passe; não atualiza servidores).
+         Chaves bast.* em src/i18n/*.js (nas dez línguas). Estilo: legal.css + funcionalidades.css + bastidores.css. -->
+    <link rel="stylesheet" href="./src/legal.css" />
+    <link rel="stylesheet" href="./src/funcionalidades.css" />
+    <link rel="stylesheet" href="./src/bastidores.css" />
+  </head>
+  <body>
+    <header class="legal-bar fx-bar">
+      <a class="legal-bar__brand" href="./">
+        <img src="./src/assets/logo/logo-96.webp" width="96" height="96" alt="" />
+        <span>SEALER</span>
+      </a>
+    </header>
+
+    <main class="fx">
+
+      <h1 data-i18n="bast.0">Nos bastidores: o Robot do SEALER</h1>
+      <p class="fx__lede" data-i18n="bast.1">O Robot é o apoio técnico da equipa. Diz-nos como estão os servidores e os alarmes, por voz ou por escrito.</p>
+      <p class="fx__status" data-i18n="bast.2">Corre no nosso próprio hardware, sem serviços na nuvem.</p>
+
+      <figure class="bast-media">
+        <video class="bast-video" src="/robot.mp4" poster="/robot.jpg" width="720" height="900" controls
+          playsinline preload="none" aria-label="Vídeo curto em que o Robot se apresenta, em inglês, com legendas." data-i18n-aria-label="bast.@2"></video>
+      </figure>
+
+      <section class="fx-sec" id="como" aria-labelledby="como-t">
+        <h2 id="como-t"><svg class="fx-sec__icon" viewBox="0 0 48 48" aria-hidden="true"><path d="M12 16h24v20H12zM24 8v8M19 25v3M29 25v3M18 32h12" /></svg><span data-i18n="bast.3">Como funciona</span></h2>
+        <div class="fx-cards bast-cards">
+          <article class="fx-card">
+            <h3 data-i18n="bast.4">Ouve</h3>
+            <p data-i18n="bast.5">Dizemos «Robot» e fazemos o pedido, por voz ou por escrito. A voz é reconhecida no nosso hardware.</p>
+          </article>
+          <article class="fx-card">
+            <h3 data-i18n="bast.6">Percebe</h3>
+            <p data-i18n="bast.7">Primeiro tenta pelos comandos, como «como está a Espanha» ou «alarmes». Se não percebe, passa a pergunta a uma IA que também corre no nosso hardware.</p>
+          </article>
+          <article class="fx-card">
+            <h3 data-i18n="bast.8">Responde</h3>
+            <p data-i18n="bast.9">Com resumos do estado dos servidores, do site, dos alarmes e do uso de processador, memória e disco. Pode dizer a resposta em voz alta.</p>
+          </article>
+          <article class="fx-card">
+            <h3 data-i18n="bast.10">Só lê</h3>
+            <p data-i18n="bast.11">Só recebe números, nomes e frases, nunca endereços IP, chaves nem palavras-passe. Não atualiza servidores nem autoriza acessos: um pedido de voz mal ouvido nunca mexe num servidor.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="fx-sec" id="painel" aria-labelledby="painel-t">
+        <h2 id="painel-t"><svg class="fx-sec__icon" viewBox="0 0 48 48" aria-hidden="true"><path d="M6 10h36v28H6zM6 18h36M14 26h12M14 31h8" /></svg><span data-i18n="bast.12">O painel</span></h2>
+        <figure class="bast-fig">
+          <img src="/robot-painel.jpg" width="565" height="890" alt="O Robot ao lado do painel Assistente, com perguntas sobre o estado dos servidores. Os dados são de exemplo." data-i18n-alt="bast.@1" loading="lazy" decoding="async" />
+          <figcaption data-i18n="bast.13">O Assistente no painel da equipa. Os dados são de exemplo.</figcaption>
+        </figure>
+      </section>
+
+      <p class="fx__more" data-i18n="bast.14">As tuas mensagens nunca passam pelo Robot, e nem os servidores as conseguem ler. <a href="./como-funciona">Vê como funciona</a></p>
+      <p class="fx__back" data-i18n="func.88"><a href="./">Voltar ao início</a></p>
+    </main>
+
+    <footer class="legal-footer fx-footer">
+      <details class="lang"><summary aria-label="Idioma / Language / Langue / Sprache / Lingua / 言語 / 语言 / भाषा / اللغة"><svg class="lang__icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9M12 3c-2.5 2.6-3.8 5.6-3.8 9s1.3 6.4 3.8 9" /></svg><span class="lang__current" lang="pt-PT">Português</span></summary><ul class="lang__list"><li><a data-lang="pt" lang="pt-PT" href="?lang=pt">Português</a></li><li><a data-lang="en" lang="en" href="?lang=en">English</a></li><li><a data-lang="fr" lang="fr" href="?lang=fr">Français</a></li><li><a data-lang="es" lang="es" href="?lang=es">Español</a></li><li><a data-lang="de" lang="de" href="?lang=de">Deutsch</a></li><li><a data-lang="it" lang="it" href="?lang=it">Italiano</a></li><li><a data-lang="ja" lang="ja" href="?lang=ja">日本語</a></li><li><a data-lang="zh" lang="zh-Hans" href="?lang=zh">简体中文</a></li><li><a data-lang="hi" lang="hi" href="?lang=hi">हिन्दी</a></li><li><a data-lang="ar" lang="ar" dir="rtl" href="?lang=ar">العربية</a></li></ul></details>
+      <p data-i18n="func.89">© 2026 SEALER. Protocolo QT, código aberto. <a href="./privacidade">Privacidade</a> · <a href="./termos">Termos</a> · <a href="./politica-de-cookies">Política de cookies</a></p>
+    </footer>
+    <script type="module" src="/src/legal.js"></script>
+  </body>
+</html>

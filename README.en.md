@@ -214,11 +214,11 @@ sudo bash setup-ec2.sh
 
 It installs Redis (only `127.0.0.1`, minimal ACL), the server and the call relay as isolated systemd services and HAProxy with a TLS certificate (certbot), and prints the `wss://` URL and the pinning key for the apps. To update, run the same script: it keeps the Noise key and the Redis password. It builds on the instance and needs disk space (the current server uses 20 GB). Details in [`docs/deploy-wss.md`](docs/deploy-wss.md). To join the relay to the federation: `/etc/qt/federacao.json` on both relays (section 25 of [`docs/protocol-spec.md`](docs/protocol-spec.md)).
 
-### Operator panel: Sealer Control and the Robot
+### Operator panel and the Robot
 
-<p align="center"><img src="docs/img/sealer-control-robot.png" width="360" alt="The Robot and the Assistant panel of Sealer Control, answering questions about the relays' status"></p>
+<p align="center"><img src="docs/img/robot-painel.png" width="360" alt="The Robot and the Assistant panel, answering questions about the relays' status"></p>
 
-The people who run the network use **Sealer Control**, a desktop panel that shows the status of the two relays, the website, alarms and the AWS cost. It includes the **Robot**, a technical support assistant: you ask by typing or by voice ("Robot, relay status") and it answers with short summaries of the servers' status only. It only reads and navigates, and changes nothing on the servers. When it does not understand a request, a local AI (Ollama) running on the same PC answers. The panel is a team tool and is not part of this repository. The data in the screenshot is made up.
+The people who run the network use a panel of their own that shows the status of the two relays, the website, alarms and the AWS cost. It includes the **Robot**, a technical support assistant: you ask by typing or by voice ("Robot, relay status") and it answers with short summaries of the servers' status only. It only reads and navigates, and changes nothing on the servers. When it does not understand a request, a local AI (Ollama) running on our own hardware answers. The panel is a team tool and is not part of this repository. The data in the screenshot is made up.
 
 ## Documentation
 

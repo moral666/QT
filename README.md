@@ -214,11 +214,11 @@ sudo bash setup-ec2.sh
 
 Instala o Redis (só `127.0.0.1`, ACL mínima), o servidor e o relay das chamadas como serviços systemd isolados e o HAProxy com certificado TLS (certbot), e mostra o URL `wss://` e a chave de pinning para as apps. Para atualizar, corre o mesmo script: mantém a chave Noise e a password do Redis. A compilação é feita na instância e precisa de espaço (o servidor atual usa 20 GB). Detalhes em [`docs/deploy-wss.md`](docs/deploy-wss.md). Para juntar o relay à federação: `/etc/qt/federacao.json` nos dois relays (secção 25 de [`docs/protocol-spec.md`](docs/protocol-spec.md)).
 
-### Painel do operador: Sealer Control e o Robot
+### Painel do operador e o Robot
 
-<p align="center"><img src="docs/img/sealer-control-robot.png" width="360" alt="O Robot e o painel Assistente do Sealer Control, com perguntas sobre o estado dos relays"></p>
+<p align="center"><img src="docs/img/robot-painel.png" width="360" alt="O Robot e o painel Assistente, com perguntas sobre o estado dos relays"></p>
 
-Quem opera a rede usa o **Sealer Control**, um painel no PC que mostra o estado dos dois relays, o site, os alarmes e o custo na AWS. Inclui o **Robot**, um assistente de apoio técnico: pede-se por escrito ou por voz («Robot, estado dos relays») e ele responde só com resumos do estado dos servidores. Só lê e navega, não altera nada nos servidores. Quando não percebe o pedido, responde uma IA local (Ollama), que corre no próprio PC. O painel é uma ferramenta da equipa e não faz parte deste repositório. Os dados do print são de exemplo.
+Quem opera a rede usa um painel próprio que mostra o estado dos dois relays, o site, os alarmes e o custo na AWS. Inclui o **Robot**, um assistente de apoio técnico: pede-se por escrito ou por voz («Robot, estado dos relays») e ele responde só com resumos do estado dos servidores. Só lê e navega, não altera nada nos servidores. Quando não percebe o pedido, responde uma IA local (Ollama), que corre no nosso hardware. O painel é uma ferramenta da equipa e não faz parte deste repositório. Os dados do print são de exemplo.
 
 ## Documentação
 
