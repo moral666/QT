@@ -1,54 +1,65 @@
 # Contribuir para o projeto
 
-## Estrutura mono-repo vs multi-repo
+## Quem escreve o código
 
-Este repositório (`QT`) contém o núcleo criptográfico e, no
-futuro, os clientes (Android/iOS/Desktop), porque todos consomem a mesma
-versão de `core/` via FFI; mantê-los juntos evita divergência entre
-plataformas. O servidor/relay vive em repositório separado
-(`QT-server`), já que tem ciclo de deploy e contribuidores
-potencialmente diferentes (quem quer só fazer self-host não precisa clonar
-os clientes mobile).
+O QT tem um só mantenedor, que escreve e aprova todo o código. Por agora
+**não aceito pull requests com código** e quem os abrir fica sem revisão.
 
-## Git flow
+A razão é a licença. O projeto está em AGPL-3.0-or-later e também tem uma
+licença comercial (ver [`LICENSE-COMMERCIAL.md`](LICENSE-COMMERCIAL.md)). As
+duas só podem existir lado a lado se todo o código for do autor. Se um dia
+isto mudar, será criado antes um acordo de contribuição, e só depois se
+aceita código de outras pessoas.
 
-- `main`: protegido, apenas releases. Requer aprovação de mantenedor.
-- `develop`: branch de integração. PRs normais entram aqui.
-- `feature/nome-da-feature`: branches de trabalho, a partir de `develop`.
+## O que podes fazer
 
-Regras de PR:
-- 2 aprovações mínimas para merge em `develop`.
-- **PRs que tocam `core/src/primitives.rs`, `core/src/x3dh.rs` ou
-  `core/src/ratchet.rs` exigem aprovação de um mantenedor designado como
-  responsável por criptografia**, além das 2 aprovações normais.
-- Commits assinados com GPG são obrigatórios (`git commit -S`).
-- Use Conventional Commits: `feat:`, `fix:`, `security:`, `docs:`, `refactor:`.
+- **Reportar um problema:** abre uma issue com a versão da app, o que
+  esperavas, o que aconteceu e os passos para repetir. Sem dados pessoais.
+- **Sugerir uma ideia:** também numa issue.
+- **Reportar uma vulnerabilidade:** não uses uma issue pública. Segue o
+  [`SECURITY.md`](SECURITY.md).
+- **Usar e estudar o código:** podes fazer um fork e correr o teu próprio
+  relay, dentro dos termos da AGPL. O guia está em `deploy/`.
 
-## Regras específicas para código de criptografia
+## Como o repositório está organizado
+
+Tudo vive neste repositório: o núcleo criptográfico (`core/`), o relay
+(`server/`), as apps Android e iPhone, o site (`site/`) e a documentação. Os
+clientes usam o mesmo `core/` através da FFI, e tê-los juntos evita que as
+plataformas se afastem umas das outras.
+
+Existe um só ramo, o `main`. O CI corre em cada push para ele.
+
+## Regras para o código de criptografia
+
+Valem para o mantenedor e para quem faz um fork.
 
 1. Nenhuma primitiva criptográfica nova sem justificar por que uma
-   biblioteca existente auditada (ex.: as já usadas em `Cargo.toml`) não
-   serve.
-2. Toda mudança em `ratchet.rs` ou `x3dh.rs` deve vir acompanhada de teste
-   em `core/tests/` cobrindo o caso (incluir também um teste que prove que
-   o caso *inválido* falha, como em `mensagem_adulterada_deve_falhar`).
-3. Nunca faça `println!`/log de chaves privadas, chaves de mensagem, ou
-   material derivado, nem em modo debug.
-4. Use `zeroize` para qualquer buffer que contenha material de chave que
-   saia de escopo.
+   biblioteca auditada que já está em `Cargo.toml` não serve.
+2. Toda a mudança em `ratchet.rs` ou `x3dh.rs` leva um teste em
+   `core/tests/` que cobre o caso, e outro que prova que o caso *inválido*
+   falha, como em `mensagem_adulterada_deve_falhar`.
+3. Nunca escrever em `println!` nem em logs chaves privadas, chaves de
+   mensagem ou material derivado, nem em modo debug.
+4. Usar `zeroize` em qualquer buffer com material de chave que saia de
+   escopo.
 
-## Rodando os testes localmente
+## Correr os testes localmente
 
 ```bash
-cd core
-cargo test              # testes funcionais
-cargo clippy -- -D warnings   # lint estrito
-cargo audit              # checagem de vulnerabilidades conhecidas em dependências
+sudo apt install redis-server libsqlcipher-dev cmake
+redis-server --daemonize yes
+cargo test --workspace                          # tudo (precisa do Redis)
+cargo test -p qt_core --features pq             # só o núcleo criptográfico
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-## Antes de abrir um PR
+A verificação de vulnerabilidades em dependências (`cargo audit`) corre à
+parte, todos os dias, em `.github/workflows/dependencias.yml`.
 
-- [ ] `cargo test` passa
-- [ ] `cargo clippy` sem warnings
-- [ ] Se tocou em `core/`, adicionou/atualizou testes
-- [ ] Descrição do PR explica *por que*, não só *o quê*
+## Antes de cada commit
+
+- [ ] `cargo test --workspace` passa
+- [ ] `cargo clippy` sem avisos
+- [ ] Se mexeu em `core/`, os testes foram acrescentados ou atualizados
+- [ ] A mensagem do commit explica o *porquê*, não só o *quê*

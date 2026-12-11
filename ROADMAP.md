@@ -1,9 +1,8 @@
 # Roadmap
 
 Este documento existe para responder a uma pergunta simples: **o que
-falta, e por que ordem faz sentido fazer?** A tabela de estado no
-`README.md` mostra o que já está feito; este ficheiro mostra o que vem a
-seguir.
+falta, e por que ordem faz sentido fazer?** O `CHANGELOG.md` mostra o que já
+está feito; este ficheiro mostra o que vem a seguir.
 
 ## Feito
 
@@ -61,7 +60,7 @@ seguir.
   Bluetooth, carro e chamadas GSM ao mesmo tempo, como o CallKit no iPhone, sem nada no registo de
   chamadas do telemóvel.
 - **Comunidade** (0.9.52, Android e iPhone): as pessoas com medalha, só com foto e medalha (sem
-  nome nem ID), atualizada uma vez por semana no Sealer Control, cifrada nos dois relays e
+  nome nem ID), atualizada uma vez por semana no painel do operador, cifrada nos dois relays e
   descarregada só quando se abre o ecrã.
 - **Vídeo só pela ligação direta** (0.9.53, Android e iPhone): a imagem das videochamadas vai de
   telemóvel para telemóvel entre contactos mútuos e nunca passa pelo servidor (até 1080p no Wi-Fi).

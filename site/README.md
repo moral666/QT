@@ -58,7 +58,7 @@ apagar-conta.html           Como apagar a conta (link web exigido pela Google Pl
 termos.html                 Termos de utilização (aceites na app antes de usar; idem)
 como-funciona.html          Animação "Como viaja uma mensagem" em 5 passos (src/como-funciona.js e .css)
 funcionalidades.html        Tudo o que a app faz, em cartões por secção (sem JavaScript próprio; src/funcionalidades.css)
-bastidores.html            "Nos bastidores": o Robot, o apoio técnico da equipa (vídeo public/robot.mp4, print public/robot-painel.jpg; src/bastidores.css; chaves bast.*)
+bastidores.html             "Nos bastidores": o Robot, o apoio técnico da equipa (vídeo public/robot.mp4, print public/robot-painel.jpg; src/bastidores.css; chaves bast.*)
 vite.config.js              Compilação, política de segurança de conteúdo (CSP) e dist/_headers
 wrangler.jsonc              Publicação na Cloudflare (Worker sealer, os dois domínios e o endereço do relay)
 worker/index.js             Código do Worker: só /api/estado (estado do relay na AWS); o resto é estático

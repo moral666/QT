@@ -6,13 +6,13 @@ name: CI
 
 on:
   pull_request:
-    branches: [develop, main]
+    branches: [main]
     paths-ignore:
       - "site/**"
       - "docs/**"
       - "**.md"
   push:
-    branches: [develop, main]
+    branches: [main]
     paths-ignore:
       - "site/**"
       - "docs/**"

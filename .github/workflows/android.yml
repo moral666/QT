@@ -8,7 +8,7 @@ name: Android
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main]
     paths:
       - "android/**"
       - "ffi/**"

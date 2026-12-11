@@ -1,6 +1,7 @@
 # Modelo de Ameaças
 
-> Descreve o que o código faz hoje (versão de testes, apps Android e iPhone 0.9.69), o que
+> Descreve o que o código faz hoje (versão de testes; o texto foi escrito até à 0.9.69 e as apps
+> estão agora na 1.1.2: o `CHANGELOG.md` diz o que mudou depois), o que
 > os testes demonstram e, com igual peso, o que **não** está protegido.
 
 ## 1. Ativos

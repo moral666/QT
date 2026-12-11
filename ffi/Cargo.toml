@@ -9,7 +9,7 @@ publish = false
 
 [features]
 # `pq` expoe a API de alto nivel (QtClient) com PQXDH (X25519 + ML-KEM-768).
-# Ativo por omissao. O workspace exige rustc >= 1.88 (`rust-version`).
+# Ativo por omissao. O workspace exige rustc >= 1.89 (`rust-version`).
 default = ["pq"]
 pq = ["qt_core/pq", "qt_storage/pq"]
 # API ANTIGA (bytes de chaves privadas e estados de ratchet atravessam a FFI).

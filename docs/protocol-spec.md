@@ -527,7 +527,7 @@ Limites de uso (`server/src/limits.rs`, omissão; só contagens em memória, sem
 | Limite | Valor |
 |---|---|
 | Ligações autenticadas sem conta neste relay | 2 000, 30 s de inatividade, 120 s no máximo, 200 pedidos; são as primeiras a fechar com o relay cheio |
-| Pedidos sem conta | registo, fila, confirmações, token vazio, premium, `BackupGet`, `BackupDelete`, `DeleteAccount`; os outros respondem `NOT_REGISTERED` |
+| Pedidos sem conta | registo, fila, confirmações, token vazio, estado do acesso, `BackupGet`, `BackupDelete`, `DeleteAccount`; os outros respondem `NOT_REGISTERED` |
 | Registo | 20 seguidos e 10 por minuto por conta; a prova corre fora das threads do relay, 2 de cada vez, até 10/s; 3 provas erradas fecham a ligação |
 | Contas novas | 30 por minuto por relay (rajada de 300), resposta `NO_NEW_ACCOUNTS`: a app passa ao relay seguinte |
 | Primeiras 24 h da conta | 60 envelopes por minuto, 5 MB/dia em filas, 400 KB/dia de cópias, 200 MB/dia de saída, 20 one-time prekeys, bundle com 7 dias (90 quando a app volta depois das 24 h ou confirma mensagens) |
@@ -535,12 +535,12 @@ Limites de uso (`server/src/limits.rs`, omissão; só contagens em memória, sem
 | Saída | 2 MB/s por ligação; páginas de mensagens acima de 240 por minuto demoram mais 1 s |
 | Filas | a parte final (200 mensagens, 20 % dos bytes) fica para contas com mais de 7 dias; conta que nunca confirmou nada: 7 dias em vez de 30 |
 | Cópias | uma por acabar por conta: a seguinte apaga a anterior |
-| Anexos sem premium | 20 MB/dia, 60 por hora, 25 % do espaço |
+| Anexos sem acesso alargado | 20 MB/dia, 60 por hora, 25 % do espaço |
 | Anexos | envio parado 15 min perde o lugar; cada um serve até 15 vezes o seu tamanho |
 | Notificações | 1 a cada 10 s; depois de 500 num dia, 1 por minuto |
 | Redis acima de 80 % da memória | contas novas fechadas; contas com menos de 24 h não escrevem |
 
-Com o bloqueio premium desligado, só as contas com menos de 24 h contam como "sem premium".
+Com o bloqueio de acesso desligado, só as contas com menos de 24 h contam como "sem acesso alargado".
 Qualquer frame Noise inválido/repetido/fora de ordem encerra a sessão.
 Entrega *at-least-once*: o cliente tem de deduplicar (o `QtClient` faz-o).
 
@@ -1353,7 +1353,7 @@ continuam a fazer os mesmos pedidos ao seu relay.
   noutro): pedido `Entregar { to, sealed_from, ciphertext, silent, wake, jovem }` (binários em base64;
   `jovem`: conta com menos de 7 dias, opcional) →
   `Feito` ou `Recusado { motivo }`. O relay de casa põe na fila sem verificar quem envia (está registado no
-  outro relay, que já aplicou os limites e o premium), acorda quem está à espera e toca a campainha como
+  outro relay, que já aplicou os limites e o acesso), acorda quem está à espera e toca a campainha como
   num envio local. Só sai de quem está registado no relay local. O relay de casa só sabe que a mensagem veio
   do outro relay (sealed sender igual). Relay de casa sem resposta:
   `Error{"relay do destinatario sem resposta, tenta daqui a pouco"}` (fica na outbox da app).
@@ -1376,7 +1376,7 @@ continuam a fazer os mesmos pedidos ao seu relay.
   consegue ler) → `LerCopia { lookup, part }` a todos os pares (o que a tem fica em memória 10 min,
   para as outras partes). Só há `BackupNotFound` se todos responderem que não a têm; um par parado ou
   com erro dá erro.
-* Bloqueio premium: ao ligar, cada relay envia `Bloqueio { on, at }` (`at`: quando o operador decidiu, em ms)
+* Bloqueio de acesso: ao ligar, cada relay envia `Bloqueio { on, at }` (`at`: quando o operador decidiu, em ms)
   e fica a decisão mais recente. Um relay por atualizar não responde e nada muda.
 * Registos: só contagens (`fed_enviadas`, `fed_recebidas`, `fed_pedidos`, `fed_indisponivel`).
 
@@ -1427,10 +1427,10 @@ Ecrã novo nas apps (nas Definições) com todas as pessoas que têm medalha. Ca
 com a foto e a medalha**: sem nome, sem iniciais e sem ID. Ordem: por medalha (Founder, Co-founder,
 Dev, …, Legacy, como os números) e, dentro de cada medalha, por ordem de entrada. Sem foto, o
 avatar por omissão com a medalha. Código: `core/src/community.rs`, `ffi/src/community.rs`,
-`server/examples/comunidade.rs` e o Sealer Control (página Comunidade).
+`server/examples/comunidade.rs` e o painel do operador (página Comunidade).
 
 - **Quem entra:** quem tem uma medalha válida (todas, incluindo a Troll e a Legacy), sem ter de
-  aceitar nada. O operador pode marcar "não mostrar" por membro no Sealer Control. Uma medalha
+  aceitar nada. O operador pode marcar "não mostrar" por membro, no painel. Uma medalha
   retirada (certificado `nenhum` no registo da ferramenta `badge`, ver abaixo) sai na atualização
   seguinte.
 - **Envio da foto (app):** a miniatura dos contactos (WebP ou JPEG, até 9 973 bytes) ou "sem foto",
@@ -1452,7 +1452,7 @@ avatar por omissão com a medalha. Código: `core/src/community.rs`, `ffi/src/co
   que já lá estão) → `CommunityMissing { hashes }`, `AdminCommunityPhoto { hash, data }` (o relay
   confere que `hash` = SHA-256 de `data`) e `AdminCommunityPublish { version, index }`. Só a chave
   do operador (os outros recebem "so o operador").
-- **Atualização semanal** (Sealer Control → Atualizar Comunidade → Publicar lista): a ferramenta
+- **Atualização semanal** (painel do operador → Atualizar Comunidade → Publicar lista): a ferramenta
   `comunidade` recolhe os envios dos dois relays, abre-os com a semente do operador e confere o
   certificado (chave do emissor), o HMAC e o registo das medalhas (`<db>.registo`, uma linha JSON
   por medalha entregue, escrito pela ferramenta `badge` desde a 0.9.52). Os recusados são apagados
@@ -1482,7 +1482,7 @@ avatar por omissão com a medalha. Código: `core/src/community.rs`, `ffi/src/co
   responder-lhes como antes.
 
 Testes: `core/src/community.rs`, `ffi/tests/community.rs`, `server/tests/relay_community.rs` e
-`server/tests/redis_acl.rs`; no Sealer Control, `tests/test_logic.py`.
+`server/tests/redis_acl.rs`; no painel do operador, `tests/test_logic.py`.
 
 ## 27. Chamadas de grupo (desde a app 0.9.62)
 

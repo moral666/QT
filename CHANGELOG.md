@@ -4,7 +4,35 @@ Formato inspirado em [Keep a Changelog](https://keepachangelog.com/).
 Datas aproximadas. As entradas com mudanças nas apps ou nos relays indicam o número
 da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
-## [Não lançado]
+## Alterações
+
+### 11 de dezembro de 2026: Robot 3D novo e revisão da documentação (sem mudanças nas apps nem nos relays)
+
+- **Site:** o vídeo e as imagens do Robot na página "Nos bastidores" passam a usar o novo modelo 3D
+  (`public/robot.mp4`, `robot.jpg` e `robot-painel.jpg`); o `sitemap.xml` com a data nova da página.
+- **README:** a imagem do painel (`docs/img/robot-painel.png`) com o Robot novo.
+- **Documentação:** `CONTRIBUTING.md` reescrito (um só mantenedor, sem pull requests de código, só o
+  ramo `main`, comandos de teste iguais aos do README); os workflows deixam de referir o ramo
+  `develop`, que não existe; `docs/protocol-spec.md`, `ROADMAP.md` e este ficheiro passam a falar do
+  "painel do operador"; notas de versão corrigidas em `docs/threat-model.md`, `ios/README.md`,
+  `README.md` (NDK) e nos comentários de `core/Cargo.toml` e `ffi/Cargo.toml` (rustc 1.89); o
+  `ROADMAP.md` deixa de apontar para uma tabela de estado que já não existe.
+- **Projeto:** o crate `demo` passa a declarar a licença `AGPL-3.0-or-later`, como os outros.
+
+### 8 de dezembro de 2026: página "Nos bastidores" e painel do operador (sem mudanças nas apps nem nos relays)
+
+- **Site:** página nova "Nos bastidores", em dez línguas, sobre o Robot, o apoio técnico da equipa
+  (só lê e resume, nunca recebe endereços IP, chaves nem palavras-passe). Tem um vídeo e um print do
+  painel com dados de exemplo e está ligada a partir de "Funcionalidades".
+- **README (PT e EN):** secção nova sobre o painel do operador e o Robot, com imagem. O painel é uma
+  ferramenta da equipa e não faz parte deste repositório.
+
+### 4 de dezembro de 2026: site (sem mudanças nas apps nem nos relays)
+
+- **Site:** a página inicial passa a dizer "feito em Portugal" e "criptografia pós-quântica" (nas dez
+  línguas).
+- **Site:** a compilação escreve `dist/versao.json` com o commit publicado, para se ver na Cloudflare
+  que versão está no ar (`https://sealerapp.com/versao.json`; ver `site/README.md`).
 
 ### 2 de dezembro de 2026: documentação e site na 1.1.2 (sem mudanças nas apps nem nos relays)
 
@@ -445,7 +473,7 @@ Correções encontradas pelos testes de ponta a ponta novos (`server/tests/app_e
   No iPhone, os registos da chamada no ecrã continuam só na Debug (`#if DEBUG`).
 - Android e iPhone: versão 0.9.53 (build 60).
 
-### 30 de outubro de 2026: Comunidade, a lista das pessoas com medalha (Android e iPhone 0.9.52, Sealer Control 2.2)
+### 30 de outubro de 2026: Comunidade, a lista das pessoas com medalha (Android e iPhone 0.9.52, painel do operador 2.2)
 
 - Ecrã novo **Comunidade** nas duas apps (Definições): todas as pessoas com medalha, incluindo a
   Troll e a Legacy, só com a foto e a medalha (sem nome, sem iniciais e sem ID), com o aro ou o
@@ -468,8 +496,8 @@ Correções encontradas pelos testes de ponta a ponta novos (`server/tests/app_e
   `server/examples/comunidade.rs` (recolher e publicar, nos dois relays, com estado local cifrado);
   a ferramenta `badge` passa a escrever o registo das medalhas entregues (`<db>.registo`), para uma
   medalha retirada sair da lista.
-- Sealer Control 2.2: página Comunidade com "Atualizar Comunidade", "Não mostrar" por membro e
-  "Publicar lista" (repositório sealer-control, patch à parte).
+- Painel do operador 2.2: página Comunidade com "Atualizar Comunidade", "Não mostrar" por membro e
+  "Publicar lista" (repositório privado, patch à parte).
 - Site: política de privacidade (quem tem medalha aparece com foto e medalha, sem nome nem ID) e
   "Como funciona", nas 10 línguas. `docs/protocol-spec.md` (secção 26) e `docs/threat-model.md`
   (a chave da lista vai dentro das apps: aceite).
@@ -505,7 +533,7 @@ Correções encontradas pelos testes de ponta a ponta novos (`server/tests/app_e
 
 - `server/examples/badge.rs`: quando o relay recusa o envio, a ferramenta escreve a razão que o relay
   deu (por exemplo, `[nao enviado: recusado pelo relay: destinatario desconhecido]`). Antes só
-  escrevia "recusado". Apps, relay e Sealer Control sem mudanças.
+  escrevia "recusado". Apps, relay e painel do operador sem mudanças.
 
 ### 29 de outubro de 2026: medalhas Bug Hunter, Support, Troll e Legacy (iPhone e Android 0.9.51)
 

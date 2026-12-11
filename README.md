@@ -191,7 +191,7 @@ cd android && ./sync-native.sh                                    # copia para a
 # depois: abrir a pasta android/ no Android Studio
 ```
 
-A build *release* precisa de uma keystore própria e do servidor de produção (`qtRelayUrl` / `qtRelayPin` em `android/gradle.properties`). Usa o NDK 30. Passo a passo em [`android/README.md`](android/README.md) e [`docs/android-integration.md`](docs/android-integration.md); API em [`docs/ffi-api.md`](docs/ffi-api.md).
+A build *release* precisa de uma keystore própria e do servidor de produção (`qtRelayUrl` / `qtRelayPin` em `android/gradle.properties`). Usa o NDK 27 ou mais recente. Passo a passo em [`android/README.md`](android/README.md) e [`docs/android-integration.md`](docs/android-integration.md); API em [`docs/ffi-api.md`](docs/ffi-api.md).
 
 ### App iPhone
 
@@ -239,5 +239,5 @@ Os componentes de terceiros mantêm as suas licenças.
 
 ## Contribuir ou reportar um problema
 
-- [`CONTRIBUTING.md`](CONTRIBUTING.md): como propor mudanças, com regras extra para código de criptografia.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): como ajudar (reportar problemas e sugerir ideias; o código é escrito só pelo mantenedor) e as regras para o código de criptografia.
 - [`SECURITY.md`](SECURITY.md): como reportar uma vulnerabilidade em privado (não abras uma issue pública).

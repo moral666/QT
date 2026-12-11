@@ -241,5 +241,5 @@ Third-party components keep their own licences.
 
 ## Contributing or reporting a problem
 
-- [`CONTRIBUTING.md`](CONTRIBUTING.md): how to propose changes, with extra rules for cryptography code.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): how to help (report problems and suggest ideas; the code is written only by the maintainer) and the rules for cryptography code.
 - [`SECURITY.md`](SECURITY.md): how to report a vulnerability privately (please do not open a public issue).
