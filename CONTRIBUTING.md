@@ -1,15 +1,15 @@
 # Contribuir para o projeto
 
-## Quem escreve o código
+## Contribuições de código
 
-O QT tem um só mantenedor, que escreve e aprova todo o código. Por agora
+O QT tem um só mantenedor, que decide e aprova todo o código. Por agora
 **não aceito pull requests com código** e quem os abrir fica sem revisão.
 
 A razão é a licença. O projeto está em AGPL-3.0-or-later e também tem uma
-licença comercial (ver [`LICENSE-COMMERCIAL.md`](LICENSE-COMMERCIAL.md)). As
-duas só podem existir lado a lado se todo o código for do autor. Se um dia
-isto mudar, será criado antes um acordo de contribuição, e só depois se
-aceita código de outras pessoas.
+licença comercial (ver [`LICENSE-COMMERCIAL.md`](LICENSE-COMMERCIAL.md)).
+Aceitar código de outras pessoas complicaria essa combinação. Se um dia isto
+mudar, será criado antes um acordo de contribuição, e só depois se aceita
+código de outras pessoas.
 
 ## O que podes fazer
 
