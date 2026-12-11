@@ -545,7 +545,10 @@ async fn relay_antigo_sem_pedido_de_endereco() {
         c.p2p_enable();
         d.p2p_enable();
         wait_for(5, "recolha de C", || c.p2p_local_candidates().is_some());
-        assert_eq!(c.p2p_local_candidates(), Some(vec![]), "sem IP publico nem enderecos locais");
+        // Sem IP publico e sem loopback nao pode haver IPv4 nem loopback. Numa maquina com IPv6
+        // global a recolha encontra esse endereco (e certo), por isso so esse e aceite.
+        let found = c.p2p_local_candidates().unwrap();
+        assert!(found.iter().all(|a| a.is_ipv6() && !a.ip().is_loopback()), "so podia haver IPv6 global: {found:?}");
         let heard = talk(&c, &d, 60);
         assert!(heard[20..].iter().filter(|e| **e > 1e4).count() >= 30, "{:?}", d.stats());
         assert!(!c.stats().direct && d.stats().received_direct == 0);
