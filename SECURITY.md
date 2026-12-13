@@ -18,7 +18,7 @@ Em vez disso, usa o mecanismo de report privado do próprio GitHub:
    sem exigir troca de chaves PGP nem infraestrutura de email dedicada.
 2. Inclui: descrição do problema, passos para reproduzir, e o impacto
    potencial (ex.: quebra de forward secrecy, bypass de autenticação, etc.).
-3. Vamos responder em até 72 horas para confirmar a receção.
+3. Vamos responder em até 7 dias para confirmar a receção.
 
 *(Nota: um canal de email com chave PGP pode vir a existir no futuro, se
 o projeto crescer para uma equipa maior. Por agora, o mecanismo do

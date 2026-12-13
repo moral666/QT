@@ -13,6 +13,7 @@ on:
     paths:
       - "Cargo.lock"
       - "**/Cargo.toml"
+      - ".cargo/audit.toml"
       - ".github/workflows/dependencias.yml"
   workflow_dispatch:
 
@@ -29,7 +30,8 @@ jobs:
 
       - name: cargo audit
         # Desde a 1.0.3 o SQLCipher embutido (rusqlite 0.42: SQLCipher 4.20 com SQLite 3.54.1) ja traz
-        # a correcao do RUSTSEC-2026-0459: nada fica ignorado.
+        # a correcao do RUSTSEC-2026-0459. O unico aviso aceite esta em .cargo/audit.toml, com a razao
+        # (ver docs/dependencias-avisos.md).
         run: |
           cargo install cargo-audit --locked
           cargo audit

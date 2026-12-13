@@ -1,0 +1,15 @@
+# Avisos aceites do cargo audit. Cada um tem a razão e a data para rever.
+# O registo completo está em docs/dependencias-avisos.md.
+
+[advisories]
+ignore = [
+  # RUSTSEC-2026-0620: curve25519-dalek 4.1.3, backend AVX-512 (revisto em 13/12/2026).
+  # Na série 4.x esse backend só é compilado com o Rust nightly (build.rs, cfg nightly).
+  # As apps e os relays compilam com o Rust estável. O aviso só afeta x86_64 e as apps correm em
+  # telemóveis ARM. O fuzz usa nightly mas não é distribuído. O X25519 não é afetado.
+  # Correção definitiva: curve25519-dalek 5.1, que obriga a subir o ed25519-dalek e o x25519-dalek
+  # para a versão 3. Rever em março de 2027, ou antes se essas versões saírem estáveis.
+  "RUSTSEC-2026-0620",
+]
+
+# Se encontrarem algo que eu não vi, o SECURITY.md diz como reportar.

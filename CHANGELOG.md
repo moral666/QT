@@ -6,6 +6,16 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 13 de dezembro de 2026: revisão das dependências (sem mudanças nas apps nem nos relays)
+
+- **Avisos de segurança:** revisão manual do `cargo audit` e dos `Cargo.lock`. O único aviso que fazia
+  o workflow "Dependências" falhar (RUSTSEC-2026-0620, `curve25519-dalek` 4.1.3, backend AVX-512) fica
+  aceite em `.cargo/audit.toml`, com a razão: na série 4.x esse código só é compilado com o Rust
+  nightly e o QT compila com o estável. O registo completo, com as decisões e o que fica por tratar,
+  está em `docs/dependencias-avisos.md`.
+- **Workflow:** passa também a correr quando o `.cargo/audit.toml` muda.
+- **SECURITY.md:** o prazo para confirmar a receção de um relatório passa de 72 horas a 7 dias.
+
 ### 11 de dezembro de 2026: Robot 3D novo e revisão da documentação (sem mudanças nas apps nem nos relays)
 
 - **Site:** o vídeo e as imagens do Robot na página "Nos bastidores" passam a usar o novo modelo 3D
