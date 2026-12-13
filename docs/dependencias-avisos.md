@@ -1,7 +1,7 @@
 # Avisos de segurança nas dependências
 
-O workflow "Dependências" corre o `cargo audit` todos os dias sobre o `Cargo.lock` da raiz. Esta
-página regista o estado, as decisões e as razões. Os avisos aceites ficam em `.cargo/audit.toml`.
+O workflow "Dependências" corre o `cargo audit` todos os dias sobre o `Cargo.lock` da raiz, do `fuzz`
+e do `tools/call-demo`. Esta página regista o estado, as decisões e as razões. Os avisos aceites ficam em `.cargo/audit.toml`.
 
 Última revisão: 13 de dezembro de 2026, sobre o código do commit `0f69224`.
 
@@ -28,6 +28,12 @@ x86_64 (<https://rustsec.org/advisories/RUSTSEC-2026-0620>).
   o código larga a sessão ao primeiro erro do handshake, e o formato na rede é o mesmo.
 - **`tokio`, `rustix` e `libsqlite3-sys`** (avisos de 14 de novembro): corrigidos. O SQLCipher
   embutido (4.20, com SQLite 3.54.1) já traz a correção do RUSTSEC-2026-0459.
+- **Listas de versões (13 de dezembro):** `pin-project-lite` 0.2.17, retirado do registo, passou à
+  0.2.19. Os `Cargo.lock` do `fuzz` e do `tools/call-demo` estavam desatualizados em relação aos
+  `Cargo.toml` (o `fuzz` ainda tinha o `rusqlite` 0.31). Foram sincronizados e atualizados (`snow`
+  0.9.7, `serde` 1.0.230, que substitui a 1.0.229 retirada do registo, `serde_json`, `url`,
+  `rustls-webpki` e `webpki-roots`), e o workflow passa a auditá-los também. O aviso aceite acima
+  vale para os três.
 
 ## Sem manutenção, sem correção disponível
 
@@ -37,9 +43,6 @@ das apps. O `fxhash` só aparece na CLI.
 
 ## A tratar
 
-- `pin-project-lite` 0.2.17 foi retirado do registo (yanked). Passar para a 0.2.19.
-- Os `Cargo.lock` do `fuzz` e do `tools/call-demo` estão desatualizados e têm avisos que o workflow
-  não vê. Sincronizá-los e juntá-los ao workflow.
 - O CI nunca compila com o Rust 1.89, que é o mínimo declarado. Juntar essa compilação.
 
 ## O que o `cargo audit` não cobre

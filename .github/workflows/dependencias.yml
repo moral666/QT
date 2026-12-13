@@ -11,7 +11,7 @@ on:
   push:
     branches: [main]
     paths:
-      - "Cargo.lock"
+      - "**/Cargo.lock"
       - "**/Cargo.toml"
       - ".cargo/audit.toml"
       - ".github/workflows/dependencias.yml"
@@ -35,3 +35,11 @@ jobs:
         run: |
           cargo install cargo-audit --locked
           cargo audit
+
+      # O fuzz e o tools/call-demo ficam fora do workspace, cada um com o seu Cargo.lock. O cargo
+      # audit procura o .cargo/audit.toml na pasta onde corre, por isso o da raiz vale para os dois.
+      - name: cargo audit (fuzz)
+        run: cargo audit --file fuzz/Cargo.lock
+
+      - name: cargo audit (tools/call-demo)
+        run: cargo audit --file tools/call-demo/Cargo.lock

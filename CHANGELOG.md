@@ -6,6 +6,19 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 13 de dezembro de 2026: listas de versões e workflow das dependências (as apps e os relays só mudam na próxima compilação)
+
+- **Cargo.lock:** o `pin-project-lite` 0.2.17, retirado do registo, passa à 0.2.19. Entra nas apps e
+  nos relays na próxima compilação, sem mudança de comportamento.
+- **fuzz e tools/call-demo:** os `Cargo.lock` estavam desatualizados em relação aos `Cargo.toml` (o
+  `fuzz` ainda tinha o `rusqlite` 0.31 e faltava o `bip39` aos dois). Sincronizados e atualizados:
+  `snow` 0.9.7, `serde` 1.0.230 (a 1.0.229 foi retirada do registo), `serde_json`, `url`,
+  `rustls-webpki` e `webpki-roots`.
+- **Workflow "Dependências":** passa a auditar também o `fuzz/Cargo.lock` e o
+  `tools/call-demo/Cargo.lock`, com o mesmo `.cargo/audit.toml`, e corre quando qualquer
+  `Cargo.lock` muda.
+- **Documentação:** `docs/dependencias-avisos.md` atualizado.
+
 ### 13 de dezembro de 2026: revisão das dependências (sem mudanças nas apps nem nos relays)
 
 - **Avisos de segurança:** revisão manual do `cargo audit` e dos `Cargo.lock`. O único aviso que fazia
