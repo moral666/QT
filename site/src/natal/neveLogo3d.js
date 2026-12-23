@@ -15,10 +15,10 @@
 import { BufferAttribute, BufferGeometry, DoubleSide, Mesh, MeshStandardMaterial, Vector3 } from 'three';
 import silhouette from '../assets/logo/silhouette.json';
 import { SCENE } from '../scene/config.js';
+import { alturaNeve } from './perfil.js';
 
 const COLUNAS = 160;
 const ANEL = 18;
-const ALTURA = 0.052; // altura máxima da neve, em unidades da imagem (o logótipo tem 0,71 de largura)
 const SOBRA = 0.008; // quanto a neve passa da face da frente e da de trás
 const VOLTA = 1.1; // rad/s a partir dos quais a neve sai
 const PAUSA = 0.5; // segundos parado de frente até a neve voltar a pousar
@@ -37,12 +37,7 @@ export function ligarNeveLogo3D(cena, { lancar, ligada }) {
   for (let i = 0; i < COLUNAS; i++) {
     const a = Math.max(i - 2, 0), z = Math.min(i + 2, COLUNAS - 1);
     const incl = Math.abs((ys[z] - ys[a]) / (xs[z] - xs[a]));
-    const plano = Math.max(0, 1 - incl / 2.2);
-    const u = (i / (COLUNAS - 1)) * 2 - 1;
-    const ponta = Math.sqrt(Math.max(0, 1 - Math.pow(Math.abs(u), 5)));
-    const x = xs[i];
-    const onda = 1 + 0.16 * Math.sin(x * 13 + 1.3) + 0.08 * Math.sin(x * 29 + 0.4) + 0.03 * Math.sin(x * 61 + 2.1);
-    alt[i] = ALTURA * Math.pow(plano, 0.7) * ponta * onda;
+    alt[i] = alturaNeve(xs[i], incl, (i / (COLUNAS - 1)) * 2 - 1);
   }
 
   // ----- Malha: um "pão" de neve ao longo da aresta, de trás para a frente -----

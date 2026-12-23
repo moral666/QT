@@ -10,6 +10,7 @@
  * O botão do floco desliga-a. Com "reduzir movimento" não aparece.
  */
 import { criarFlocos } from './flocos.js';
+import { alturaNeve } from './perfil.js';
 import './neve.css';
 import { L } from '../i18n.js';
 
@@ -151,6 +152,21 @@ function iniciar() {
     }
   }
 
+  // Neve da imagem parada: a mesma forma e altura da peça 3D que a vai substituir.
+  const VISTA = 0.875; // no 3D, a aresta da frente tapa um pouco da neve
+  function encherLogo(s) {
+    const b = s.base, n = b.length;
+    let e = 0, d = n - 1;
+    while (e < d && isNaN(b[e])) e++;
+    while (d > e && isNaN(b[d])) d--;
+    for (let i = e; i <= d; i++) {
+      const a = Math.max(i - 4, e), z = Math.min(i + 4, d);
+      const incl = Math.abs(b[z] - b[a]) / (z - a);
+      const h = n * VISTA * alturaNeve((i + 0.5) / n - 0.5, incl, ((i - e) / (d - e)) * 2 - 1);
+      s.h[i] = h < 1 ? 0 : h;
+    }
+  }
+
   // Montes de neve nos cantos de baixo, só onde não tapam texto nem botões.
   function chao() {
     const s = { chave: 'chao', x0: 0, base: new Float32Array(W).fill(H), h: new Float32Array(W), max: H * 0.3, fixa: true, dy: 0 };
@@ -215,9 +231,10 @@ function iniciar() {
     sup = []; acum = 0; ultimo = null; logo2d = null;
     if (inicioVisivel()) {
       const img = document.getElementById('logo-img');
-      const c1 = !com3d() && img && contornoImagem(img);
+      // Fica até a neve 3D estar mesmo no lugar dela.
+      const c1 = !(com3d() && logo3d) && img && contornoImagem(img);
       if (c1) {
-        logo2d = por(nova(c1, 64, 'logo'), (s) => encher(s, 24, 0.4, 3));
+        logo2d = por(nova(c1, c1.base.length * 0.09, 'logo'), encherLogo);
         logo2d.img = img; logo2d.top0 = c1.top;
       }
       const titulo = document.getElementById('hero-title');
@@ -408,8 +425,8 @@ function iniciar() {
       for (let k = j; k >= i; k--) c.lineTo(x0 + k + 0.5, b[k] + oy + 1.5);
       c.closePath();
       const g = c.createLinearGradient(0, alto, 0, baixo + 1);
-      g.addColorStop(0, '#f6f7fc');
-      g.addColorStop(1, '#d3d7e8');
+      g.addColorStop(0, s === logo2d ? '#ffffff' : '#f6f7fc');
+      g.addColorStop(1, s === logo2d ? '#f6f7fd' : '#d3d7e8');
       c.fillStyle = g;
       c.fill();
       i = j + 1;

@@ -23,6 +23,8 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
   logótipo volta a acumular aos montinhos em cerca de 20 segundos (reaparecia logo cheia, porque a
   forma da malha não chegava a mudar). Os flocos passam a ser cristais e pedaços irregulares, de
   tamanhos e distâncias diferentes, com vento (`site/src/natal/flocos.js`).
+- **Site (correção):** ao abrir a página, a neve do logótipo baixava de repente quando o 3D substituía a
+  imagem parada. As duas passam a ter a mesma forma e altura (`site/src/natal/perfil.js`).
 
 ### 13 de dezembro de 2026: listas de versões e workflow das dependências (as apps e os relays só mudam na próxima compilação)
 
