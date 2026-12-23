@@ -18,6 +18,11 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
   aparecer sozinha.
 - **Site (correção):** a neve ficava desviada para a esquerda em cima do nome e dos botões quando a
   barra de deslocamento está à vista e no Brave. Passa a usar as medidas da própria área de desenho.
+- **Site (correção):** a neve do nome e dos botões passa a estar presa à página e já não se arrasta ao
+  deslizar, nem quando a barra do endereço do telemóvel se esconde. Depois de sacudida, a neve do
+  logótipo volta a acumular aos montinhos em cerca de 20 segundos (reaparecia logo cheia, porque a
+  forma da malha não chegava a mudar). Os flocos passam a ser cristais e pedaços irregulares, de
+  tamanhos e distâncias diferentes, com vento (`site/src/natal/flocos.js`).
 
 ### 13 de dezembro de 2026: listas de versões e workflow das dependências (as apps e os relays só mudam na próxima compilação)
 

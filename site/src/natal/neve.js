@@ -9,6 +9,7 @@
  *   - com a imagem estática, é desenhada aqui em cima do contorno da imagem.
  * O botão do floco desliga-a. Com "reduzir movimento" não aparece.
  */
+import { criarFlocos } from './flocos.js';
 import './neve.css';
 import { L } from '../i18n.js';
 
@@ -30,7 +31,18 @@ function iniciar() {
   cv.setAttribute('aria-hidden', 'true');
   const ctx = cv.getContext('2d');
 
-  let W = 0, H = 0, dpr = 1, antes = 0;
+  // A neve do nome, dos botões e do logótipo parado vive na página, não no
+  // ecrã: é o browser que a desloca com o texto, sem atraso nenhum.
+  const cp = document.createElement('canvas');
+  cp.className = 'neve-pagina';
+  cp.setAttribute('aria-hidden', 'true');
+  const ctp = cp.getContext('2d');
+
+  const desenhos = criarFlocos();
+  let tempo = 0, vento = 0;
+  let W = 0, H = 0, alturaTela = 0, dpr = 1, antes = 0;
+  let px0 = 0, py0 = 0; // onde a tela da página começa, em coordenadas da página
+  let pintar = true; // a tela da página só se redesenha quando a neve dela muda
   let sup = [], flocos = [], bolas = [];
   let ligada = true, aCorrer = false, acum = 0, ultimo = null;
   let logo2d = null, logo3d = null;
@@ -53,6 +65,19 @@ function iniciar() {
     return base;
   }
 
+  // O contorno vem em pixels inteiros: sem isto, a neve ficava aos degraus nas curvas.
+  function alisar(base) {
+    for (let volta = 0; volta < 2; volta++) {
+      const antes = base.slice();
+      for (let x = 0; x < base.length; x++) {
+        let soma = 0, n = 0;
+        for (let k = -3; k <= 3; k++) if (!isNaN(antes[x + k] ?? NaN)) { soma += antes[x + k]; n++; }
+        if (!isNaN(antes[x])) base[x] = soma / n;
+      }
+    }
+    return base;
+  }
+
   function contornoImagem(img) {
     const r = img.getBoundingClientRect();
     const w = Math.round(r.width), h = Math.round(r.height);
@@ -63,7 +88,7 @@ function iniciar() {
     o.drawImage(img, 0, 0, w, h);
     let d;
     try { d = o.getImageData(0, 0, w, h).data; } catch { return null; }
-    return { x0: r.left + scrollX, base: topos(w, h, d, r.top + scrollY, 140), top: r.top + scrollY };
+    return { x0: r.left + scrollX, base: alisar(topos(w, h, d, r.top + scrollY, 140)), top: r.top + scrollY };
   }
 
   function contornoTexto(el) {
@@ -86,7 +111,7 @@ function iniciar() {
     for (const v of base) if (v < alto) alto = v;
     const lim = alto + 0.22 * parseFloat(cs.fontSize);
     for (let x = 0; x < w; x++) if (base[x] > lim) base[x] = NaN;
-    return { x0: r.left + scrollX, base };
+    return { x0: r.left + scrollX, base, letra: parseFloat(cs.fontSize) };
   }
 
   function contornoPilula(el) {
@@ -102,7 +127,7 @@ function iniciar() {
     return { x0: r.left + scrollX, base };
   }
 
-  const nova = (c, max) => ({ x0: Math.round(c.x0), base: c.base, h: new Float32Array(c.base.length), max, fixa: false, dy: 0 });
+  const nova = (c, max, chave) => ({ chave, x0: Math.round(c.x0), base: c.base, h: new Float32Array(c.base.length), max, fixa: false, dy: 0 });
 
   // Neve inicial: mais alta onde a superfície é plana, arredondada nas pontas.
   function encher(s, alt, ondas, semente) {
@@ -128,16 +153,17 @@ function iniciar() {
 
   // Montes de neve nos cantos de baixo, só onde não tapam texto nem botões.
   function chao() {
-    const s = { x0: 0, base: new Float32Array(W).fill(H), h: new Float32Array(W), max: H * 0.3, fixa: true, dy: 0 };
+    const s = { chave: 'chao', x0: 0, base: new Float32Array(W).fill(H), h: new Float32Array(W), max: H * 0.3, fixa: true, dy: 0 };
     const livre = new Float32Array(W).fill(1);
     const tapar = [...document.querySelectorAll('.hero h1, .hero p, .hero .lang, .hero .stage, .list .group')];
     for (const el of tapar) {
       const r = el.getBoundingClientRect();
       if (!r.width || r.top > H || r.bottom < H * 0.55) continue; // só o que está na parte de baixo do ecrã
       const a = Math.floor(r.left - 24), z = Math.ceil(r.right + 24);
-      for (let x = Math.max(0, a - 60); x < Math.min(W, z + 60); x++) {
-        const d = x < a ? a - x : x > z ? x - z : 0;
-        livre[x] = Math.min(livre[x], d / 60);
+      const margem = 170; // desce em curva até ao texto, sem esquina
+      for (let x = Math.max(0, a - margem); x < Math.min(W, z + margem); x++) {
+        const d = (x < a ? a - x : x > z ? x - z : 0) / margem;
+        livre[x] = Math.min(livre[x], d * d * (3 - 2 * d));
       }
     }
     const escala = Math.min(1, W / 900);
@@ -151,11 +177,8 @@ function iniciar() {
 
   function novoFloco(f, emCima) {
     f.x = Math.random() * W;
-    f.y = emCima ? -5 - Math.random() * 40 : Math.random() * H;
-    f.r = 0.5 + Math.random() * Math.random() * 1.6;
-    f.v = 18 + f.r * 22 + Math.random() * 10;
-    f.a = 0.35 + Math.random() * 0.55;
-    f.f = Math.random() * 6.28;
+    f.y = emCima ? -5 - Math.random() * 40 : Math.random() * alturaTela;
+    desenhos.sortear(f);
     return f;
   }
 
@@ -163,46 +186,82 @@ function iniciar() {
   const inicioVisivel = () => !root.classList.contains('is-exploring');
   const com3d = () => root.dataset.logoMode === '3d';
 
+  function dimensionar(tela, w, h) {
+    const bw = Math.round(w * dpr), bh = Math.round(h * dpr);
+    if (tela.width !== bw) tela.width = bw;
+    if (tela.height !== bh) tela.height = bh;
+  }
+
+  const raiz = document.documentElement;
+  const resolucao = () => Math.min(matchMedia('(pointer: coarse)').matches ? 1.5 : 2, devicePixelRatio || 1);
+
   function construir() {
-    dpr = Math.min(matchMedia('(pointer: coarse)').matches ? 1.5 : 2, devicePixelRatio || 1);
-    // Medidas da própria tela: innerWidth inclui a barra de deslocamento e, com ela à vista,
-    // a neve ficava encolhida e desviada para a esquerda.
-    const caixa = cv.getBoundingClientRect();
-    W = Math.round(caixa.width) || document.documentElement.clientWidth;
-    H = Math.round(caixa.height) || document.documentElement.clientHeight;
-    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    dpr = resolucao();
+    // clientWidth não conta com a barra de deslocamento; innerWidth conta, e a neve
+    // ficava encolhida e desviada para a esquerda.
+    W = raiz.clientWidth; H = raiz.clientHeight;
+    alturaTela = Math.max(H, Math.round(cv.getBoundingClientRect().height));
+    dimensionar(cv, W, alturaTela);
+
+    // Se a superfície só mudou de sítio, a neve que lá estava (ou que já foi varrida) mantém-se.
+    const antigas = new Map(sup.map((s) => [s.chave, s]));
+    const por = (s, encherDeNovo) => {
+      const antiga = antigas.get(s.chave);
+      if (antiga && antiga.h.length === s.h.length) s.h.set(antiga.h);
+      else encherDeNovo(s);
+      sup.push(s);
+      return s;
+    };
     sup = []; acum = 0; ultimo = null; logo2d = null;
     if (inicioVisivel()) {
       const img = document.getElementById('logo-img');
       const c1 = !com3d() && img && contornoImagem(img);
       if (c1) {
-        const s = nova(c1, 64);
-        encher(s, 34, 0.55, 3);
-        s.img = img; s.top0 = c1.top;
-        logo2d = s;
-        sup.push(s);
+        logo2d = por(nova(c1, 64, 'logo'), (s) => encher(s, 24, 0.4, 3));
+        logo2d.img = img; logo2d.top0 = c1.top;
       }
       const titulo = document.getElementById('hero-title');
       const c2 = titulo && contornoTexto(titulo);
-      if (c2) { const s = nova(c2, 18); encher(s, 11, 0.35, 11); sup.push(s); }
+      if (c2) {
+        // Letras pequenas (telemóvel) levam menos neve, para não parecer um chapéu.
+        const alta = Math.max(4, Math.min(11, c2.letra * 0.1));
+        por(nova(c2, alta * 1.6, 'nome'), (s) => encher(s, alta, 0.35, 11));
+      }
       document.querySelectorAll('.hero .more__link').forEach((el, k) => {
         const c = contornoPilula(el);
-        if (c) { const s = nova(c, 14); encher(s, 8, 0.4, 20 + k * 5); sup.push(s); }
+        if (c) por(nova(c, 14, `botao${k}`), (s) => encher(s, 8, 0.4, 20 + k * 5));
       });
     }
+
+    // A tela da página vai do topo até ao último botão com neve.
+    let fundo = 0;
+    for (const s of sup) for (const b of s.base) if (b > fundo) fundo = b;
+    const altura = fundo ? Math.ceil(fundo) + 14 : 0;
+    cp.hidden = !altura;
+    cp.style.width = `${W}px`;
+    cp.style.height = `${altura}px`;
+    dimensionar(cp, W, altura);
+    const r = cp.getBoundingClientRect();
+    px0 = r.left + scrollX; py0 = r.top + scrollY;
+    pintar = true;
+
     sup.push(chao());
     if (!flocos.length) flocos = Array.from({ length: Math.round((W * H) / 6500) }, () => novoFloco({}, false));
   }
 
   /* ---------- física ---------- */
 
-  // O chão acompanha o fundo do ecrã; na lista, some quando se desce a página.
-  const chaoAtivo = (s) => !s.fixa || scrollY < 200;
-  const baseEm = (s, i) => (s.fixa ? s.base[i] + scrollY : s.base[i] + s.dy);
+  // O chão está no fundo do ecrã e afunda-se à medida que se desce a página.
+  const desce = () => Math.max(0, scrollY);
+  const chaoAtivo = (s) => !s.fixa || desce() < s.max + 20;
+  const baseEm = (s, i) => (s.fixa ? s.base[i] + desce() + scrollY : s.base[i] + s.dy);
 
   function lancar(x, y, vx, vy, r, vida) {
     if (bolas.length >= MAX_BOLAS) return;
-    bolas.push({ x, y, vx, vy, r, vida });
+    // Quase tudo é pó; só alguns torrões grandes.
+    const grande = Math.random();
+    r *= grande < 0.6 ? 0.7 : grande < 0.92 ? 1.2 : 1.9;
+    bolas.push({ x, y, vx, vy, r, vida, img: desenhos.torrao(), rot: Math.random() * 6.28, vr: (Math.random() - 0.5) * 9 });
   }
 
   function lancarVarrida(x, y, vx, vy) {
@@ -231,6 +290,7 @@ function iniciar() {
         const m = s.h[i] - novo;
         if (m <= 0) continue;
         s.h[i] = novo;
+        pintar = true;
         acum += m;
         while (acum > VOL) { acum -= VOL; lancarVarrida(s.x0 + i, topo + Math.random() * m, vx, vy); }
       }
@@ -263,6 +323,7 @@ function iniciar() {
             const j = i + k;
             if (j >= 0 && j < s.h.length && !isNaN(s.base[j])) s.h[j] += vol * PESO[k + 2];
           }
+          pintar = true;
         }
         return true;
       }
@@ -276,8 +337,10 @@ function iniciar() {
     for (let i = 0; i < n - 1; i++) {
       if (isNaN(b[i]) || isNaN(b[i + 1]) || Math.abs(b[i + 1] - b[i]) > 3) continue;
       const d = h[i] - h[i + 1];
-      if (d > K) { const m = (d - K) * 0.3; h[i] -= m; h[i + 1] += m; }
-      else if (d < -K) { const m = (-d - K) * 0.3; h[i + 1] -= m; h[i] += m; }
+      const m = (Math.abs(d) - K) * 0.3;
+      if (m < 0.02) continue;
+      if (d > 0) { h[i] -= m; h[i + 1] += m; } else { h[i + 1] -= m; h[i] += m; }
+      pintar = true;
     }
     if (s.fixa) return;
     for (let i = 0; i < n; i++) {
@@ -289,12 +352,21 @@ function iniciar() {
 
   function passo(dt) {
     // A imagem estática flutua em CSS: a neve dela acompanha-a.
-    if (logo2d) logo2d.dy = logo2d.img.getBoundingClientRect().top + scrollY - logo2d.top0;
+    if (logo2d) {
+      const dy = logo2d.img.getBoundingClientRect().top + scrollY - logo2d.top0;
+      if (Math.abs(dy - logo2d.dy) > 0.05) { logo2d.dy = dy; pintar = true; }
+    }
+    tempo += dt;
+    // Brisa que muda devagar; os flocos de perto deslocam-se mais.
+    vento = 9 * Math.sin(tempo * 0.11) + 5 * Math.sin(tempo * 0.29 + 1.7);
     for (const f of flocos) {
       const y0 = f.y + scrollY;
-      f.y += f.v * dt;
-      f.x += Math.sin(f.y * 0.01 + f.f) * 12 * dt;
-      if (pousar(f.x, y0, f.y + scrollY, 0.6) || f.y > H + 5) novoFloco(f, true);
+      f.y += f.v * (1 + 0.12 * Math.sin(f.tomba * 2)) * dt;
+      f.x += (Math.sin(tempo * f.ritmo + f.fase) * f.balanco + (vento * f.v) / 40) * dt;
+      f.rot += f.vr * dt; f.tomba += f.vt * dt;
+      if (f.x < -12) f.x += W + 24; else if (f.x > W + 12) f.x -= W + 24;
+      const y1 = f.y + scrollY;
+      if (pousar(f.x, y0, y1, 0.6) || logo3d?.apanhar(f.x, y0, y1) || f.y > alturaTela + 5) novoFloco(f, true);
     }
     for (let k = bolas.length - 1; k >= 0; k--) {
       const p = bolas[k], y0 = p.y;
@@ -302,8 +374,9 @@ function iniciar() {
       p.vx *= Math.max(0, 1 - 1.2 * dt);
       p.x += p.vx * dt; p.y += p.vy * dt;
       p.vida -= dt;
+      p.rot += p.vr * dt;
       // A neve atirada desfaz-se no ar; só um pouco volta a pousar.
-      const fora = p.vida <= 0 || p.y > scrollY + H + 40 || p.x < -40 || p.x > W + 40;
+      const fora = p.vida <= 0 || p.y > scrollY + alturaTela + 40 || p.x < -40 || p.x > W + 40;
       if (fora || (p.vy > 0 && pousar(p.x, y0, p.y, 1.5))) { bolas[k] = bolas[bolas.length - 1]; bolas.pop(); }
     }
     for (const s of sup) assentar(s);
@@ -311,9 +384,8 @@ function iniciar() {
 
   /* ---------- desenho ---------- */
 
-  function monte(s) {
-    if (!chaoAtivo(s)) return;
-    const n = s.h.length, b = s.base, h = s.h, oy = s.fixa ? 0 : s.dy - scrollY;
+  function monte(c, s, x0, oy) {
+    const n = s.h.length, b = s.base, h = s.h;
     const hs = (k) => (h[Math.max(k - 2, 0)] + 2 * h[Math.max(k - 1, 0)] + 3 * h[k] + 2 * h[Math.min(k + 1, n - 1)] + h[Math.min(k + 2, n - 1)]) / 9;
     let i = 0;
     while (i < n) {
@@ -322,50 +394,57 @@ function iniciar() {
       let j = i;
       while (j + 1 < n && !isNaN(b[j + 1]) && h[j + 1] >= 0.3) j++;
       let alto = Infinity, baixo = -Infinity;
-      ctx.beginPath();
-      ctx.moveTo(s.x0 + i, b[i] + oy + 1);
+      c.beginPath();
+      c.moveTo(x0 + i, b[i] + oy + 1);
+      c.lineTo(x0 + i, b[i] - hs(i) + oy);
       for (let k = i; k <= j; k++) {
         const y = b[k] - hs(k) + oy;
-        ctx.lineTo(s.x0 + k + 0.5, y);
+        c.lineTo(x0 + k + 0.5, y);
         if (y < alto) alto = y;
         if (b[k] + oy > baixo) baixo = b[k] + oy;
       }
-      ctx.lineTo(s.x0 + j + 1, b[j] + oy + 1);
-      for (let k = j; k >= i; k--) ctx.lineTo(s.x0 + k + 0.5, b[k] + oy + 1.5);
-      ctx.closePath();
-      if (baixo >= -20 && alto <= H + 20) {
-        const g = ctx.createLinearGradient(0, alto, 0, baixo + 1);
-        g.addColorStop(0, '#f6f7fc');
-        g.addColorStop(1, '#d3d7e8');
-        ctx.fillStyle = g;
-        ctx.fill();
-      }
+      c.lineTo(x0 + j + 1, b[j] - hs(j) + oy);
+      c.lineTo(x0 + j + 1, b[j] + oy + 1);
+      for (let k = j; k >= i; k--) c.lineTo(x0 + k + 0.5, b[k] + oy + 1.5);
+      c.closePath();
+      const g = c.createLinearGradient(0, alto, 0, baixo + 1);
+      g.addColorStop(0, '#f6f7fc');
+      g.addColorStop(1, '#d3d7e8');
+      c.fillStyle = g;
+      c.fill();
       i = j + 1;
     }
   }
 
+  // Desenha os montes escolhidos, com a sombra suave por baixo.
+  function montes(c, quais, desenha) {
+    c.save();
+    c.shadowColor = 'rgba(8, 6, 24, 0.45)';
+    c.shadowBlur = 6;
+    c.shadowOffsetY = 2;
+    for (const s of sup) if (quais(s)) desenha(s);
+    c.restore();
+  }
+
+  function desenharPagina() {
+    ctp.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctp.clearRect(0, 0, cp.width, cp.height);
+    montes(ctp, (s) => !s.fixa, (s) => monte(ctp, s, s.x0 - px0, s.dy - py0));
+  }
+
   function desenhar() {
+    if (pintar) { pintar = false; desenharPagina(); }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, W, H);
-    ctx.save();
-    ctx.shadowColor = 'rgba(8, 6, 24, 0.45)';
-    ctx.shadowBlur = 6;
-    ctx.shadowOffsetY = 2;
-    for (const s of sup) monte(s);
-    ctx.restore();
-    ctx.fillStyle = '#fff';
+    ctx.clearRect(0, 0, W, alturaTela);
+    montes(ctx, (s) => s.fixa && chaoAtivo(s), (s) => monte(ctx, s, s.x0, desce()));
+    ctx.imageSmoothingQuality = 'high';
     for (const f of flocos) {
       ctx.globalAlpha = f.a;
-      ctx.beginPath();
-      ctx.arc(f.x, f.y, f.r, 0, 6.2832);
-      ctx.fill();
+      desenhos.pintar(ctx, f.img, f.x, f.y, f.r, f.rot, 0.55 + 0.45 * Math.abs(Math.cos(f.tomba)), dpr);
     }
-    ctx.fillStyle = '#eef0f8';
     for (const p of bolas) {
       ctx.globalAlpha = Math.min(0.95, p.vida / 0.3);
-      ctx.beginPath();
-      ctx.arc(p.x, p.y - scrollY, p.r, 0, 6.2832);
-      ctx.fill();
+      desenhos.pintar(ctx, p.img, p.x, p.y - scrollY, p.r * 1.25, p.rot, 1, dpr);
     }
     ctx.globalAlpha = 1;
   }
@@ -373,8 +452,10 @@ function iniciar() {
   function ciclo(t) {
     if (!ligada) {
       aCorrer = false;
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, cv.width, cv.height);
+      for (const [c, tela] of [[ctx, cv], [ctp, cp]]) {
+        c.setTransform(1, 0, 0, 1, 0, 0);
+        c.clearRect(0, 0, tela.width, tela.height);
+      }
       return;
     }
     const dt = Math.min(0.033, (t - antes) / 1000);
@@ -443,7 +524,7 @@ function iniciar() {
   /* ---------- arranque ---------- */
 
   async function comecar() {
-    document.body.append(cv);
+    document.body.append(cp, cv);
     try { await document.fonts.ready; } catch { /* segue sem esperar */ }
     construir();
     botao();
@@ -452,7 +533,13 @@ function iniciar() {
     addEventListener('touchend', () => { ultimo = null; });
     let tm;
     const refazer = (atraso) => { clearTimeout(tm); tm = setTimeout(construir, atraso); };
-    addEventListener('resize', () => refazer(200));
+    // No telemóvel, a barra do endereço a esconder-se também dá "resize": aí nada muda de sítio.
+    addEventListener('resize', () => {
+      if (raiz.clientWidth !== W || raiz.clientHeight !== H || resolucao() !== dpr) refazer(200);
+    });
+    // O nome ou os botões mudaram de tamanho (outra língua, letra acabada de carregar).
+    const medidor = new ResizeObserver(() => refazer(120));
+    document.querySelectorAll('.hero, #hero-title, .hero .more__link').forEach((el) => medidor.observe(el));
     // Mudanças de modo (grelha, explorar, lista) e o 3D a entrar ou a sair.
     let explorar = !inicioVisivel();
     new MutationObserver(() => {
