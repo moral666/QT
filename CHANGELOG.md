@@ -6,6 +6,17 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 23 de dezembro de 2026: neve de Natal no site (sem mudanças nas apps nem nos relays)
+
+- **Site:** até 5 de janeiro de 2027, a página inicial tem neve. Cai devagar, acumula-se em cima do
+  nome, dos botões e nos cantos de baixo (sem tapar texto nem botões) e varre-se com o rato ou com o
+  dedo. No logótipo 3D, a neve tem a espessura do objeto e sai toda de uma vez quando ele roda (volta
+  de entrada, toque ou arrasto); volta a acumular em cerca de 10 segundos. Com a imagem estática, fica
+  em cima do contorno da imagem. O botão do floco desliga-a (nas dez línguas) e, com "reduzir
+  movimento", não aparece. Tudo está em `site/src/natal/`, num ficheiro à parte carregado depois da
+  página; no código existente só entra a linha do `main.js` que o chama. A 6 de janeiro deixa de
+  aparecer sozinha.
+
 ### 13 de dezembro de 2026: listas de versões e workflow das dependências (as apps e os relays só mudam na próxima compilação)
 
 - **Cargo.lock:** o `pin-project-lite` 0.2.17, retirado do registo, passa à 0.2.19. Entra nas apps e

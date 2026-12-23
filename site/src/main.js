@@ -109,3 +109,4 @@ function imageReady(image) {
     image.addEventListener('error', () => reject(new Error('imagem do logótipo indisponível')), { once: true });
   });
 }
+if (Date.now() < new Date(2027, 0, 6).getTime()) afterPageLoad(() => import('./natal/neve.js').catch(() => {})); // Neve de Natal até 5/1/2027 (src/natal/)
