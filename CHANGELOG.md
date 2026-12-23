@@ -16,6 +16,8 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
   movimento", não aparece. Tudo está em `site/src/natal/`, num ficheiro à parte carregado depois da
   página; no código existente só entra a linha do `main.js` que o chama. A 6 de janeiro deixa de
   aparecer sozinha.
+- **Site (correção):** a neve ficava desviada para a esquerda em cima do nome e dos botões quando a
+  barra de deslocamento está à vista e no Brave. Passa a usar as medidas da própria área de desenho.
 
 ### 13 de dezembro de 2026: listas de versões e workflow das dependências (as apps e os relays só mudam na próxima compilação)
 

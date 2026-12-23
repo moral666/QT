@@ -165,7 +165,11 @@ function iniciar() {
 
   function construir() {
     dpr = Math.min(matchMedia('(pointer: coarse)').matches ? 1.5 : 2, devicePixelRatio || 1);
-    W = innerWidth; H = innerHeight;
+    // Medidas da própria tela: innerWidth inclui a barra de deslocamento e, com ela à vista,
+    // a neve ficava encolhida e desviada para a esquerda.
+    const caixa = cv.getBoundingClientRect();
+    W = Math.round(caixa.width) || document.documentElement.clientWidth;
+    H = Math.round(caixa.height) || document.documentElement.clientHeight;
     cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
     sup = []; acum = 0; ultimo = null; logo2d = null;
     if (inicioVisivel()) {
