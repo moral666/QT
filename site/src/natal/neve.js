@@ -12,6 +12,7 @@
 import { criarFlocos } from './flocos.js';
 import { alturaNeve } from './perfil.js';
 import './neve.css';
+import './apoio.js'; // cartão da Operação Nariz Vermelho, também sem neve
 import { L } from '../i18n.js';
 
 const ATE = new Date(2027, 0, 6);

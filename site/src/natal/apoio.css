@@ -1,0 +1,268 @@
+/* Natal: Operação Nariz Vermelho (até 5 de janeiro de 2027). Carregado só com src/natal/apoio.js. */
+
+.apoio-natal {
+  --apoio-direita: max(var(--gutter), env(safe-area-inset-right));
+  color: var(--ice);
+  font-family: var(--font-text);
+}
+
+.apoio-natal__janela,
+.apoio-natal__pilula {
+  position: fixed;
+  z-index: 30;
+  transition:
+    opacity 0.25s ease,
+    transform 0.25s ease,
+    visibility 0s linear 0s;
+}
+
+/* Escondida: sem clique nem foco, a desaparecer devagar. */
+.apoio-natal__janela,
+.apoio-natal.is-topo .apoio-natal__pilula {
+  visibility: hidden;
+  opacity: 0;
+  transform: scale(0.96);
+  transition:
+    opacity 0.25s ease,
+    transform 0.25s ease,
+    visibility 0s linear 0.25s;
+}
+
+/* ---------- Pílula: ao lado do botão da neve (ou no lugar dele) ---------- */
+
+.apoio-natal__pilula {
+  top: 4.75rem;
+  inset-inline-end: calc(var(--apoio-direita) + 2.9rem);
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  height: 2.4rem;
+  max-width: calc(100% - 2 * var(--gutter) - 2.9rem);
+  padding-inline: 0.5rem 0.95rem;
+  border: 1px solid rgba(224, 50, 60, 0.5);
+  border-radius: 999px;
+  background:
+    radial-gradient(90% 140% at 0% 50%, rgba(224, 50, 60, 0.25), transparent 70%),
+    rgba(5, 6, 13, 0.88);
+  color: var(--ice);
+  font: 600 var(--step--1) / 1 var(--font-text);
+  letter-spacing: 0.01em;
+  text-decoration: none;
+  white-space: nowrap;
+  transform-origin: top right;
+}
+
+[dir='rtl'] .apoio-natal__pilula {
+  background:
+    radial-gradient(90% 140% at 100% 50%, rgba(224, 50, 60, 0.25), transparent 70%),
+    rgba(5, 6, 13, 0.88);
+  transform-origin: top left;
+}
+
+.apoio-natal--sem-neve .apoio-natal__pilula {
+  inset-inline-end: var(--apoio-direita);
+  max-width: calc(100% - 2 * var(--gutter));
+}
+
+.apoio-natal__pilula:hover {
+  border-color: #f0444d;
+  background-color: rgba(224, 50, 60, 0.12);
+}
+
+.apoio-natal__pilula-texto {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.apoio-natal__pilula .apoio-natal__seta {
+  color: #ff9ca1;
+}
+
+/* ---------- Janela: por baixo do botão da neve, só em ecrãs grandes ---------- */
+
+.apoio-natal__janela {
+  top: 7.75rem;
+  inset-inline-end: var(--apoio-direita);
+  display: none;
+  width: 17.5rem;
+  padding: 0.85rem 1rem 1rem;
+  border: 1px solid rgba(224, 50, 60, 0.4);
+  border-radius: 1rem;
+  background:
+    radial-gradient(130% 90% at 0% 0%, rgba(224, 50, 60, 0.22), transparent 60%),
+    rgba(8, 9, 18, 0.93);
+  box-shadow: 0 1rem 2.5rem rgba(0, 0, 0, 0.5);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  transform-origin: top right;
+}
+
+[dir='rtl'] .apoio-natal__janela {
+  background:
+    radial-gradient(130% 90% at 100% 0%, rgba(224, 50, 60, 0.22), transparent 60%),
+    rgba(8, 9, 18, 0.93);
+  transform-origin: top left;
+}
+
+.apoio-natal--sem-neve .apoio-natal__janela {
+  top: 4.75rem;
+}
+
+@media (min-width: 1100px) and (min-height: 500px) {
+  .apoio-natal__janela {
+    display: block;
+  }
+
+  .apoio-natal.is-topo .apoio-natal__janela {
+    visibility: visible;
+    opacity: 1;
+    transform: none;
+    transition-delay: 0s;
+  }
+}
+
+/* Em ecrãs pequenos a pílula fica sempre à vista. */
+@media not ((min-width: 1100px) and (min-height: 500px)) {
+  .apoio-natal.is-topo .apoio-natal__pilula {
+    visibility: visible;
+    opacity: 1;
+    transform: none;
+    transition-delay: 0s;
+  }
+}
+
+.apoio-natal__topo {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.55rem;
+}
+
+/* Nariz desenhado (só com COM_LOGO = false em apoio.js). */
+.apoio-natal__nariz {
+  flex: none;
+  width: 1.1rem;
+  height: 1.1rem;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #ffb3b6 0 8%, #f0444d 30%, #c81f2a 70%, #8d0f18 100%);
+  box-shadow: 0 0 0.5rem rgba(224, 50, 60, 0.55);
+}
+
+.apoio-natal__etiqueta {
+  flex: 1;
+  align-self: center;
+  color: #ff9ca1;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.apoio-natal__topo .apoio-natal__nariz {
+  align-self: center;
+}
+
+/* Logótipo inteiro na janela. */
+.apoio-natal__logo {
+  display: block;
+  width: auto;
+  height: 3.5rem;
+}
+
+/* Na pílula só se vê o símbolo (a parte esquerda do logótipo). */
+.apoio-natal__simbolo {
+  flex: none;
+  width: 1.85rem;
+  height: 1.7rem;
+  object-fit: cover;
+  object-position: 0 50%;
+}
+
+.apoio-natal__fechar {
+  display: grid;
+  place-items: center;
+  width: 1.9rem;
+  height: 1.9rem;
+  margin-block-start: -0.35rem;
+  margin-inline-end: -0.45rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--mist);
+  font: 1.2rem / 1 system-ui, sans-serif;
+  cursor: pointer;
+  transition: color 0.2s ease, background-color 0.2s ease;
+}
+
+.apoio-natal__fechar:hover {
+  background-color: rgba(255, 255, 255, 0.07);
+  color: var(--ice);
+}
+
+.apoio-natal__titulo {
+  display: block;
+  margin: 0.75rem 0 0.3rem;
+  font-size: 1.05rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.apoio-natal__texto {
+  display: block;
+  margin-bottom: 0.95rem;
+  color: var(--mist);
+  font-size: 0.84rem;
+  line-height: 1.45;
+}
+
+/* O botão vermelho. */
+.apoio-natal__acao {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  padding: 0.7rem 0.9rem;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #ef4650, #c81f2a);
+  box-shadow:
+    0 0.35rem 1rem rgba(224, 50, 60, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  color: #fff;
+  font: 700 0.875rem / 1.2 var(--font-text);
+  text-align: center;
+  text-decoration: none;
+  transition: filter 0.2s ease, transform 0.2s ease;
+}
+
+.apoio-natal__acao:hover {
+  filter: brightness(1.1);
+}
+
+.apoio-natal__acao:active {
+  transform: translateY(1px);
+}
+
+.apoio-natal__fechar:focus-visible,
+.apoio-natal__acao:focus-visible,
+.apoio-natal__pilula:focus-visible {
+  outline: 2px solid var(--lilac);
+  outline-offset: 2px;
+}
+
+/* Telemóveis estreitos: letra um pouco mais pequena para a frase caber. */
+@media (max-width: 400px) {
+  .apoio-natal__pilula {
+    gap: 0.45rem;
+    padding-inline: 0.4rem 0.8rem;
+    font-size: 0.8rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .apoio-natal__janela,
+  .apoio-natal__pilula,
+  .apoio-natal__acao {
+    transition: none !important;
+  }
+}

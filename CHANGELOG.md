@@ -6,6 +6,17 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 23 de dezembro de 2026: Natal solidário no site (sem mudanças nas apps nem nos relays)
+
+- **Site:** até 5 de janeiro de 2027, a página inicial convida a apoiar a Operação Nariz Vermelho
+  («Apoia uma criança este Natal», com ligação para narizvermelho.pt e o logótipo deles). Em ecrãs
+  grandes, no topo da página, é uma janela por baixo do botão da neve, com um botão vermelho; ao
+  descer, ao explorar a grelha, depois do × e no telemóvel é uma pílula ao lado do botão da neve,
+  sem tapar o logótipo nem o texto. Aparece também com «reduzir movimento» (no lugar do botão da
+  neve), está nas 10 línguas do site e não guarda nada no navegador. Fica toda em `site/src/natal/`
+  (`apoio.js`, `apoio.css` e `nariz-vermelho.png`), carregada pela neve; a 6 de janeiro deixa de
+  aparecer sozinha. Com `COM_LOGO = false` em `apoio.js`, o logótipo dá lugar a um nariz desenhado.
+
 ### 23 de dezembro de 2026: neve de Natal no site (sem mudanças nas apps nem nos relays)
 
 - **Site:** até 5 de janeiro de 2027, a página inicial tem neve. Cai devagar, acumula-se em cima do
