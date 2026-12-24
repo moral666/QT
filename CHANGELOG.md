@@ -29,6 +29,15 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 - **iPhone:** a app religa também ao mudar de uma rede Wi-Fi para outra, e as páginas web, SVG e
   webarchive recebidas só se guardam.
 
+### 24 de dezembro de 2026: instalação dos relays, CI e site
+
+- **Relays:** a porta 80 tem os mesmos limites por IP da 443, o travão passa a 15 000 ligações por relay
+  e o histórico do Redis em disco é reescrito uma vez por dia, para o que foi apagado sair também do
+  disco. O `setup-ec2.sh` compila com a versão do Rust do CI e guarda o programa anterior.
+- **CI:** as ações ficam fixas por commit e só com permissão de leitura.
+- **Site:** o estado dos servidores é verificado uma vez para todas as visitas, e o navegador passa a usar
+  sempre `https`. A página de privacidade explica melhor o que fica no servidor e por quanto tempo.
+
 ### 24 de dezembro de 2026: ordens assinadas entre relays e medalhas retiradas
 
 - **Relays (operador):** as ordens do operador que passam de um relay para outro vão assinadas no

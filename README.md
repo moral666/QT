@@ -46,7 +46,7 @@ Quase todos os mensageiros pedem o número de telefone. Mesmo com as mensagens c
 
 ## Como protege a privacidade
 
-- **Protocolo do tipo Signal:** PQXDH (X25519 + ML-KEM-768, resistente a computadores quânticos) para começar a conversa, Double Ratchet para cada mensagem e Sealed Sender para esconder o remetente.
+- **Protocolo do tipo Signal:** PQXDH (X25519 + ML-KEM-768, resistente a computadores quânticos) para começar a conversa, Double Ratchet para cada mensagem e Sealed Sender: o remetente vai cifrado dentro da mensagem e o servidor não o guarda (ao enviar, a ligação é a da tua conta, e um servidor mal-intencionado podia associá-la).
 - **Chaves que rodam:** as chaves publicadas no servidor (signed pre-key e ML-KEM) rodam a cada 7 dias, e há chaves de uso único, uma por cada conversa nova.
 - **Mensagens do mesmo tamanho:** o texto leva enchimento até 4 tamanhos fixos, por isso o servidor não distingue uma mensagem curta de um recibo.
 - **Ligação protegida:** Noise Protocol por cima de TLS (`wss://`), com a chave do servidor fixada nas apps.

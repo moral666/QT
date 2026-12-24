@@ -32,10 +32,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Instalar toolchain Rust
-        uses: dtolnay/rust-toolchain@1.100.0
+        uses: dtolnay/rust-toolchain@fb72c7dba8678c49f2203198a77b99871dcab9f6 # 1.100.0
         with:
           components: clippy
 
@@ -54,7 +54,8 @@ jobs:
     timeout-minutes: 45
     services:
       redis:
-        image: redis
+        # A versao que os relays usam (Ubuntu 24.04).
+        image: redis:7.0.15
         ports:
           - 6379:6379
         options: >-
@@ -63,11 +64,11 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # Versao fixa em todos os workflows. Subir de versao e uma mudanca a parte.
       - name: Instalar toolchain Rust
-        uses: dtolnay/rust-toolchain@1.100.0
+        uses: dtolnay/rust-toolchain@fb72c7dba8678c49f2203198a77b99871dcab9f6 # 1.100.0
 
       # Guarda as dependencias ja compiladas. So o main grava; os pull requests aproveitam.
       - name: Cache do Rust

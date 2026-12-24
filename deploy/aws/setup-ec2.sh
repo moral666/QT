@@ -27,6 +27,8 @@ REPO="https://github.com/moral666/QT.git"
 # O ramo security-hardening ja nao existe no GitHub (desde 29/10/2026 so ha o main).
 BRANCH="${QT_BRANCH:-main}"
 SRC=/opt/qt-src
+# A mesma versao do CI (.github/workflows): o que corre no relay e o que foi testado.
+RUST=1.100.0
 ENV_FILE=/etc/qt/relay.env
 
 [ "$(id -u)" -eq 0 ] || { echo "Corre com sudo."; exit 1; }
@@ -116,10 +118,11 @@ fi
 # ---------- 3. Rust + codigo ----------
 if [ ! -x /root/.cargo/bin/cargo ]; then
   log "A instalar Rust (rustup, perfil minimo)"
-  curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+  curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST"
 fi
 # shellcheck disable=SC1091
 source /root/.cargo/env
+rustup toolchain install "$RUST" --profile minimal --no-self-update
 
 log "A obter o codigo ($BRANCH)"
 if [ -d "$SRC/.git" ]; then
@@ -130,7 +133,8 @@ else
 fi
 
 log "A compilar o relay (release; pode demorar 5-15 min numa instancia pequena)"
-cargo build --release --manifest-path "$SRC/Cargo.toml" -p qt_server --bin relay_server --bin call_relay
+# --locked: exatamente as versoes do Cargo.lock, as que o CI testou.
+cargo "+$RUST" build --release --locked --manifest-path "$SRC/Cargo.toml" -p qt_server --bin relay_server --bin call_relay
 
 # ---------- 4. Utilizador e binario ----------
 id qt >/dev/null 2>&1 || useradd --system --home /var/lib/qt --shell /usr/sbin/nologin qt
@@ -140,8 +144,17 @@ install -d -o qt -g qt -m 700 /var/lib/qt/copias
 # Estado publico (tempo medio de entrega), servido em /estado.json: so este ficheiro, nada mais.
 install -d -o qt -g qt -m 755 /var/lib/qt-estado
 install -d -o root -g qt -m 750 /etc/qt
-install -o root -g root -m 755 "$SRC/target/release/relay_server" /usr/local/bin/qt-relay
-install -o root -g root -m 755 "$SRC/target/release/call_relay" /usr/local/bin/qt-call-relay
+# O programa que estava a correr fica em *.anterior, para voltar atras sem compilar (ver
+# docs/deploy-wss.md). Correr o script outra vez com o mesmo codigo nao o substitui.
+instalar() {
+  local novo="$1" destino="$2"
+  if [ -f "$destino" ] && ! cmp -s "$novo" "$destino"; then
+    cp -p "$destino" "$destino.anterior"
+  fi
+  install -o root -g root -m 755 "$novo" "$destino"
+}
+instalar "$SRC/target/release/relay_server" /usr/local/bin/qt-relay
+instalar "$SRC/target/release/call_relay" /usr/local/bin/qt-call-relay
 
 # ---------- 5. Redis: so localhost + ACL ----------
 log "A configurar o Redis (so 127.0.0.1, utilizador com ACL minima)"
@@ -149,12 +162,20 @@ if [ -f "$ENV_FILE" ] && grep -q '^REDIS_URL=redis://qt-relay:' "$ENV_FILE"; the
   REDIS_PASS=$(sed -n 's|^REDIS_URL=redis://qt-relay:\([0-9a-f]*\)@.*|\1|p' "$ENV_FILE")
 fi
 REDIS_PASS="${REDIS_PASS:-$(openssl rand -hex 32)}"
-sed -e "s/SUBSTITUI_POR_PASSWORD_FORTE/$REDIS_PASS/" "$SRC/deploy/redis/qt-redis.conf" > /etc/redis/qt-redis.conf
+# Password so para reescrever o historico (ver qt-redis-historico.service): nova em cada corrida.
+HIST_PASS=$(openssl rand -hex 32)
+( umask 077; echo "REDISCLI_AUTH=$HIST_PASS" > /etc/qt/redis-historico.env )
+sed -e "s/SUBSTITUI_POR_PASSWORD_FORTE/$REDIS_PASS/" -e "s/SUBSTITUI_POR_OUTRA_PASSWORD/$HIST_PASS/" \
+  "$SRC/deploy/redis/qt-redis.conf" > /etc/redis/qt-redis.conf
 chown redis:redis /etc/redis/qt-redis.conf
 chmod 640 /etc/redis/qt-redis.conf
 grep -q '^include /etc/redis/qt-redis.conf' /etc/redis/redis.conf || echo 'include /etc/redis/qt-redis.conf' >> /etc/redis/redis.conf
 systemctl enable redis-server >/dev/null 2>&1
 systemctl restart redis-server
+# Uma vez por dia o historico do Redis em disco e reescrito: o que foi apagado sai de la.
+install -m 644 "$SRC/deploy/systemd/qt-redis-historico.service" "$SRC/deploy/systemd/qt-redis-historico.timer" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now qt-redis-historico.timer >/dev/null 2>&1
 
 # ---------- 6. Relay (systemd) ----------
 log "A configurar o servico do relay"
@@ -168,7 +189,7 @@ V_NOVAS="${RELAY_NOVAS_CONTAS:-$PREV_NOVAS}"
 case "$V_NOVAS" in 0|1) ;; *) echo "Aviso: RELAY_NOVAS_CONTAS='$V_NOVAS' nao e 0 nem 1; fica $PREV_NOVAS" >&2; V_NOVAS="$PREV_NOVAS" ;; esac
 # Os limites que ja estavam no relay.env ficam ao voltar a correr o script (como o
 # RELAY_NOVAS_CONTAS); so mudam se forem passados ao script. Antes voltavam sempre a omissao:
-# atualizar o codigo repunha, sem aviso, o teto de ligacoes em 10 000.
+# atualizar o codigo repunha, sem aviso, o teto de ligacoes.
 env_val() {
   local name="$1" def="$2" v prev=""
   [ -f "$ENV_FILE" ] && prev=$(sed -n "s/^$name=//p" "$ENV_FILE" | tail -n 1)
@@ -180,7 +201,7 @@ env_val() {
   esac
   printf '%s' "$v"
 }
-V_MAX_CONNECTIONS=$(env_val RELAY_MAX_CONNECTIONS 10000)
+V_MAX_CONNECTIONS=$(env_val RELAY_MAX_CONNECTIONS 15000)
 V_BLOB_TOTAL=$(env_val RELAY_BLOB_MAX_TOTAL_MB 2048)
 V_BLOB_DAILY=$(env_val RELAY_BLOB_USER_DAILY_MB 1024)
 V_BLOB_FREE=$(env_val RELAY_BLOB_MIN_FREE_MB 1024)
@@ -208,9 +229,9 @@ RELAY_NEW_ACCOUNTS_PER_MIN=$V_NEW_ACCOUNTS
 # Ligacoes autenticadas de quem ainda nao tem conta aqui.
 RELAY_MAX_UNREGISTERED=$V_UNREGISTERED
 # Ligacoes em simultaneo (uma por app aberta desde a 0.9.45). No teste de carga de 29/10/2026,
-# ~42 KB por pessoa ligada (relay, HAProxy e Redis). Travao decidido a 29/10/2026: 25 000 por
-# relay. 10 000 so na primeira instalacao; nas atualizacoes fica o que estava. Para mudar:
-#   sudo RELAY_MAX_CONNECTIONS=25000 bash setup-ec2.sh
+# ~42 KB por pessoa ligada (relay, HAProxy e Redis). Travao decidido a 30/11/2026: 15 000 por
+# relay. Nas atualizacoes fica o que estava. Para mudar:
+#   sudo RELAY_MAX_CONNECTIONS=15000 bash setup-ec2.sh
 RELAY_MAX_CONNECTIONS=$V_MAX_CONNECTIONS
 RELAY_NOVAS_CONTAS=$V_NOVAS
 EOF
@@ -390,7 +411,7 @@ install -d -m 700 /etc/haproxy/certs
 #   mais espera na fila do sistema e entra quando houver lugar.
 # - maxsslrate: handshakes TLS novos por segundo. Nas entradas em massa o CPU acabava nos
 #   handshakes; acima do limite as ligacoes novas esperam (nao sao recusadas). Depois de uma
-#   queda, 25 000 pessoas voltam em ~85 s em vez de todas ao mesmo tempo.
+#   queda, 15 000 pessoas voltam em ~50 s em vez de todas ao mesmo tempo.
 # Seguem o travao do relay a cada corrida. Para mudar (so nesta corrida):
 #   sudo HAPROXY_MAXCONN=30000 HAPROXY_MAXSSLRATE=400 bash setup-ec2.sh
 V_HA_MAXCONN="${HAPROXY_MAXCONN:-$((V_MAX_CONNECTIONS + 3000))}"
@@ -414,7 +435,7 @@ global
     tune.maxrewrite 1024
     # Retoma de sessao TLS (do lado do servidor, sem tickets): ao voltar a ligar (Wi-Fi <-> dados
     # moveis, app reaberta) o telemovel salta a verificacao do certificado e o HAProxy a
-    # assinatura. Por omissao: 20 000 sessoes durante 5 min; o travao do relay e 25 000 e as
+    # assinatura. Por omissao: 20 000 sessoes durante 5 min; o travao do relay e 15 000 e as
     # religacoes passam muitas vezes dos 5 min. ~200 bytes por sessao (~10 MB), so em memoria.
     tune.ssl.cachesize 50000
     tune.ssl.lifetime 3600
@@ -435,6 +456,12 @@ defaults
 
 frontend http
     bind :80
+    # Os mesmos limites por IP da 443, e um teto para a porta inteira: aqui so passam o desafio
+    # do Let's Encrypt e o salto para https, e nunca gastam as ligacoes das apps.
+    maxconn 500
+    stick-table type ipv6 size 20k expire 60s store conn_cur,conn_rate(10s)
+    tcp-request connection track-sc0 src
+    tcp-request connection reject if { sc0_conn_cur gt 100 } || { sc0_conn_rate gt 100 }
     acl acme path_beg /.well-known/acme-challenge/
     use_backend acme if acme
     http-request redirect scheme https code 301 unless acme
@@ -536,6 +563,11 @@ systemctl is-active --quiet qt-relay     && echo "  Relay: ativo"   || { echo " 
 systemctl is-active --quiet haproxy      && echo "  HAProxy: ativo" || { echo "  HAProxy: FALHOU (journalctl -u haproxy)"; exit 1; }
 systemctl is-active --quiet qt-estado    && echo "  Estado: ativo"  || echo "  Estado: FALHOU (journalctl -u qt-estado); o resto funciona"
 systemctl is-active --quiet qt-call-relay && echo "  Chamadas: ativo" || echo "  Chamadas: FALHOU (journalctl -u qt-call-relay); as mensagens funcionam"
+if systemctl start qt-redis-historico.service; then
+  echo "  Historico do Redis: reescrito (e uma vez por dia)"
+else
+  echo "  Historico do Redis: FALHOU (journalctl -u qt-redis-historico); o resto funciona"
+fi
 echo "  Portas abertas para fora (so devem aparecer 22, 80 e 443):"
 ss -tlnH | awk '{print $4}' | grep -v -E '^(127\.0\.0\.1|\[::1\]):' | sed 's/^/    /'
 echo "  UDP aberto para fora (so deve aparecer 443, chamadas; abrir 443 UDP no Security Group):"

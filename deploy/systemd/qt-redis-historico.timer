@@ -1,0 +1,11 @@
+[Unit]
+Description=QT: reescrever o historico do Redis uma vez por dia
+
+[Timer]
+# De madrugada; se a maquina estava desligada, corre quando voltar.
+OnCalendar=*-*-* 04:10:00 UTC
+RandomizedDelaySec=20min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

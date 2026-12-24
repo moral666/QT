@@ -62,6 +62,8 @@ function contentSecurityPolicy() {
         '# Noutros servidores (nginx, Apache, Caddy), copie estes valores; ver README.md.',
         '/*',
         `  Content-Security-Policy: ${headersPolicy}`,
+        // O navegador passa a abrir o site sempre por https durante um ano.
+        '  Strict-Transport-Security: max-age=31536000',
         '  Referrer-Policy: no-referrer',
         '  X-Content-Type-Options: nosniff',
         '  Permissions-Policy: camera=(), microphone=(), geolocation=(), interest-cohort=()',

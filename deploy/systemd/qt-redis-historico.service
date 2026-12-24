@@ -1,0 +1,22 @@
+# Reescreve o historico do Redis em disco (AOF). O AOF e uma lista de tudo o que foi gravado: sem
+# isto, uma conta ou um token ja apagados podiam continuar no ficheiro ate ele crescer o
+# suficiente para o Redis o reescrever sozinho. Depois da reescrita so la esta o que ainda existe.
+#
+# Usa um utilizador do Redis que so pode dar esta ordem (deploy/redis/qt-redis.conf): nao le nem
+# escreve nada. A password esta em /etc/qt/redis-historico.env (escrita pelo setup-ec2.sh).
+[Unit]
+Description=QT: reescrever o historico do Redis
+After=redis-server.service
+Requires=redis-server.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/qt/redis-historico.env
+ExecStart=/usr/bin/redis-cli -e -h 127.0.0.1 --user qt-historico --no-auth-warning bgrewriteaof
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+IPAddressDeny=any
+IPAddressAllow=localhost

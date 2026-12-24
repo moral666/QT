@@ -42,8 +42,9 @@ Todos são normas públicas e publicadas. Nenhum é criptografia proprietária o
 | Proteção da chave da base de dados | Android Keystore, AES-256-GCM | FIPS 197; NIST SP 800-38D |
 | Código de bloqueio da app | Argon2id | RFC 9106 |
 
-O servidor (relay) não consegue ler as mensagens nem saber quem as enviou (*sealed sender*):
-só encaminha envelopes cifrados.
+O servidor (relay) não consegue ler as mensagens. O envelope não diz quem o enviou (*sealed sender*)
+e o servidor não o guarda, embora a ligação de quem envia seja autenticada. Só encaminha envelopes
+cifrados.
 
 ### Enquadramento nos EUA (EAR)
 
@@ -121,8 +122,9 @@ All are public, published standards. None is proprietary or non-standard cryptog
 | Database key protection | Android Keystore, AES-256-GCM | FIPS 197; NIST SP 800-38D |
 | App lock code | Argon2id | RFC 9106 |
 
-The server (relay) cannot read messages or learn who sent them (sealed sender): it only
-forwards encrypted envelopes.
+The server (relay) cannot read messages. The envelope does not say who sent it (sealed sender) and
+the server does not store it, although the sending connection is authenticated. It only forwards
+encrypted envelopes.
 
 ### United States (EAR)
 

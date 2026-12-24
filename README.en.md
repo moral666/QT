@@ -46,7 +46,7 @@ It is also a working example of "data protection by design", as the GDPR asks: e
 
 ## How it protects privacy
 
-- **Signal-style protocol:** PQXDH (X25519 + ML-KEM-768, resistant to quantum computers) to start a conversation, Double Ratchet for each message and Sealed Sender to hide the sender.
+- **Signal-style protocol:** PQXDH (X25519 + ML-KEM-768, resistant to quantum computers) to start a conversation, Double Ratchet for each message and Sealed Sender: the sender travels encrypted inside the message and the server does not store it (while sending, the connection is your account’s, and a malicious server could link the two).
 - **Rotating keys:** the keys published on the server (signed pre-key and ML-KEM) rotate every 7 days, and there are one-time keys, one per new conversation.
 - **Same-size messages:** text is padded to 4 fixed sizes, so the server cannot tell a short message from a receipt.
 - **Protected connection:** Noise Protocol on top of TLS (`wss://`), with the server key pinned in the apps.

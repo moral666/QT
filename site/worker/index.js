@@ -55,6 +55,12 @@ const PING_TIMEOUT_MS = 3000;
 const TIMEOUT_MS = 5000;
 /** O estado.json é reescrito a cada minuto; mais velho do que isto, já não vale. */
 const STATUS_MAX_AGE_S = 180;
+/** Quem espera pela verificação de outro pedido desiste ao fim disto e faz a sua. */
+const SHARED_WAIT_MS = 12000;
+
+/** Verificação em curso (promessa) e última resposta, partilhadas por todos os pedidos. */
+let running = null;
+let last = null;
 
 export default {
   async fetch(request, env, ctx) {
@@ -76,6 +82,41 @@ async function estado(request, env, ctx) {
   const cached = await cache.match(key);
   if (cached) return cached;
 
+  const response = json(await sharedCheck(request, env, ctx), 200, `public, max-age=${CACHE_SECONDS}`);
+  ctx.waitUntil(cache.put(key, response.clone()));
+  return response;
+}
+
+/**
+ * Uma verificação de cada vez. Com um relay em baixo cada uma demora segundos, e a cache só se
+ * enche no fim: sem isto, todas as visitas desse intervalo verificavam os relays outra vez.
+ */
+async function sharedCheck(request, env, ctx) {
+  if (last && Date.now() - last.at < CACHE_SECONDS * 1000) return last.body;
+  if (running) {
+    const body = await Promise.race([
+      running.catch(() => null),
+      new Promise((resolve) => setTimeout(() => resolve(null), SHARED_WAIT_MS)),
+    ]);
+    if (body) return body;
+  }
+  const mine = checkRelays(request, env).then((body) => {
+    last = { at: Date.now(), body };
+    return body;
+  });
+  running = mine;
+  const done = mine
+    .catch(() => null)
+    .then(() => {
+      if (running === mine) running = null;
+    });
+  // Continua mesmo que este visitante feche a página: outros podem estar à espera dela.
+  ctx.waitUntil(done);
+  return mine;
+}
+
+/** Verifica todos os relays e monta a resposta de /api/estado. */
+async function checkRelays(request, env) {
   const relays = relayList(env);
   const checks = await Promise.all(
     relays.map(async (r) => {
@@ -88,7 +129,7 @@ async function estado(request, env, ctx) {
   const timing = pickTiming(checks, env.RELAY_TEMPO);
   const on = timing ? timing.on : false;
   const delivery = timing ? timing.delivery : null;
-  const body = {
+  return {
     estado: upCount === checks.length && upCount > 0 ? 'on' : upCount > 0 ? 'partial' : 'off',
     relays: checks.map((c) => ({ nome: c.nome, estado: c.on ? 'on' : 'off', ping_ms: c.on ? c.ping : null })),
     medido_em: typeof request.cf?.colo === 'string' ? request.cf.colo : null,
@@ -108,9 +149,6 @@ async function estado(request, env, ctx) {
     ultimo_envio_mediana_ms: delivery ? delivery.lastIdaMedian : null,
     ultima_mediana_ms: delivery ? delivery.lastMedian : null,
   };
-  const response = json(body, 200, `public, max-age=${CACHE_SECONDS}`);
-  ctx.waitUntil(cache.put(key, response.clone()));
-  return response;
 }
 
 /**
@@ -247,6 +285,7 @@ function json(body, status, cacheControl) {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': cacheControl,
       'X-Content-Type-Options': 'nosniff',
+      'Strict-Transport-Security': 'max-age=31536000',
     },
   });
 }
