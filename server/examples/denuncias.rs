@@ -38,11 +38,16 @@
 //! `premium-bloqueio` (0.9.21): sem opcao so mostra o estado. Ligado, o relay recusa anexos e
 //! chamadas a contas sem premium e as apps fecham as funcoes pagas.
 //!
+//! Banir, desbanir, premium, bloqueio e as listas vao numa ordem assinada neste computador, com a
+//! hora dele: vale nos dois relays e e recusada se a hora estiver errada em mais de 10 minutos.
+//! Se faltar algum relay, a ferramenta diz qual e porque. A chave nunca sai daqui.
+//!
 //! O relay guarda as denuncias cifradas (nao as consegue ler) e sem o ID de quem denunciou.
 //! So esta ferramenta, com a chave, as abre. `--relay` e `--pin` servem para testar noutro relay.
 
+use qt_core::order::OrderKind;
 use qt_core::report;
-use qt_server::client::{RelayClient, RelayConfig};
+use qt_server::client::{OrderOutcome, RelayClient, RelayConfig, RelayError};
 use qt_server::protocol::{ClientMessage, ServerMessage, StoredReport};
 use std::io::Write;
 use std::path::PathBuf;
@@ -144,6 +149,34 @@ async fn ask(c: &mut RelayClient, m: ClientMessage) -> ServerMessage {
         Ok(ServerMessage::Error { reason }) => fail(&format!("o relay recusou: {reason}")),
         Ok(r) => r,
         Err(e) => fail(&format!("relay: {e}")),
+    }
+}
+
+/// Assina a ordem aqui e manda-a. Devolve o que ficou por fazer noutros relays (vazio: tudo feito).
+async fn order(seed: &[u8; 32], kind: OrderKind, user: &str, value: u64) -> (ServerMessage, Vec<String>) {
+    let mut c = connect(seed).await;
+    let OrderOutcome { result, failed, only_here } = match c.operator_order(seed, kind, user, value).await {
+        Ok(o) => o,
+        Err(RelayError::Rejected(reason)) => fail(&format!("o relay recusou: {reason}")),
+        Err(e) => fail(&format!("relay: {e}")),
+    };
+    if only_here {
+        eprintln!("AVISO: este relay ainda nao conhece ordens assinadas. A ordem pode valer so nele: atualiza os relays.");
+    }
+    (result, failed.into_iter().map(|f| format!("{}: {}", f.relay, f.reason)).collect())
+}
+
+/// Uma ordem que ficou por cumprir nalgum relay nunca passa por feita.
+fn check_all(missing: &[String]) {
+    if !missing.is_empty() {
+        fail(&format!("feito neste relay, mas falta em {}. Repete o comando.", missing.join("; ")));
+    }
+}
+
+/// Uma lista a que falta um relay: mostra-se na mesma, com aviso.
+fn warn_missing(missing: &[String]) {
+    if !missing.is_empty() {
+        eprintln!("AVISO: a lista nao tem as contas de {}.", missing.join("; "));
     }
 }
 
@@ -260,15 +293,13 @@ async fn main() {
         "banir" => {
             let user = user_arg();
             let seed = load_seed();
-            let mut c = connect(&seed).await;
-            ask(&mut c, ClientMessage::AdminBan { user_id: user.clone() }).await;
+            check_all(&order(&seed, OrderKind::Ban, &user, 0).await.1);
             println!("Conta {user} banida.");
         }
         "desbanir" => {
             let user = user_arg();
             let seed = load_seed();
-            let mut c = connect(&seed).await;
-            ask(&mut c, ClientMessage::AdminUnban { user_id: user.clone() }).await;
+            check_all(&order(&seed, OrderKind::Unban, &user, 0).await.1);
             println!("Conta {user} desbanida.");
         }
         "premium-dar" | "premium-tirar" => {
@@ -284,8 +315,7 @@ async fn main() {
                 now + dias * 86_400_000
             };
             let seed = load_seed();
-            let mut c = connect(&seed).await;
-            ask(&mut c, ClientMessage::AdminGrantPremium { user_id: user.clone(), until_ms }).await;
+            check_all(&order(&seed, OrderKind::Premium, &user, until_ms).await.1);
             if until_ms == 0 {
                 println!("Premium tirado a {user}.");
             } else {
@@ -294,8 +324,9 @@ async fn main() {
         }
         "premium-lista" => {
             let seed = load_seed();
-            let mut c = connect(&seed).await;
-            match ask(&mut c, ClientMessage::AdminListPremium).await {
+            let (list, missing) = order(&seed, OrderKind::ListPremium, "", 0).await;
+            warn_missing(&missing);
+            match list {
                 ServerMessage::PremiumList { entries } if flag("--json") => {
                     let v: Vec<serde_json::Value> = entries.iter().map(|e| serde_json::json!({"user_id": e.user_id, "until_ms": e.until_ms})).collect();
                     println!("{}", serde_json::Value::Array(v))
@@ -313,10 +344,16 @@ async fn main() {
                 (false, false) => None,
             };
             let seed = load_seed();
-            let mut c = connect(&seed).await;
-            match ask(&mut c, ClientMessage::AdminPremiumEnforce { on }).await {
+            let (state, missing) = match on {
+                Some(on) => order(&seed, OrderKind::PremiumEnforce, "", on as u64).await,
+                None => (ask(&mut connect(&seed).await, ClientMessage::AdminPremiumEnforce { on: None }).await, Vec::new()),
+            };
+            if !missing.is_empty() {
+                eprintln!("AVISO: feito neste relay, mas falta em {}. Acerta-se quando os relays se ligarem.", missing.join("; "));
+            }
+            match state {
                 ServerMessage::PremiumEnforce { on, pares, confirmados } if flag("--json") => {
-                    println!("{}", serde_json::json!({ "ligado": on, "pares": pares, "confirmados": confirmados }))
+                    println!("{}", serde_json::json!({ "ligado": on, "pares": pares, "confirmados": confirmados, "falhas": missing }))
                 }
                 ServerMessage::PremiumEnforce { on: true, .. } => println!("Bloqueio premium LIGADO."),
                 ServerMessage::PremiumEnforce { on: false, .. } => println!("Bloqueio premium desligado."),
@@ -325,8 +362,9 @@ async fn main() {
         }
         "banidos" => {
             let seed = load_seed();
-            let mut c = connect(&seed).await;
-            match ask(&mut c, ClientMessage::AdminListBans).await {
+            let (list, missing) = order(&seed, OrderKind::ListBans, "", 0).await;
+            warn_missing(&missing);
+            match list {
                 ServerMessage::Bans { user_ids } if flag("--json") => {
                     println!("{}", serde_json::json!(user_ids))
                 }

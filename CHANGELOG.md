@@ -6,6 +6,22 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 24 de dezembro de 2026: ordens assinadas entre relays e medalhas retiradas
+
+- **Relays (operador):** as ordens do operador que passam de um relay para outro vão assinadas no
+  computador dele, têm prazo e cada relay confirma-as antes de as cumprir. As ferramentas ficam com os
+  mesmos comandos e passam a dizer em que relay falta cumprir uma ordem, e porquê.
+- **Relays (contas):** apagar a conta, ou a cópia de recuperação, leva a assinatura da própria conta e
+  vale nos dois relays, também quando um deles esteve parado. As apps antigas continuam a funcionar
+  como até aqui.
+- **Medalhas:** as retiradas ou substituídas passam a constar de uma lista assinada, sem nomes nem
+  IDs, que as apps vão buscar ao relay (entra nas apps na próxima versão).
+- **Relays (memória):** se uma leitura da memória do Redis falhar, fica o último valor conhecido.
+- **Messenger de terminal:** o texto de uma mensagem pode vir de um ficheiro ou do stdin, e as
+  mensagens e os nomes mostram-se sem caracteres de controlo.
+- Os relays podem ser atualizados um de cada vez. Até estarem os dois, as ordens do operador para o
+  outro relay falham com uma mensagem clara.
+
 ### 24 de dezembro de 2026: proteções no núcleo (entram nas apps na próxima versão)
 
 - **Chamadas:** só tocam as de contactos. Bloquear alguém tira-o da chamada de grupo em curso. Quando

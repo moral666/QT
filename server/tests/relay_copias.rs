@@ -7,6 +7,7 @@ mod common;
 use common::*;
 
 use base64::Engine;
+use qt_core::removal::Removal;
 use qt_core::primitives::SigningKeyPair;
 use qt_server::client::{RelayClient, RelayConfig};
 use qt_server::federation::{Estado, FedConfig, Federacao, ParConfig};
@@ -131,7 +132,7 @@ async fn relay(nome: &str, n: u32, cfg: FedConfig, chave: Vec<u8>, ouvinte: TcpL
     st.enable_blobs(anexos).unwrap();
     let store = Arc::new(st);
     cfg.validar().unwrap();
-    let fed = Federacao::arrancar(cfg, store.clone(), chave, ouvinte);
+    let fed = Federacao::arrancar(cfg, store.clone(), None, chave, ouvinte);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let keys = qt_transport::generate_static_keypair().unwrap();
@@ -343,13 +344,34 @@ async fn apagar_a_conta_apaga_nos_dois() {
     let lookup = "d1".repeat(32);
     gravar(&mut c, &lookup, 1).await;
     esperar_copia(&d.b, &lookup, Some((1, CHEIA))).await;
-    ack(c.request(ClientMessage::DeleteAccount { user_id: uid(&alice) }).await.unwrap());
+    ack(c.request(ClientMessage::DeleteAccount { user_id: uid(&alice), at_ms: None, sig: None }).await.unwrap());
     esperar_copia(&d.b, &lookup, None).await;
 }
 
-/// A conta e do relay a, que esta parado; o dono apaga-a no b. Devolve o estado dela no a depois
-/// de ele voltar e a copia de la ter saido. `movida`: marca no a de que a conta passou para esse.
-async fn apagada_no_b_com_o_a_parado(movida: Option<&str>) -> Estado {
+fn agora() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
+}
+
+fn assinar(que: Removal, dono: &SigningKeyPair, hora: u64) -> String {
+    hex(&qt_core::removal::sign(que, dono, hora))
+}
+
+/// O que o dono pede no relay b, com o relay a (o da conta) parado.
+#[derive(Clone, Copy, PartialEq)]
+enum Pedir {
+    /// App antiga: sem assinatura.
+    Conta,
+    ContaAssinada,
+    /// Com a hora do telemovel uma hora adiantada.
+    ContaHoraErrada,
+    Copia,
+    CopiaAssinada,
+}
+
+/// A conta e do relay a, que esta parado; o dono recupera-a no b e pede para apagar. Devolve o
+/// estado dela no a depois de ele voltar, e se a copia ainda la esta. `movida`: marca no a de que
+/// a conta passou para esse relay. `de_novo`: a conta volta a registar-se no a depois do pedido.
+async fn apagada_no_b_com_o_a_parado(pedir: Pedir, movida: Option<&str>, de_novo: bool) -> (Estado, bool) {
     let d = Dois::novos().await;
     let (alice, mut c) = conta(&d.a).await;
     let id = uid(&alice);
@@ -363,23 +385,77 @@ async fn apagada_no_b_com_o_a_parado(movida: Option<&str>) -> Estado {
     if let Some(casa) = movida {
         d.a.store.fed_marcar_movida(&id, casa).await.unwrap();
     }
-    ack(no_b.request(ClientMessage::DeleteAccount { user_id: id.clone() }).await.unwrap());
+    let hora = agora() + if pedir == Pedir::ContaHoraErrada { 3_600_000 } else { 0 };
+    ack(no_b
+        .request(match pedir {
+            Pedir::Conta => ClientMessage::DeleteAccount { user_id: id.clone(), at_ms: None, sig: None },
+            Pedir::ContaAssinada | Pedir::ContaHoraErrada => {
+                ClientMessage::DeleteAccount { user_id: id.clone(), at_ms: Some(hora), sig: Some(assinar(Removal::Account, &alice, hora)) }
+            }
+            Pedir::Copia => ClientMessage::BackupDelete,
+            Pedir::CopiaAssinada => ClientMessage::BackupDeleteSigned { at_ms: hora, sig: assinar(Removal::Backup, &alice, hora) },
+        })
+        .await
+        .unwrap());
+    assert!(copia_em(&d.b, &lookup).await.is_none(), "onde o dono pediu sai sempre");
+    if de_novo {
+        ack(registar_em(&mut ligar(&d.a.url, &alice).await, &alice).await);
+    }
     d.repor().await;
     d.b.fed.copia_mudou(&id).await;
-    // A conta sai antes da copia: quando a copia ja nao esta, o pedido foi todo tratado.
-    esperar_copia(&d.a, &lookup, None).await;
-    d.a.store.fed_estado(&id).await.unwrap()
+    // Tratado: a fila do b para o a fica vazia, e continua vazia.
+    let mut vazia = 0;
+    for _ in 0..100 {
+        vazia = if d.b.store.bk_sync_len("a").await.unwrap() == 0 { vazia + 1 } else { 0 };
+        if vazia == 10 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(vazia, 10, "o pedido nao foi tratado");
+    (d.a.store.fed_estado(&id).await.unwrap(), copia_em(&d.a, &lookup).await.is_some())
 }
 
 #[tokio::test]
-async fn um_par_nao_apaga_uma_conta_deste_relay() {
-    assert_eq!(apagada_no_b_com_o_a_parado(None).await, Estado::Tenho, "so a copia sai");
-    assert_eq!(apagada_no_b_com_o_a_parado(Some("c")).await, Estado::Tenho, "passou para outro relay, nao para o b");
+async fn um_par_nao_apaga_nada_de_uma_conta_deste_relay_sem_a_assinatura_dela() {
+    let fica = (Estado::Tenho, true);
+    assert_eq!(apagada_no_b_com_o_a_parado(Pedir::Conta, None, false).await, fica);
+    assert_eq!(apagada_no_b_com_o_a_parado(Pedir::Copia, None, false).await, fica);
+    assert_eq!(apagada_no_b_com_o_a_parado(Pedir::Conta, Some("b"), false).await, fica, "a marca de movida nao chega");
+    assert_eq!(apagada_no_b_com_o_a_parado(Pedir::ContaHoraErrada, None, false).await, fica, "como uma app antiga");
 }
 
 #[tokio::test]
-async fn um_par_apaga_a_conta_que_passou_para_ele() {
-    assert_eq!(apagada_no_b_com_o_a_parado(Some("b")).await, Estado::Apagada);
+async fn com_a_assinatura_da_conta_ela_sai_tambem_do_relay_dela() {
+    assert_eq!(apagada_no_b_com_o_a_parado(Pedir::ContaAssinada, None, false).await, (Estado::Apagada, false));
+    assert_eq!(apagada_no_b_com_o_a_parado(Pedir::ContaAssinada, Some("b"), false).await, (Estado::Apagada, false));
+    assert_eq!(apagada_no_b_com_o_a_parado(Pedir::CopiaAssinada, None, false).await, (Estado::Tenho, false), "so a copia");
+}
+
+/// Sem copia nenhuma, o pedido assinado chega na mesma ao relay da conta.
+#[tokio::test]
+async fn conta_sem_copia_tambem_sai_do_relay_dela() {
+    let d = Dois::novos().await;
+    let (alice, c) = conta(&d.a).await;
+    drop(c);
+    d.cortar().await;
+    let mut no_b = ligar(&d.b.url, &alice).await;
+    ack(registar_em(&mut no_b, &alice).await);
+    no_b.delete_account().await.unwrap();
+    d.repor().await;
+    d.b.fed.copia_mudou(&uid(&alice)).await;
+    for _ in 0..100 {
+        if d.a.store.fed_estado(&uid(&alice)).await.unwrap() == Estado::Apagada {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("a conta continua no relay a");
+}
+
+#[tokio::test]
+async fn conta_registada_depois_do_pedido_nao_sai() {
+    assert_eq!(apagada_no_b_com_o_a_parado(Pedir::ContaAssinada, None, true).await, (Estado::Tenho, true));
 }
 
 #[tokio::test]
@@ -466,5 +542,8 @@ async fn banida_noutro_relay_enquanto_estava_em_baixo() {
     ack(registar_em(&mut no_b, &alice).await);
     d.repor().await;
     d.b.fed.verificar_pendentes().await;
-    assert_eq!(d.b.store.fed_estado(&id).await.unwrap(), Estado::Banida);
+    // Sai do b, que passa a dizer de quem ela e; o banimento fica no a, onde o operador o deu.
+    assert_eq!(d.b.store.fed_estado(&id).await.unwrap(), Estado::NaoTenho);
+    assert_eq!(d.b.store.fed_movida(&id).await.unwrap().as_deref(), Some("a"));
+    recusa(registar_em(&mut ligar(&d.b.url, &alice).await, &alice).await, qt_server::protocol::BANNED);
 }

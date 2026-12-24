@@ -41,7 +41,7 @@ impl Lado {
     }
     fn arrancar(&mut self, pares: Vec<ParConfig>) -> Arc<Federacao> {
         let cfg = FedConfig { nome: self.nome.clone(), pares };
-        Federacao::arrancar(cfg, self.store.clone(), self.chave.private.clone(), self.ouvinte.take().unwrap())
+        Federacao::arrancar(cfg, self.store.clone(), None, self.chave.private.clone(), self.ouvinte.take().unwrap())
     }
     fn redis(&self) -> redis::Connection {
         redis::Client::open("redis://127.0.0.1:6379").unwrap().get_connection().unwrap()

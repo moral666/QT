@@ -29,6 +29,13 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+const OPERADOR: [u8; 32] = [77; 32];
+
+/// A conta do operador (a chave com que se autentica no relay).
+fn operador() -> SigningKeyPair {
+    SigningKeyPair::from_bytes(&qt_core::report::operator_signing_private(&OPERADOR))
+}
+
 /// Um lado da federacao: chave, porta do `/fed` e Redis (com anexos, numa pasta propria).
 struct Lado {
     nome: String,
@@ -68,9 +75,14 @@ impl Lado {
     }
 
     fn arrancar(&mut self, pares: Vec<ParConfig>) -> Arc<Federacao> {
+        self.arrancar_com(pares, Some(uid(&operador())))
+    }
+
+    /// `operador`: o conteudo do `operator.pub` deste relay.
+    fn arrancar_com(&mut self, pares: Vec<ParConfig>, operador: Option<String>) -> Arc<Federacao> {
         let cfg = FedConfig { nome: self.nome.clone(), pares };
         cfg.validar().unwrap();
-        Federacao::arrancar(cfg, self.store.clone(), self.chave.private.clone(), self.ouvinte.take().unwrap())
+        Federacao::arrancar(cfg, self.store.clone(), operador, self.chave.private.clone(), self.ouvinte.take().unwrap())
     }
 }
 
@@ -277,6 +289,7 @@ async fn chave_fora_da_lista_ou_pin_errado_nao_liga() {
     let fc = Federacao::arrancar(
         FedConfig { nome: "b".into(), pares: vec![a.como_par()] },
         store(&c.prefix),
+        None,
         c.chave.private.clone(),
         c.ouvinte.take().unwrap(),
     );
@@ -488,8 +501,10 @@ async fn perguntas_por_anexos_limitadas_e_guardadas() {
 #[tokio::test]
 async fn bloqueio_premium_acerta_se_quando_o_par_volta() {
     let (mut a, mut b) = (Lado::novo("estocolmo").await, Lado::novo("espanha").await);
-    // O operador muda o bloqueio com o outro relay em baixo.
-    a.store.set_premium_enforced(true).await.unwrap();
+    // O operador muda o bloqueio com o outro relay em baixo. Ja la vai mais de um prazo de
+    // ordem: ao ligar, a idade nao conta.
+    let ordem = ordem_em(OrderKind::PremiumEnforce, "", 1, agora() - 3_600_000);
+    assert_eq!(qt_server::ordens::acertar_bloqueio(&a.store, Some(&uid(&operador())), &ordem).await, Ok(true));
     assert!(!b.store.premium_enforced().await.unwrap());
     let (fa, fb) = (a.arrancar(vec![b.como_par()]), b.arrancar(vec![a.como_par()]));
     esperar_ligado(&fa).await;
@@ -502,6 +517,7 @@ async fn bloqueio_premium_acerta_se_quando_o_par_volta() {
     }
     assert!(b.store.premium_enforced().await.unwrap(), "o relay que estava em baixo ficou com a decisao mais recente");
     assert!(a.store.premium_enforced().await.unwrap());
+    assert_eq!(b.store.premium_enforce_order().await.unwrap(), Some(ordem), "fica a ordem assinada, para a passar a outro");
 }
 
 #[tokio::test]
@@ -556,18 +572,46 @@ async fn relay_fechado_diz_onde_esta_a_conta() {
     recusa(registar_em(&fechado, &alice).await, &elsewhere(Some("a")));
 }
 
+// ---------------------------------------------------------------------------
+// Ordens do operador assinadas (24/12/2026)
+// ---------------------------------------------------------------------------
+
+use qt_core::order::OrderKind;
+use qt_server::ordens::{FERRAMENTA_ANTIGA, FORA_DE_PRAZO, INVALIDA, PAR_ANTIGO, REPETIDA, SEM_ASSINATURA, SEM_OPERADOR, SEM_RESPOSTA};
+use qt_server::protocol::SignedOrder;
+
+fn agora() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
+}
+
+fn ordem_em(kind: OrderKind, conta: &str, valor: u64, hora: u64) -> SignedOrder {
+    SignedOrder::sign(&OPERADOR, kind, conta, valor, hora).unwrap()
+}
+
+/// Uma ordem dada a um relay pela ferramenta do operador, que tem de ficar feita em todos.
+async fn ordenar(o: &mut RelayClient, kind: OrderKind, conta: &str, valor: u64) -> ServerMessage {
+    let r = o.operator_order(&OPERADOR, kind, conta, valor).await.unwrap();
+    assert!(r.failed.is_empty() && !r.only_here, "{r:?}");
+    r.result
+}
+
+/// O operador ligado ao relay a de um par federado.
+async fn operador_no(lado: &Lado, fed: Arc<Federacao>) -> RelayClient {
+    let url = relay_com(lado, ServerConfig { federacao: Some(fed), operator: Some(uid(&operador())), ..fast_cfg() }).await;
+    ligar(&url, &operador()).await
+}
+
 #[tokio::test]
 async fn operador_num_relay_trata_contas_do_outro() {
     let (a, fa, _ua, b, fb, ub) = par_federado().await;
-    let op = SigningKeyPair::generate();
-    let ua_op = relay_com(&a, ServerConfig { federacao: Some(fa), operator: Some(uid(&op)), ..fast_cfg() }).await;
     let (bs, mut bob) = conta(&ub).await;
     let bob_id = uid(&bs);
-    let mut o = ligar(&ua_op, &op).await;
-    // Premium para o Bob (que esta no relay b), pedido ao relay a.
-    ack(o.request(ClientMessage::AdminGrantPremium { user_id: bob_id.clone(), until_ms: 4_000_000_000_000 }).await.unwrap());
+    let mut o = operador_no(&a, fa.clone()).await;
+    // Premium para o Bob (que esta no relay b), dado ao relay a.
+    ack(ordenar(&mut o, OrderKind::Premium, &bob_id, 4_000_000_000_000).await);
     assert_eq!(b.store.premium_until(&bob_id).await.unwrap(), 4_000_000_000_000);
-    match o.request(ClientMessage::AdminListPremium).await.unwrap() {
+    assert_eq!(a.store.premium_until(&bob_id).await.unwrap(), 0, "so no relay da conta");
+    match ordenar(&mut o, OrderKind::ListPremium, "", 0).await {
         ServerMessage::PremiumList { entries } => assert!(entries.iter().any(|e| e.user_id == bob_id)),
         x => panic!("{x:?}"),
     }
@@ -577,23 +621,199 @@ async fn operador_num_relay_trata_contas_do_outro() {
         x => panic!("{x:?}"),
     }
     // Bloqueio premium: vale nos dois relays.
-    match o.request(ClientMessage::AdminPremiumEnforce { on: Some(true) }).await.unwrap() {
+    match ordenar(&mut o, OrderKind::PremiumEnforce, "", 1).await {
         ServerMessage::PremiumEnforce { on, pares, confirmados } => assert!(on && pares == 1 && confirmados == 1),
         x => panic!("{x:?}"),
     }
     assert!(b.store.premium_enforced().await.unwrap());
     // Banir o Bob: banido no relay dele (que fecha a ligacao), e aparece na lista.
-    ack(o.request(ClientMessage::AdminBan { user_id: bob_id.clone() }).await.unwrap());
+    ack(ordenar(&mut o, OrderKind::Ban, &bob_id, 0).await);
     assert!(b.store.is_banned(&bob_id).await.unwrap());
     let _ = bob.fetch_messages().await;
-    match o.request(ClientMessage::AdminListBans).await.unwrap() {
+    match ordenar(&mut o, OrderKind::ListBans, "", 0).await {
         ServerMessage::Bans { user_ids } => assert!(user_ids.contains(&bob_id)),
         x => panic!("{x:?}"),
     }
-    ack(o.request(ClientMessage::AdminUnban { user_id: bob_id.clone() }).await.unwrap());
+    ack(ordenar(&mut o, OrderKind::Unban, &bob_id, 0).await);
     assert!(!b.store.is_banned(&bob_id).await.unwrap());
+    // Banir uma conta deste relay, com o outro de pe: fica aqui.
+    let (cs, _c) = conta(&ub).await;
+    a.store.register_bundle(uid(&cs), vec![1]).await.unwrap();
+    ack(ordenar(&mut o, OrderKind::Ban, &uid(&cs), 0).await);
+    assert!(a.store.is_banned(&uid(&cs)).await.unwrap());
+    // Uma conta que ha pouco nao existia e entretanto se registou no outro: a ordem chega la.
+    let novo = uid(&SigningKeyPair::generate());
+    assert_eq!(fa.onde_esta(&novo).await, qt_server::federation::Onde::Nenhum);
+    b.store.register_bundle(novo.clone(), vec![1]).await.unwrap();
+    ack(ordenar(&mut o, OrderKind::Ban, &novo, 0).await);
+    assert!(b.store.is_banned(&novo).await.unwrap());
     // fb fica vivo ate ao fim do teste.
     drop(fb);
+}
+
+/// Manda um pedido ao relay a como se fosse o par b, e devolve a resposta (sem o numero).
+async fn pedir_como_par(p: &mut ParAMao, pedido: serde_json::Value) -> serde_json::Value {
+    let r = p.pedir(&serde_json::json!({ "n": 5, "p": pedido }).to_string()).await.unwrap();
+    serde_json::from_str::<serde_json::Value>(&r).unwrap()["r"].clone()
+}
+
+async fn ordem_do_par(p: &mut ParAMao, o: &SignedOrder) -> serde_json::Value {
+    pedir_como_par(p, serde_json::json!({ "Ordem": { "ordem": o } })).await
+}
+
+fn recusado(motivo: &str) -> serde_json::Value {
+    serde_json::json!({ "Recusado": { "motivo": motivo } })
+}
+
+#[tokio::test]
+async fn ordem_de_um_par_so_com_a_assinatura_do_operador() {
+    let (a, _fa, url, chave) = com_par_a_mao().await;
+    let mut p = ParAMao::ligar(&url, "b", &chave).await;
+    let id = uid(&SigningKeyPair::generate());
+    let feito = serde_json::json!("Feito");
+
+    // Sem assinatura (relays antigos): nada muda. A contagem continua a responder.
+    for sem in [
+        serde_json::json!({ "Admin": { "a": { "Banir": { "id": id } } } }),
+        serde_json::json!({ "Admin": { "a": { "Desbanir": { "id": id } } } }),
+        serde_json::json!({ "Admin": { "a": { "Premium": { "id": id, "until_ms": agora() + 86_400_000 } } } }),
+        serde_json::json!({ "Admin": { "a": { "BloqueioPremium": { "on": true, "at": agora() } } } }),
+        serde_json::json!({ "Admin": { "a": "ListarBanidas" } }),
+        serde_json::json!({ "Admin": { "a": "ListarPremium" } }),
+    ] {
+        assert_eq!(pedir_como_par(&mut p, sem).await, recusado(SEM_ASSINATURA));
+    }
+    assert!(pedir_como_par(&mut p, serde_json::json!({ "Admin": { "a": "Online" } })).await["Contagem"].is_object());
+    // O bloqueio sem assinatura de um relay antigo: recebe o estado daqui, o dele nao conta.
+    let r = pedir_como_par(&mut p, serde_json::json!({ "Bloqueio": { "on": true, "at": agora() } })).await;
+    assert_eq!(r, serde_json::json!({ "Bloqueio": { "on": false, "at": 0 } }));
+
+    // Assinada por outra chave, ou com a conta trocada depois de assinada.
+    let de_outro = SignedOrder::sign(&[78; 32], OrderKind::Ban, &id, 0, agora()).unwrap();
+    assert_eq!(ordem_do_par(&mut p, &de_outro).await, recusado(INVALIDA));
+    let mut trocada = ordem_em(OrderKind::Ban, &uid(&operador()), 0, agora());
+    trocada.user_id = id.clone();
+    assert_eq!(ordem_do_par(&mut p, &trocada).await, recusado(INVALIDA));
+    // Fora de prazo, para tras e para a frente.
+    for hora in [agora() - 11 * 60_000, agora() + 11 * 60_000] {
+        assert_eq!(ordem_do_par(&mut p, &ordem_em(OrderKind::Ban, &id, 0, hora)).await, recusado(FORA_DE_PRAZO));
+    }
+    assert!(!a.store.is_banned(&id).await.unwrap());
+    assert!(!a.store.premium_enforced().await.unwrap());
+    assert_eq!(a.store.premium_until(&id).await.unwrap(), 0);
+
+    // Valida: cumpre. Repetida, ou mais antiga do que a ultima: recusa. Banir e desbanir contam
+    // juntos; premium a parte.
+    let t = agora();
+    let banir = ordem_em(OrderKind::Ban, &id, 0, t - 1000);
+    assert_eq!(ordem_do_par(&mut p, &banir).await, feito);
+    assert!(a.store.is_banned(&id).await.unwrap());
+    assert_eq!(ordem_do_par(&mut p, &banir).await, recusado(REPETIDA));
+    assert_eq!(ordem_do_par(&mut p, &ordem_em(OrderKind::Unban, &id, 0, t - 1001)).await, recusado(REPETIDA));
+    assert!(a.store.is_banned(&id).await.unwrap());
+    assert_eq!(ordem_do_par(&mut p, &ordem_em(OrderKind::Unban, &id, 0, t)).await, feito);
+    assert_eq!(ordem_do_par(&mut p, &banir).await, recusado(REPETIDA));
+    assert!(!a.store.is_banned(&id).await.unwrap());
+    let ate = agora() + 86_400_000;
+    assert_eq!(ordem_do_par(&mut p, &ordem_em(OrderKind::Premium, &id, ate, t - 2000)).await, feito);
+    assert_eq!(a.store.premium_until(&id).await.unwrap(), ate);
+    assert_eq!(ordem_do_par(&mut p, &ordem_em(OrderKind::PremiumEnforce, "", 1, t)).await, feito);
+    assert_eq!(ordem_do_par(&mut p, &ordem_em(OrderKind::PremiumEnforce, "", 0, t)).await, recusado(REPETIDA));
+    assert!(a.store.premium_enforced().await.unwrap());
+}
+
+#[tokio::test]
+async fn relay_sem_chave_do_operador_recusa_todas() {
+    let (mut a, mut b) = (Lado::novo("a").await, Lado::novo("b").await);
+    let fa = a.arrancar(vec![b.como_par()]);
+    let _fb = b.arrancar_com(vec![a.como_par()], None);
+    esperar_ligado(&fa).await;
+    let mut o = operador_no(&a, fa).await;
+    let id = uid(&SigningKeyPair::generate());
+    for (kind, conta, valor) in [(OrderKind::Unban, id.as_str(), 0), (OrderKind::PremiumEnforce, "", 1), (OrderKind::ListBans, "", 0)] {
+        let r = o.operator_order(&OPERADOR, kind, conta, valor).await.unwrap();
+        assert_eq!(r.failed.len(), 1, "{r:?}");
+        assert!(r.failed[0].relay == "b" && r.failed[0].reason == SEM_OPERADOR, "{r:?}");
+    }
+    assert!(a.store.premium_enforced().await.unwrap() && !b.store.premium_enforced().await.unwrap());
+}
+
+#[tokio::test]
+async fn ordem_com_um_relay_em_baixo_diz_o_que_falta() {
+    let (mut a, b) = (Lado::novo("a").await, Lado::novo("b").await);
+    let fa = a.arrancar(vec![b.como_par()]);
+    let mut o = operador_no(&a, fa).await;
+    let id = uid(&SigningKeyPair::generate());
+    // Nao se sabe se a conta esta no outro: fica banida aqui e o operador sabe que falta la.
+    let r = o.operator_order(&OPERADOR, OrderKind::Ban, &id, 0).await.unwrap();
+    assert!(matches!(r.result, ServerMessage::Ack));
+    assert!(r.failed.len() == 1 && r.failed[0].relay == "b" && r.failed[0].reason == SEM_RESPOSTA, "{r:?}");
+    assert!(a.store.is_banned(&id).await.unwrap());
+}
+
+/// O operador ligado a um relay novo cujo par ainda e antigo (557f6c9).
+#[tokio::test]
+async fn par_antigo_da_uma_mensagem_clara() {
+    use qt_transport::ws_transport as ws;
+    let (mut a, mut b) = (Lado::novo("a").await, Lado::novo("b").await);
+    let fa = a.arrancar(vec![b.como_par()]);
+    // O par antigo: responde "pedido desconhecido" ao que nao conhece, e nao tem contas.
+    let (ouvinte, chave) = (b.ouvinte.take().unwrap(), b.chave.private.clone());
+    tokio::spawn(async move {
+        loop {
+            let Ok((tcp, _)) = ouvinte.accept().await else { break };
+            let chave = chave.clone();
+            tokio::spawn(async move {
+                let Ok((mut s, mut n)) = ws::server_accept(tcp, &chave).await else { return };
+                while let Ok(m) = ws::receive_encrypted_timeout(&mut s, &mut n, Duration::from_secs(60)).await {
+                    let v: serde_json::Value = serde_json::from_slice(&m).unwrap();
+                    let p = &v["p"];
+                    let r = if p["Ola"].is_object() {
+                        serde_json::json!({ "Ola": { "nome": "b", "versao": 1 } })
+                    } else if let Some(ids) = p["OndeEsta"]["ids"].as_array() {
+                        serde_json::json!({ "Aqui": { "estados": vec!["NaoTenho"; ids.len()] } })
+                    } else {
+                        serde_json::json!({ "Erro": { "motivo": "pedido desconhecido" } })
+                    };
+                    let r = serde_json::json!({ "n": v["n"], "r": r }).to_string();
+                    if ws::send_encrypted(&mut s, &mut n, r.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    esperar_ligado(&fa).await;
+    let mut o = operador_no(&a, fa).await;
+    let r = o.operator_order(&OPERADOR, OrderKind::PremiumEnforce, "", 1).await.unwrap();
+    assert!(r.failed.len() == 1 && r.failed[0].reason == PAR_ANTIGO, "{r:?}");
+    assert!(matches!(r.result, ServerMessage::PremiumEnforce { on: true, pares: 1, confirmados: 0 }));
+    assert!(a.store.premium_enforced().await.unwrap());
+}
+
+/// Os pedidos diretos ao relay, sem ordem assinada, continuam a valer nesse relay.
+#[tokio::test]
+async fn pedidos_diretos_do_operador_valem_so_neste_relay() {
+    let (a, fa, _ua, b, _fb, ub) = par_federado().await;
+    let (bs, _bob) = conta(&ub).await;
+    let aqui = uid(&SigningKeyPair::generate());
+    a.store.register_bundle(aqui.clone(), vec![1]).await.unwrap();
+    let mut o = operador_no(&a, fa).await;
+    ack(o.request(ClientMessage::AdminBan { user_id: aqui.clone() }).await.unwrap());
+    assert!(a.store.is_banned(&aqui).await.unwrap());
+    // Uma ordem assinada antes deste pedido ja nao o desfaz.
+    let antiga = ordem_em(OrderKind::Unban, &aqui, 0, agora() - 5000);
+    recusa(o.request(ClientMessage::AdminOrder { order: antiga }).await.unwrap(), REPETIDA);
+    ack(o.request(ClientMessage::AdminUnban { user_id: aqui.clone() }).await.unwrap());
+    ack(o.request(ClientMessage::AdminGrantPremium { user_id: aqui.clone(), until_ms: 4_000_000_000_000 }).await.unwrap());
+    // Uma conta do outro relay: diz porque nao da.
+    recusa(o.request(ClientMessage::AdminBan { user_id: uid(&bs) }).await.unwrap(), FERRAMENTA_ANTIGA);
+    recusa(o.request(ClientMessage::AdminGrantPremium { user_id: uid(&bs), until_ms: 1 }).await.unwrap(), FERRAMENTA_ANTIGA);
+    match o.request(ClientMessage::AdminPremiumEnforce { on: Some(true) }).await.unwrap() {
+        ServerMessage::PremiumEnforce { on, pares, confirmados } => assert!(on && pares == 1 && confirmados == 0),
+        x => panic!("{x:?}"),
+    }
+    assert!(!b.store.is_banned(&uid(&bs)).await.unwrap() && !b.store.premium_enforced().await.unwrap());
 }
 
 // ---------------------------------------------------------------------------

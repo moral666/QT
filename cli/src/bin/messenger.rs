@@ -19,12 +19,15 @@
 //! O relay tambem pode vir das variaveis QT_RELAY_URL e QT_RELAY_PIN.
 //! A passphrase NUNCA vai na linha de comandos: e pedida no terminal,
 //! mascarada com '*' (ou lida de UMA linha do stdin com --passphrase-stdin).
+//! O texto de uma mensagem tambem pode vir de um ficheiro ou do stdin (`--message-file`): o que
+//! vai em `--message` fica a vista dos outros utilizadores da maquina enquanto o comando corre.
 //! So `wss://` (TLS); `ws://127.0.0.1` so em builds de debug.
 
 use clap::{Parser, Subcommand};
 use futures_util::{SinkExt, StreamExt};
 use qt_cli::passphrase::{self, Mode};
 use qt_cli::store::{self, Contact, Keys};
+use qt_cli::texto;
 use qt_ffi::history::{MessageStatus, ReceiveResult};
 use qt_ffi::*;
 use std::sync::Arc;
@@ -69,12 +72,17 @@ enum Command {
     Contacts,
     /// Apaga um contacto PARA SEMPRE: mensagens, envios pendentes e chaves da conversa.
     Remove { name: String },
-    /// Envia uma mensagem. Se --message faltar, o texto e pedido no terminal.
+    /// Envia uma mensagem. Sem --message nem --message-file, o texto e pedido no terminal.
     Send {
         #[arg(long)]
         to: String,
+        /// O texto. Fica a vista dos outros utilizadores da maquina: ver --message-file.
         #[arg(long)]
         message: Option<String>,
+        /// Le o texto deste ficheiro, ou do stdin com `-` (com --passphrase-stdin, a seguir a
+        /// linha da passphrase).
+        #[arg(long, value_name = "FICHEIRO", conflicts_with = "message")]
+        message_file: Option<String>,
     },
     /// Vai buscar as mensagens novas ao relay e mostra-as.
     Receive,
@@ -142,7 +150,7 @@ impl Local {
 
     fn name_of(&self, contact_id: &str) -> String {
         match self.contacts.iter().find(|c| c.contact_id() == contact_id) {
-            Some(c) => c.name.clone(),
+            Some(c) => texto::linha(&c.name),
             None => format!("desconhecido ({}…)", &contact_id[..contact_id.len().min(8)]),
         }
     }
@@ -222,7 +230,7 @@ fn describe(r: &RelayResponse) -> String {
         RelayResponse::Bundle { .. } => "Bundle".into(),
         RelayResponse::BundleNotFound => "BundleNotFound".into(),
         RelayResponse::Messages { .. } => "Messages".into(),
-        RelayResponse::Error { reason } => reason.clone(),
+        RelayResponse::Error { reason } => texto::linha(reason),
         // Anexos: a CLI nao os envia nem recebe.
         RelayResponse::BlobCreated { .. }
         | RelayResponse::BlobStatus { .. }
@@ -235,6 +243,7 @@ fn describe(r: &RelayResponse) -> String {
         | RelayResponse::CommunityIndex { .. }
         | RelayResponse::CommunityNone
         | RelayResponse::CommunityPhotos { .. } => "Comunidade".into(),
+        RelayResponse::BadgeRevokedList { .. } | RelayResponse::BadgeRevokedNone => "Medalhas".into(),
     }
 }
 
@@ -307,7 +316,7 @@ async fn receive_once(local: &Local, relay: &mut Relay, quiet_when_empty: bool) 
             #[allow(unreachable_patterns)] // versoes futuras do nucleo podem acrescentar casos
             match local.qt.receive_sealed(m.ciphertext) {
                 Ok(ReceiveResult::NewMessage { message }) => {
-                    println!("[{}] {}: {}", hhmm(message.local_at_ms), local.name_of(&message.contact_id), message.text);
+                    println!("[{}] {}: {}", hhmm(message.local_at_ms), local.name_of(&message.contact_id), texto::mensagem(&message.text));
                     if !touched.contains(&message.contact_id) {
                         touched.push(message.contact_id.clone());
                     }
@@ -427,7 +436,7 @@ async fn main() {
                 println!("(ainda nao tens contactos: usa `messenger add <nome> <qt1:...>`)");
             }
             for c in &local.contacts {
-                println!("{:<20} {}…", c.name, &c.public_id[..c.public_id.len().min(16)]);
+                println!("{:<20} {}…", texto::linha(&c.name), &c.public_id[..c.public_id.len().min(16)]);
             }
         }
         Command::Remove { name } => {
@@ -436,17 +445,18 @@ async fn main() {
             local.qt.delete_contact(c.contact_id()).unwrap_or_else(|e| fatal(&s(e)));
             local.contacts.retain(|x| x.public_id != c.public_id);
             local.save_contacts();
-            println!("Contacto \"{}\" apagado, com as mensagens e as chaves da conversa.", c.name);
+            println!("Contacto \"{}\" apagado, com as mensagens e as chaves da conversa.", texto::linha(&c.name));
         }
-        Command::Send { to, message } => {
+        Command::Send { to, message, message_file } => {
             let local = Local::open(&cli);
             let Some(c) = local.find(to).cloned() else {
                 fatal("contacto desconhecido: adiciona-o primeiro com `messenger add <nome> <qt1:...>`")
             };
-            let text = match message {
-                Some(t) => t.clone(),
-                None if cli.passphrase_stdin => fatal("com --passphrase-stdin usa --message"),
-                None => inquire::Text::new(&format!("Mensagem para {}:", c.name))
+            let text = match (message, message_file) {
+                (Some(t), _) => t.clone(),
+                (None, Some(origem)) => texto::ler(origem).unwrap_or_else(|e| fatal(&e)),
+                (None, None) if cli.passphrase_stdin => fatal("com --passphrase-stdin usa --message-file (ou --message)"),
+                (None, None) => inquire::Text::new(&format!("Mensagem para {}:", texto::linha(&c.name)))
                     .prompt()
                     .unwrap_or_else(|_| fatal("cancelado")),
             };
@@ -485,7 +495,7 @@ async fn main() {
                 .flatten()
                 .map(|m| status_glyph(&m.status))
                 .unwrap_or("por enviar");
-            println!("Mensagem para {}: {st}.", c.name);
+            println!("Mensagem para {}: {st}.", texto::linha(&c.name));
         }
         Command::Receive => {
             let local = Local::open(&cli);
@@ -539,13 +549,13 @@ async fn main() {
                 .unwrap_or_else(|e| fatal(&s(e)));
             msgs.reverse();
             if msgs.is_empty() {
-                println!("(sem mensagens com {})", c.name);
+                println!("(sem mensagens com {})", texto::linha(&c.name));
             }
             for m in msgs {
                 if m.outgoing {
-                    println!("[{}] eu: {}  ({})", hhmm(m.local_at_ms), m.text, status_glyph(&m.status));
+                    println!("[{}] eu: {}  ({})", hhmm(m.local_at_ms), texto::mensagem(&m.text), status_glyph(&m.status));
                 } else {
-                    println!("[{}] {}: {}", hhmm(m.local_at_ms), c.name, m.text);
+                    println!("[{}] {}: {}", hhmm(m.local_at_ms), texto::linha(&c.name), texto::mensagem(&m.text));
                 }
             }
         }

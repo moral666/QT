@@ -169,6 +169,8 @@ pub struct Store {
     ids: tokio::sync::Mutex<(u64, u64)>,
     /// Anexos, denuncias e envios da Comunidade de cada conta hoje (so em memoria).
     pub(crate) diarios: crate::limits::Diarios,
+    /// Ordens do operador, uma de cada vez (ver `ordens.rs`).
+    pub(crate) ordens: tokio::sync::Mutex<()>,
 }
 
 impl Store {
@@ -187,6 +189,7 @@ impl Store {
             backups: None,
             ids: tokio::sync::Mutex::new((0, 0)),
             diarios: Default::default(),
+            ordens: Default::default(),
         })
     }
 
@@ -297,16 +300,18 @@ impl Store {
     }
 
     /// Memoria do Redis em percentagem de `maxmemory` (0 se nao houver limite). Precisa de `INFO`.
+    /// Uma resposta sem a memoria usada e um erro, nunca 0.
     pub async fn redis_memory_pct(&self) -> Result<u64, StoreError> {
         let mut conn = self.connection().await?;
         let info: String = redis::cmd("INFO").arg("memory").query_async(&mut conn).await?;
         let value = |name: &str| {
             info.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(':')?.trim().parse::<u64>().ok())
         };
-        Ok(match (value("used_memory"), value("maxmemory")) {
-            (Some(used), Some(max)) if max > 0 => used.saturating_mul(100) / max,
-            _ => 0,
-        })
+        match (value("used_memory"), value("maxmemory")) {
+            (Some(used), Some(max)) if max > 0 => Ok(used.saturating_mul(100) / max),
+            (Some(_), Some(_)) => Ok(0),
+            _ => Err(StoreError::Redis((redis::ErrorKind::TypeError, "INFO sem a memoria usada").into())),
+        }
     }
 
     /// Denuncias guardadas.
@@ -349,6 +354,7 @@ impl Store {
         pipe.expire(&key, ttl).ignore();
         pipe.del(self.deleted_key(user_id)).ignore();
         pipe.del(self.fed_movida_key(user_id)).ignore();
+        self.registo_agora(&mut pipe, user_id);
         if new_account == NewAccount::Created {
             for k in [self.age_key(user_id), self.never_read_key(user_id)] {
                 pipe.set(&k, 1u8).ignore().expire(&k, AGE_MARK_SECONDS).ignore();
@@ -417,7 +423,9 @@ impl Store {
         for k in &keys {
             pipe.del(k).ignore();
         }
-        pipe.set(self.deleted_key(user_id), 1u8)
+        pipe.del(self.regem_key(user_id))
+            .ignore()
+            .set(self.deleted_key(user_id), 1u8)
             .ignore()
             .expire(self.deleted_key(user_id), DELETED_TTL_SECONDS as i64)
             .ignore()
@@ -840,6 +848,7 @@ impl Store {
 //   {p}:csub_seq                contador dos ids
 //   {p}:cver                    numero da lista atual, TTL 8 dias
 //   {p}:cindex                  indice cifrado, TTL 8 dias
+//   {p}:brevoked                medalhas retiradas, lista assinada pelo emissor, sem TTL
 //   {p}:cphoto:{hash}           foto cifrada, TTL 8 dias (renovado em cada lista que a usa;
 //                               as que saem da lista expiram sozinhas)
 impl Store {
@@ -930,6 +939,30 @@ impl Store {
             (Some(v), Some(d)) if v > 0 && !d.is_empty() => Some((v, d)),
             _ => None,
         })
+    }
+
+    async fn badge_revoked_stored(&self) -> Result<Option<(u64, Vec<u8>)>, StoreError> {
+        let mut conn = self.connection().await?;
+        let v: Option<Vec<u8>> = conn.get(format!("{}:brevoked", self.key_prefix)).await?;
+        Ok(v.and_then(|b| Some((qt_core::badge_revoked::RevokedList::parse(&b)?.number, b))))
+    }
+
+    /// A lista de medalhas retiradas, se o numero dela for maior do que `have`.
+    pub async fn badge_revoked(&self, have: u64) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(self.badge_revoked_stored().await?.filter(|(n, _)| *n > have).map(|(_, b)| b))
+    }
+
+    /// Falso: ja ha uma mais recente (ou outra com o mesmo numero), e fica essa.
+    pub async fn badge_revoked_publish(&self, number: u64, list: Vec<u8>) -> Result<bool, StoreError> {
+        let _vez = self.ordens.lock().await;
+        if let Some((n, atual)) = self.badge_revoked_stored().await? {
+            if n >= number {
+                return Ok(n == number && atual == list);
+            }
+        }
+        let mut conn = self.connection().await?;
+        conn.set::<_, _, ()>(format!("{}:brevoked", self.key_prefix), list).await?;
+        Ok(true)
     }
 
     /// Uma foto da lista (`None` = nao ha).
@@ -1641,6 +1674,13 @@ impl Store {
             .ignore()
             .query_async::<_, ()>(&mut conn)
             .await?;
+        Ok(())
+    }
+
+    /// Deita fora as mensagens por entregar a uma conta (banida noutro relay).
+    pub async fn esvaziar_fila(&self, user_id: &str) -> Result<(), StoreError> {
+        let mut conn = self.connection().await?;
+        conn.del::<_, ()>(&[format!("{}:queue:{user_id}", self.key_prefix), self.queue_bytes_key(user_id)]).await?;
         Ok(())
     }
 

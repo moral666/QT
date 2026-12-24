@@ -20,6 +20,7 @@ use crate::client::{bad, hex, public_identity, relock, QtClient, QtError, PQ_PRE
 use crate::history::{now_ms, KV_BLOCKED, KV_RESTART, KV_SEND_INTRO};
 use qt_core::pqxdh::PqPreKeyPair;
 use qt_core::primitives::{DhKeyPair, SigningKeyPair};
+use qt_core::removal::Removal;
 use qt_core::recovery as qr;
 use qt_storage as st;
 use sha2::{Digest, Sha256};
@@ -210,6 +211,14 @@ impl QtClient {
     /// Pedido `BackupDelete` (o relay apaga a copia desta conta). Resposta `Ack`.
     pub fn relay_request_backup_delete(&self) -> Result<Vec<u8>, QtError> {
         json_bytes(serde_json::json!("BackupDelete"))
+    }
+
+    /// O mesmo com a assinatura da conta: o pedido vale tambem no relay onde a conta esta
+    /// registada, se for outro. Um relay antigo responde `Error`: repetir com
+    /// `relay_request_backup_delete`.
+    pub fn relay_request_backup_delete_signed(&self) -> Result<Vec<u8>, QtError> {
+        let (at_ms, sig) = self.sign_removal(Removal::Backup)?;
+        json_bytes(serde_json::json!({"BackupDeleteSigned": {"at_ms": at_ms, "sig": sig}}))
     }
 
     /// Prepara a copia com os contactos da app. Sem mudancas desde a ultima aceite ha menos de

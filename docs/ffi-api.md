@@ -25,7 +25,7 @@ só para testes; nunca nas builds das apps). As apps compilam com `pq,calls,vide
 | `relayNoiseSession()` / `relayUserId()` / `relayAuthMessage(hash)` | Sessão Noise com a chave estática do telemóvel, caixa no relay e a 1.ª mensagem de cada ligação (assinatura ligada ao handshake). |
 | `relayRequestRegisterBundle` / `FetchBundle` / `Send` / `SendItem` / `Fetch` / `Wait` / `Ack` | Pedidos ao relay (bytes a cifrar com o `NoiseSession`). `Wait` espera até 25 s por mensagens. Confirmar (`Ack`) só depois de guardar cada mensagem. |
 | `relayMoved()` | A app passou a usar outro relay: o próximo registo leva um lote novo de one-time prekeys (1.1.0). |
-| `relayRequestDeleteAccount()` / `relayRequestPushToken(token)` | Apagar a conta no relay; token das notificações com a app fechada. |
+| `relayRequestDeleteAccount()` / `relayRequestPushToken(token)` | Apagar a conta no relay (assinado pela conta desde 24/12/2026); token das notificações com a app fechada. |
 
 Funções livres: `relayParseResponse(bytes)`, `peerBundleFromRelayBytes(bytes)`,
 `relayIdOfPublicId(publicId)`, `relayRecipientDeletedReason()`, `relayElsewhereName(reason)`,
@@ -111,9 +111,9 @@ o quadrado grande), `meSpeaking()`, `videoParams`, `videoPush`, `videoPull(conta
 |---|---|---|
 | `presence.rs` | `presenceConfigure`, `presenceAnnounce`, `presenceHeartbeat`, `presenceOnline`; livre: `presenceHeartbeatMs()` | §16 |
 | `profile.rs` | `profilePhotoSet`, `profilePhotoRemove`, `profilePhotoSync`, `profilePhotoMine`, `profilePhotoNextChangeMs`, `profilePhotoOf` | §19 |
-| `badges.rs` | `badgeSync`, `badgeMine`, `badgeOf`, `badgeDeliver` (só para a ferramenta das medalhas) | §20 |
+| `badges.rs` | `badgeSync`, `badgeMine`, `badgeOf`, `relayRequestBadgeRevoked`, `badgeRevokedApply`, `badgeDeliver` (só para a ferramenta das medalhas) | §20 |
 | `report.rs` | `relayRequestReport`; livre: `reportsAvailable()` | §21 |
-| `recovery.rs` | `recoveryEnabled`, `recoveryEnable`, `recoveryWords`, `recoveryDisable`, `recoveryBackup`, `recoveryBackupSent`, `recoveryPrepare`, `recoveryRestore`, `relayRequestBackupGet`, `relayRequestBackupDelete`; livre: `recoveryIsWord(word)` | §22 |
+| `recovery.rs` | `recoveryEnabled`, `recoveryEnable`, `recoveryWords`, `recoveryDisable`, `recoveryBackup`, `recoveryBackupSent`, `recoveryPrepare`, `recoveryRestore`, `relayRequestBackupGet`, `relayRequestBackupDelete`, `relayRequestBackupDeleteSigned`; livre: `recoveryIsWord(word)` | §22 |
 | `community.rs` | `communitySubmitRequest`, `communitySubmitSent`, `relayRequestCommunityVersion` / `Index` / `Photos`, `communityCachedVersion`, `communityApplyIndex`, `communityMissingPhotos`, `communityPutPhoto`, `communityMembers` | §26 |
 | `applock.rs` | Livres: `appLockWrap(code, storageKey)` (Argon2id, sal e nonce novos), `appLockUnwrap(code, blob)`, `appLockMinCodeLen()` | |
 

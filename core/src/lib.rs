@@ -14,14 +14,17 @@
 //! (transporte, sealed sender, armazenamento persistente).
 
 pub mod badge;
+pub mod badge_revoked;
 pub mod call;
 pub mod community;
 pub mod identity;
+pub mod order;
 pub mod pow;
 pub mod primitives;
 pub mod x3dh;
 pub mod ratchet;
 pub mod recovery;
+pub mod removal;
 pub mod report;
 pub mod sealed_sender;
 

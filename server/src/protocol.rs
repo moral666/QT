@@ -121,7 +121,15 @@ pub enum ClientMessage {
     /// quem tentar enviar-lhe uma mensagem recebe `Error` com
     /// `RECIPIENT_DELETED`. Resposta: `Ack`. Relays antigos respondem `Error`
     /// (pedido desconhecido).
-    DeleteAccount { user_id: UserId },
+    /// `at_ms` e `sig` (desde 24/12/2026): a assinatura da conta (`qt_core::removal`), para o
+    /// pedido valer tambem nos outros relays. As apps antigas nao a mandam.
+    DeleteAccount {
+        user_id: UserId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sig: Option<String>,
+    },
 
     /// Notificacoes com a app fechada: o "endereco de campainha" (token do Firebase
     /// Cloud Messaging) do proprio utilizador. Quando lhe chega uma mensagem e nao ha
@@ -163,6 +171,9 @@ pub enum ClientMessage {
     BackupGet { lookup: String, part: u32 },
     /// Apaga a copia desta conta. Resposta: `Ack`.
     BackupDelete,
+    /// O mesmo com a assinatura da conta (`qt_core::removal`), para valer tambem no relay onde
+    /// a conta esta registada. Relays antigos respondem `Error`: repetir com `BackupDelete`.
+    BackupDeleteSigned { at_ms: u64, sig: String },
 
     // ----- Premium (desde a 0.9.20). -----
     /// Ate quando esta conta tem premium. Resposta: `Premium`.
@@ -217,6 +228,61 @@ pub enum ClientMessage {
     /// OPERADOR: a lista nova (indice cifrado e assinado, base64), com o numero `version`.
     /// Fica `store::COMMUNITY_TTL_SECONDS` (8 dias). Resposta: `Ack`.
     AdminCommunityPublish { version: u64, index: String },
+
+    // ----- Desde 24/12/2026. Relays antigos respondem `Error` ("mensagem invalida"). -----
+    /// OPERADOR: uma ordem assinada por ele, que vale tambem nos outros relays da federacao
+    /// (ver `ordens.rs`). Resposta: `AdminDone` com a resposta do pedido equivalente.
+    AdminOrder { order: SignedOrder },
+    /// A lista de medalhas retiradas (`qt_core::badge_revoked`), se o relay tiver uma com numero
+    /// maior do que `have` (0: a app nao tem nenhuma). Resposta: `BadgeRevokedList` ou
+    /// `BadgeRevokedNone`.
+    BadgeRevoked { have: u64 },
+    /// OPERADOR: publica essa lista (assinada pelo emissor, base64). Nao expira, e uma mais
+    /// antiga nao substitui uma mais nova. Resposta: `Ack`.
+    AdminBadgeRevoked { data: String },
+}
+
+/// Ordem do operador (`qt_core::order`), tal como sai do PC dele e passa entre relays.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedOrder {
+    /// `qt_core::order::OrderKind`.
+    pub kind: u8,
+    /// A conta; vazio nas ordens sem conta.
+    #[serde(default)]
+    pub user_id: UserId,
+    #[serde(default)]
+    pub value: u64,
+    pub at_ms: u64,
+    /// Assinatura Ed25519 do operador, 128 hex.
+    pub sig: String,
+}
+
+impl SignedOrder {
+    /// So a ferramenta do operador (`seed`: a semente dele). `None`: `user_id` invalido.
+    pub fn sign(seed: &[u8; 32], kind: qt_core::order::OrderKind, user_id: &str, value: u64, at_ms: u64) -> Option<Self> {
+        let account = if kind.has_account() { crate::ordens::conta(user_id)? } else { [0u8; 32] };
+        let sig = qt_core::order::Order { kind, account, value, at_ms }.sign(seed);
+        Some(SignedOrder {
+            kind: kind as u8,
+            user_id: user_id.to_string(),
+            value,
+            at_ms,
+            sig: sig.iter().map(|b| format!("{b:02x}")).collect(),
+        })
+    }
+}
+
+/// Motivo do `Error` a um pedido que o relay nao conhece (relay por atualizar).
+pub const UNKNOWN_REQUEST: &str = "mensagem invalida";
+
+/// Motivo do `Error` a uma lista de medalhas retiradas mais antiga do que a do relay.
+pub const BADGE_REVOKED_OLD: &str = "ja ha uma lista mais recente";
+
+/// Um relay onde a ordem nao ficou cumprida.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderFailure {
+    pub relay: String,
+    pub reason: String,
 }
 
 /// Fotos pedidas de uma vez (`CommunityPhotos`), no maximo.
@@ -421,6 +487,12 @@ pub enum ServerMessage {
     CommunitySubmissions { items: Vec<StoredSubmission>, more: bool },
     /// Resposta a `AdminCommunityKeep`: as fotos que o relay nao tem.
     CommunityMissing { hashes: Vec<String> },
+    /// Resposta a `AdminOrder`: cumprida neste relay; `failed` diz em quais nao ficou.
+    AdminDone { result: Box<ServerMessage>, failed: Vec<OrderFailure> },
+    /// Resposta a `BadgeRevoked`: a lista, em base64.
+    BadgeRevokedList { data: String },
+    /// O relay nao tem lista, ou nao tem uma mais recente.
+    BadgeRevokedNone,
 }
 
 pub fn serialize_client_message(msg: &ClientMessage) -> Vec<u8> {

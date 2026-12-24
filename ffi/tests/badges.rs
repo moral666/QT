@@ -189,3 +189,62 @@ fn badges_novos_chegam_aos_contactos() {
     assert!(nuno.c.badge_deliver(a.cid(), falso).is_err());
     assert_eq!(a.c.badge_mine().unwrap(), BADGE_QF);
 }
+
+/// A lista assinada pelo emissor, como sai do registo das medalhas.
+fn retiradas(numero: u64, certs: &[Vec<u8>]) -> Vec<u8> {
+    use qt_core::badge_revoked::{cert_hash, RevokedList};
+    RevokedList::new(numero, numero * 1000, certs.iter().map(|c| cert_hash(c)).collect())
+        .sign(&SEED)
+        .unwrap()
+}
+
+#[test]
+fn medalhas_retiradas_deixam_de_contar_nas_guardadas_e_nas_novas() {
+    setup();
+    let (a, b) = pair();
+    let nuno = peer("emissor", 0x74);
+    let (tester, dev) = (issue(&SEED, &subject(&a), BADGE_TESTER, 1_000), issue(&SEED, &subject(&a), BADGE_DEV, 2_000));
+    grant(&nuno, &a, BADGE_TESTER, 1_000);
+    a.c.badge_sync(vec![b.cid()]).unwrap();
+    relay(&a, &b);
+    assert_eq!(b.c.badge_of(a.cid()).unwrap(), BADGE_TESTER, "sem lista, como sempre");
+    assert_eq!(b.c.relay_request_badge_revoked().unwrap(), br#"{"BadgeRevoked":{"have":0}}"#);
+
+    // Assinada por outra chave, ou estragada: nao entra.
+    let outra = qt_core::badge_revoked::RevokedList::new(9, 9, vec![[1; 32]]).sign(&[0x11; 32]).unwrap();
+    assert!(b.c.badge_revoked_apply(outra).is_err());
+    let mut estragada = retiradas(9, std::slice::from_ref(&tester));
+    estragada[30] ^= 1;
+    assert!(b.c.badge_revoked_apply(estragada).is_err());
+    assert_eq!(b.c.badge_of(a.cid()).unwrap(), BADGE_TESTER);
+
+    // A guardada deixa de contar, no contacto e no proprio, que ja nao a envia a ninguem.
+    let lista = retiradas(5, std::slice::from_ref(&tester));
+    for p in [&a, &b] {
+        assert!(p.c.badge_revoked_apply(lista.clone()).unwrap());
+        assert!(!p.c.badge_revoked_apply(lista.clone()).unwrap(), "a mesma lista nao muda nada");
+    }
+    assert_eq!(b.c.badge_of(a.cid()).unwrap(), BADGE_NONE);
+    assert_eq!(a.c.badge_mine().unwrap(), BADGE_NONE);
+    assert_eq!(b.c.relay_request_badge_revoked().unwrap(), br#"{"BadgeRevoked":{"have":5}}"#);
+    assert_eq!(a.c.badge_sync(vec![b.cid(), nuno.cid()]).unwrap(), 0);
+    // Uma lista mais antiga nao substitui a nova.
+    assert!(!b.c.badge_revoked_apply(retiradas(4, &[])).unwrap());
+    assert_eq!(b.c.badge_of(a.cid()).unwrap(), BADGE_NONE);
+
+    // Um contacto novo que ja tenha a lista tambem nao aceita o certificado retirado.
+    let novo = peer("novo", 0x75);
+    assert!(novo.c.badge_revoked_apply(lista).unwrap());
+    assert!(matches!(grant(&nuno, &novo, BADGE_TESTER, 1)[..], [ReceiveResult::Updated { .. }]), "os outros contam");
+    grant(&nuno, &a, BADGE_TESTER, 1_000);
+    assert_eq!(a.c.badge_mine().unwrap(), BADGE_NONE);
+
+    // A medalha nova, que nao esta na lista, conta e segue para os contactos.
+    grant(&nuno, &a, BADGE_DEV, 2_000);
+    assert_eq!(a.c.badge_mine().unwrap(), BADGE_DEV);
+    assert_eq!(a.c.badge_sync(vec![b.cid()]).unwrap(), 1);
+    relay(&a, &b);
+    assert_eq!(b.c.badge_of(a.cid()).unwrap(), BADGE_DEV);
+    assert!(b.c.badge_revoked_apply(retiradas(6, &[tester, dev])).unwrap());
+    assert_eq!(b.c.badge_of(a.cid()).unwrap(), BADGE_NONE);
+}

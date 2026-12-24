@@ -104,7 +104,7 @@ type MyState = (Vec<u8>, Option<Vec<u8>>, [u8; 32]);
 fn my_state(c: &st::rusqlite::Connection) -> Result<Option<MyState>, QtError> {
     let Some(cert) = crate::badges::my_cert(c)? else { return Ok(None) };
     let me = st::load_identity(c)?;
-    let ok = crate::badges::verify_cert(&cert)
+    let ok = crate::badges::verify(c, &cert)?
         .is_some_and(|v| qb::in_community(v.badge) && v.subject == me.identity.public.to_bytes());
     if !ok {
         return Ok(None);

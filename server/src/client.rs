@@ -10,6 +10,7 @@
 //! protection do `QtClient::decrypt`).
 
 use crate::protocol::*;
+use qt_core::order::OrderKind;
 use qt_core::primitives::SigningKeyPair;
 use qt_transport::ws_transport::{self, ClientOptions, ClientWsStream, TransportError};
 use qt_transport::NoiseTransport;
@@ -61,6 +62,17 @@ pub enum RelayError {
 struct Conn {
     ws: ClientWsStream,
     noise: NoiseTransport,
+}
+
+/// Resultado de `RelayClient::operator_order`.
+#[derive(Debug)]
+pub struct OrderOutcome {
+    /// A resposta do pedido equivalente (`Ack`, `Bans`, `PremiumList` ou `PremiumEnforce`).
+    pub result: ServerMessage,
+    /// Relays onde a ordem nao ficou cumprida.
+    pub failed: Vec<OrderFailure>,
+    /// O relay ainda nao conhece ordens assinadas: a ordem pode valer so nele.
+    pub only_here: bool,
 }
 
 pub struct RelayClient {
@@ -247,8 +259,46 @@ impl RelayClient {
 
     /// Apaga a conta deste utilizador no relay (bundle, fila e contagem de anexos).
     pub async fn delete_account(&mut self) -> Result<(), RelayError> {
-        let uid = self.user_id.clone();
-        Self::expect_ack(self.request(ClientMessage::DeleteAccount { user_id: uid }).await?)
+        let at = crate::store::now_ms();
+        let sig = qt_core::removal::sign(qt_core::removal::Removal::Account, &self.signing, at);
+        let pedido = ClientMessage::DeleteAccount {
+            user_id: self.user_id.clone(),
+            at_ms: Some(at),
+            sig: Some(sig.iter().map(|b| format!("{b:02x}")).collect()),
+        };
+        Self::expect_ack(self.request(pedido).await?)
+    }
+
+    /// OPERADOR: assina uma ordem neste computador, com a hora de agora, e manda-a ao relay, que
+    /// a passa aos outros. Um relay por atualizar so aceita o pedido antigo (`only_here`).
+    pub async fn operator_order(
+        &mut self,
+        seed: &[u8; 32],
+        kind: OrderKind,
+        user_id: &str,
+        value: u64,
+    ) -> Result<OrderOutcome, RelayError> {
+        let order = SignedOrder::sign(seed, kind, user_id, value, crate::store::now_ms()).ok_or(RelayError::Protocol)?;
+        match self.request(ClientMessage::AdminOrder { order }).await? {
+            ServerMessage::AdminDone { result, failed } => Ok(OrderOutcome { result: *result, failed, only_here: false }),
+            ServerMessage::Error { reason } if reason == UNKNOWN_REQUEST => {
+                let user_id = user_id.to_string();
+                let antigo = match kind {
+                    OrderKind::Ban => ClientMessage::AdminBan { user_id },
+                    OrderKind::Unban => ClientMessage::AdminUnban { user_id },
+                    OrderKind::Premium => ClientMessage::AdminGrantPremium { user_id, until_ms: value },
+                    OrderKind::PremiumEnforce => ClientMessage::AdminPremiumEnforce { on: Some(value == 1) },
+                    OrderKind::ListBans => ClientMessage::AdminListBans,
+                    OrderKind::ListPremium => ClientMessage::AdminListPremium,
+                };
+                match self.request(antigo).await? {
+                    ServerMessage::Error { reason } => Err(RelayError::Rejected(reason)),
+                    result => Ok(OrderOutcome { result, failed: Vec::new(), only_here: true }),
+                }
+            }
+            ServerMessage::Error { reason } => Err(RelayError::Rejected(reason)),
+            _ => Err(RelayError::Protocol),
+        }
     }
 
     pub async fn ack(&mut self, ids: Vec<u64>) -> Result<(), RelayError> {

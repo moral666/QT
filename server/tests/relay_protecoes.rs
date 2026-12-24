@@ -533,7 +533,7 @@ async fn apagar_uma_conta_que_nao_existe_nao_grava_nada() {
     let relay = TestRelay::start(cfg()).await;
     let s = SigningKeyPair::generate();
     let mut c = client(&relay, &s).await.unwrap();
-    assert!(matches!(c.request(ClientMessage::DeleteAccount { user_id: uid(&s) }).await.unwrap(), ServerMessage::Ack));
+    assert!(matches!(c.request(ClientMessage::DeleteAccount { user_id: uid(&s), at_ms: None, sig: None }).await.unwrap(), ServerMessage::Ack));
     assert!(!store(&relay).delete_account(&uid(&s)).await.unwrap());
     assert_eq!(chaves_com(&relay.prefix, &uid(&s)).await, Vec::<String>::new());
     // Uma conta que existe fica marcada como apagada.
@@ -554,7 +554,7 @@ async fn apagar_a_conta_leva_o_token_e_a_marca_da_copia_so_com_copia() {
     // Sem copia de recuperacao: apagar a conta (ou a copia) nao deixa marca nenhuma dela.
     let mut c = client(&relay, &s).await.unwrap();
     assert!(matches!(c.request(ClientMessage::BackupDelete).await.unwrap(), ServerMessage::Ack));
-    assert!(matches!(c.request(ClientMessage::DeleteAccount { user_id: me.clone() }).await.unwrap(), ServerMessage::Ack));
+    assert!(matches!(c.request(ClientMessage::DeleteAccount { user_id: me.clone(), at_ms: None, sig: None }).await.unwrap(), ServerMessage::Ack));
     assert_eq!(chaves_com(p, "push").await, Vec::<String>::new(), "nem o token nem de quem ele era");
     assert_eq!(chaves_com(p, "bkat").await, Vec::<String>::new());
     // Com copia: a marca fica, para os outros relays a apagarem tambem.
@@ -562,7 +562,7 @@ async fn apagar_a_conta_leva_o_token_e_a_marca_da_copia_so_com_copia() {
     let mut c = client(&relay, &s).await.unwrap();
     let put = ClientMessage::BackupPut { lookup: "ab".repeat(32), generation: "01".repeat(8), part: 0, parts: 1, data: b64(&[1; 50]) };
     assert!(matches!(c.request(put).await.unwrap(), ServerMessage::Ack));
-    assert!(matches!(c.request(ClientMessage::DeleteAccount { user_id: me.clone() }).await.unwrap(), ServerMessage::Ack));
+    assert!(matches!(c.request(ClientMessage::DeleteAccount { user_id: me.clone(), at_ms: None, sig: None }).await.unwrap(), ServerMessage::Ack));
     assert_eq!(chaves_com(p, "bkat").await, vec![format!("{p}:bkat:{me}")]);
     assert_eq!(chaves_com(p, "bkof").await, Vec::<String>::new());
 }

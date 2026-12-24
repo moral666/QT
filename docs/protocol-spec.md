@@ -506,6 +506,11 @@ Um pedido ↔ uma resposta, sequenciais.
    Durante 30 dias o relay lembra-se só de que este `user_id` foi apagado: um
    `SendMessage` para ele recebe `Error{"o destinatario apagou a conta"}`. Publicar
    um bundle de novo desfaz isto. Relays antigos respondem `Error{"mensagem invalida"}`.
+   Desde 24/12/2026 leva também `at_ms` e `sig`: a assinatura Ed25519 da própria conta sobre
+   `SEALER-ACCOUNT-REMOVAL-v1` ‖ `[1 tipo][32 conta][8 at_ms BE]` (tipo 1 = conta, 2 = só a cópia de
+   recuperação; `core/src/removal.rs`). Com ela, o pedido vale também no relay onde a conta esteja
+   registada (secção 25.1). Sem ela (apps até à 1.1.x), ou com a hora do telemóvel errada em mais de
+   10 minutos, vale como antes.
 
 7. **Anexos** (ver secção 14), com o ficheiro JÁ cifrado pelo cliente:
    `BlobCreate{size}` (≤ 27 MiB) → `BlobCreated{blob_id, token}`;
@@ -1227,15 +1232,26 @@ emissor, que segue cifrado como qualquer mensagem.
   contacto e o certificado volta a seguir. A cópia de recuperação é refeita quando o meu badge
   chega ou muda.
 - **Mudar ou retirar:** vale sempre o certificado mais recente (`emitido_em`). Retirar é um
-  certificado novo com o badge 0, que também segue para os contactos. Limitação: uma app
-  alterada pode não enviar o certificado novo; quem já tinha o antigo continua a ver o aro até
-  receber um mais recente.
+  certificado novo com o badge 0, que também segue para os contactos.
+- **Medalhas retiradas** (24/12/2026, `core/src/badge_revoked.rs`): uma lista assinada pelo emissor
+  diz que certificados deixaram de valer, sem nomes nem IDs: `[1 versão=1][8 número BE][8 hora BE,
+  ms][4 quantos BE][32 SHA-256 do certificado]*[64 assinatura]`, com os resumos por ordem crescente
+  (até 1200) e a assinatura Ed25519 sobre `SEALER-BADGE-REVOKED-v1` ‖ tudo o que vem antes dela. As ferramentas
+  `badge` e `comunidade` fazem-na a partir do registo (`<db>.registo`): de cada pessoa só vale o
+  certificado mais recente. Fica em `<db>.retiradas` e o número só sobe quando a lista muda.
+  `comunidade publicar` envia-a a todos os relays (`AdminBadgeRevoked { data }`, só o operador).
+  O relay guarda-a sem prazo (`{p}:brevoked`) e não troca uma lista por outra mais antiga. A app pede-a com
+  `BadgeRevoked { have }` (`have`: o número da que tem) → `BadgeRevokedList { data }` ou
+  `BadgeRevokedNone`, confirma a assinatura, guarda a mais recente e deixa de contar os
+  certificados que lá estão, os já guardados e os que cheguem depois. Sem lista (relay antigo),
+  tudo funciona como antes.
 - **Aro:** um só desenho em tons de cinza (`badge_ring`), pintado com uma cor de sombra e outra de
   brilho (Android `ColorMatrix`, iPhone `CIFalseColor`).
 - Versões antigas não conhecem o tipo 13: mostram "atualiza a app" no máximo uma vez por contacto
   (`msg_id` fixo).
 
-Testes: `ffi/tests/badges.rs` e `core/src/badge.rs`.
+Testes: `ffi/tests/badges.rs`, `core/src/badge.rs`, `core/src/badge_revoked.rs` e
+`server/tests/relay_community.rs`.
 
 ## 21. Denúncias e banimentos (desde a app 0.9.18)
 
@@ -1271,6 +1287,16 @@ operador: o relay guarda-a sem a conseguir ler e sem saber quem denunciou.
   banida"). Limite: sem número de telefone, a pessoa pode criar um ID novo (com prova de trabalho).
   O texto de uma denúncia é escrito pelo telemóvel de quem denuncia: uma denúncia sozinha não é
   prova e nunca chega para banir.
+- **Ordens assinadas** (24/12/2026, `core/src/order.rs` e `server/src/ordens.rs`): banir, desbanir, dar ou
+  tirar premium, o bloqueio premium e as duas listas vão em `AdminOrder { order: { kind, user_id, value,
+  at_ms, sig } }`. A ferramenta assina no PC do operador, com a mesma chave Ed25519, `SEALER-OPERATOR-ORDER-v1`
+  ‖ `[1 tipo][32 conta ou zeros][8 valor BE][8 at_ms BE]`. Tipos: 1 banir, 2 desbanir, 3 premium (valor: até
+  quando, 0 tira), 4 bloqueio premium (1 ou 0), 5 lista de banidas, 6 lista de premium. O relay confirma a
+  assinatura com o seu `/etc/qt/operator.pub`, recusa uma ordem com mais de 10 minutos de diferença
+  para o seu relógio e, por conta, uma que não seja mais recente do que a última (banir e desbanir contam
+  juntos, premium à parte: `{p}:ordem:ban:` e `{p}:ordem:premium:`, 1 h). Resposta `AdminDone { result,
+  failed }`: `failed` diz em que relays a ordem não ficou cumprida e porquê. Os pedidos sem ordem
+  (`AdminBan`, `AdminUnban`, …) continuam a servir, só para o relay que os recebe.
 
 - **Pessoas online** (27/10/2026): `AdminOnline` (só o operador) → `Online { users }`, o número de
   contas diferentes com a app ligada ao relay agora (não ligações; sem o operador). Contado em
@@ -1297,7 +1323,8 @@ vão na cópia.
   máximo 8). Só contas registadas; só a conta dona substitui a cópia daquele `lookup`. A cópia
   nova só substitui a anterior quando chega a última parte. Palavras novas apagam a cópia das
   antigas. Guardada 90 dias, renovados quando a app regista o bundle; apagada com
-  `BackupDelete` e com a conta (`DeleteAccount`). Ao banir, fica mais 30 dias. `BackupGet { lookup, part }`
+  `BackupDelete` (ou `BackupDeleteSigned { at_ms, sig }`, com a assinatura da conta: secção 11, ponto 6)
+  e com a conta (`DeleteAccount`). Ao banir, fica mais 30 dias. `BackupGet { lookup, part }`
   (resposta `BackupPart` ou `BackupNotFound`) serve qualquer ligação autenticada: num telemóvel
   sem identidade, a app autentica-se com uma chave temporária só em memória.
 - **Em todos os relays (desde 26/11/2026):** o relay da conta passa a cópia aos outros da federação,
@@ -1440,8 +1467,12 @@ continuam a fazer os mesmos pedidos ao seu relay.
 * Cópia de recuperação (desde 26/11/2026 fica em todos os relays): `BackupPut` é feito no relay da
   conta, que depois a passa aos pares com `ConferirCopia { owner, lookup, generation, at, ttl }` →
   `QueroCopia` (seguem as partes em `GuardarCopia`) ou `Feito` (o par já a tem, com o prazo acertado,
-  ou tem algo mais recente). Apagar, apagar a conta e banir: `ApagarCopia { owner, at, conta }` (o par apaga
-  a cópia; a conta, só se não for dele ou se passou dele para quem pede). `at`
+  ou tem algo mais recente). Apagar, apagar a conta e banir: `ApagarCopia { owner, at, conta, prova }`. A `prova`
+  (`{ conta, at_ms, sig }`) é a assinatura do dono (secção 11, ponto 6), guardada 30 dias no relay onde ele fez o
+  pedido (`{p}:prova:<conta>`, apagada se a conta se voltar a registar). Uma conta registada no par, ou que
+  passou dele para outro relay, e a cópia dela só saem com essa prova, e só se a conta se registou
+  lá pela última vez antes da hora assinada (`{p}:regem:<conta>`); sem ela, a resposta é `Recusado` e fica tudo como estava. A cópia
+  de uma conta que não é do par sai como antes. `at`
   é a hora da última alteração (`bkat:<conta>`): ganha a mais recente, uma cópia velha nunca passa por
   cima de uma nova nem volta depois de apagada. O que falta enviar a cada par fica numa lista
   (`bksync:<par>`, tentada quando o par liga e de 30 em 30 s). 60 s depois de arrancar e uma vez por
@@ -1450,8 +1481,10 @@ continuam a fazer os mesmos pedidos ao seu relay.
   consegue ler) → `LerCopia { lookup, part }` a todos os pares (o que a tem fica em memória 10 min,
   para as outras partes). Só há `BackupNotFound` se todos responderem que não a têm; um par parado ou
   com erro dá erro.
-* Bloqueio de acesso: ao ligar, cada relay envia `Bloqueio { on, at }` (`at`: quando o operador decidiu, em ms)
-  e fica a decisão mais recente. Um relay por atualizar não responde e nada muda.
+* Bloqueio de acesso: cada relay guarda a última ordem assinada do bloqueio (`{p}:premium_enforce_ordem`) e
+  troca-a ao ligar (`OrdemBloqueio { ordem }`, nos dois sentidos). Depois de confirmada com a chave do
+  operador, fica a mais recente, sem limite de idade. A um relay por atualizar, que ainda pergunta com
+  `Bloqueio { on, at }`, responde-se com o estado daqui; o dele, sem assinatura, não conta.
 * Registos: só contagens (`fed_enviadas`, `fed_recebidas`, `fed_pedidos`, `fed_indisponivel`).
 
 ### 25.2 Fase 3: vários relays nas apps
@@ -1476,9 +1509,14 @@ continuam a fazer os mesmos pedidos ao seu relay.
   recuperação encontra-se em qualquer relay (25.1). No máximo 4 mudanças por sessão. Uma conta
   recuperada noutro relay, com o dela parado, recebe o mesmo erro em `WaitMessages` e `SendMessage`
   quando o dela voltar, e a app (1.1.0) muda; uma app anterior muda quando for reaberta.
-* **Operador.** O operador fala com um relay. `AdminGrantPremium` e `AdminBan` de uma
-  conta de outro relay vão para o relay dela (pedido `Admin` entre relays); `AdminUnban` e
-  `AdminPremiumEnforce` valem em todos; `AdminOnline`, `AdminListPremium` e `AdminListBans` juntam os de todos.
+* **Operador.** O operador fala com um relay, que passa as ordens assinadas (secção 21) aos outros tal
+  como as recebeu (`Ordem { ordem }`). Banir e premium de uma conta de outro relay vão para o relay
+  dela; desbanir, o bloqueio e as listas vão a todos. Sem se saber onde está a conta (um relay em
+  baixo), a ordem fica cumprida no relay que a recebeu e tenta-se nos outros. Cada relay confirma a ordem com o seu
+  `operator.pub`; um relay sem essa chave recusa todas. Um pedido do operador sem assinatura vindo de um
+  par é recusado, menos a contagem de `AdminOnline` (um número). Um relay por atualizar responde
+  "pedido desconhecido" e a ferramenta diz que falta atualizá-lo. Uma conta por verificar que está banida
+  noutro relay sai deste, e fica por conta do relay que a baniu.
   As denúncias ficam no relay de quem denunciou (o operador lista-as em cada relay).
 * **Notificações.** Cada relay precisa de `/etc/qt/fcm.json` e `/etc/qt/apns.json` (a app regista o token no
   relay da conta).
@@ -1533,7 +1571,7 @@ avatar por omissão com a medalha. Código: `core/src/community.rs`, `ffi/src/co
   logo. Os válidos ficam num estado local cifrado com uma chave derivada da semente do operador
   (`community-state`), nunca na AWS. Depois monta a lista, assina-a com a chave das medalhas,
   cifra-a e envia a mesma lista, com as fotos que faltam, aos dois relays; só então apaga os
-  envios tratados. A mesma foto mantém a mesma foto cifrada (e o mesmo hash) de semana para semana.
+  envios tratados. Envia também a lista de medalhas retiradas (secção 20), que é um documento à parte. A mesma foto mantém a mesma foto cifrada (e o mesmo hash) de semana para semana.
 - **Índice:** em claro `[1 versão=1][8 número BE][8 criado_em ms BE][2 membros BE]` e, por membro,
   `[1 medalha][1 tem_foto][32 hash da foto se tem_foto]`, já pela ordem da lista; segue-se a
   assinatura Ed25519 (chave das medalhas, `ISSUER_PUBLIC_KEY`) sobre `SEALER-COMMUNITY-INDEX-v1` ‖

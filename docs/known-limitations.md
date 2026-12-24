@@ -54,6 +54,12 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
     uma mensagem do outro relay. Uma conta registada com um par em baixo e depois largada (porque o
     outro relay já a tinha) perde as mensagens que estavam na fila do relay que a largou. Desde a
     0.9.69, as contas novas ficam no relay que responde mais depressa (ver 48).
+    Apagar a conta, ou só a cópia, no outro relay com o de casa em baixo (desde 24/12/2026) vale também no de casa quando ele
+    voltar, se o pedido levar a assinatura da conta. As apps até à 1.1.x não a mandam: a conta e a
+    cópia ficam no relay de casa até expirarem (90 dias). O mesmo acontece com a hora do telemóvel
+    errada em mais de 10 minutos.
+    As ordens do operador precisam da hora certa no PC dele e de todos os relays atualizados; se
+    faltar algum, a ferramenta diz qual.
 15. **`ws://` nos testes.** Produção: `wss://` + pinning da chave Noise.
 16. **A chave estática Noise do relay está em ficheiro** (0600), sem HSM.
 17. **Redis:** no deploy (`deploy/redis/qt-redis.conf`) escuta só em `127.0.0.1`, com o utilizador
@@ -89,7 +95,9 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
 
 ## Código
 25. **Demos** (`messenger_demo`) usam `expect`/`unwrap`: são ferramentas de demonstração, não
-    de produção. O `messenger` pede a passphrase escondida no terminal (nunca por argumento).
+    de produção. O `messenger` pede a passphrase escondida no terminal (nunca por argumento). O texto
+    dado em `--message` fica à vista dos outros utilizadores da máquina: usar `--message-file` (um
+    ficheiro, ou `-` para o stdin).
 26. **`legacy-api`** (FFI antiga) expõe chaves privadas; só para testes.
 27. `cargo audit` corre no CI (vulnerabilidades conhecidas); `cargo deny` não, e as dependências
     não foram revistas à mão.
@@ -171,8 +179,10 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
     ver quem escreveu é preciso abrir a app. Telemóveis sem serviços Google (ex.: Huawei
     recentes) não recebem avisos com a app fechada.
 42. **Medalhas (desde a 0.9.14).** O certificado não tem validade: retirar uma medalha é emitir um
-    certificado mais recente com "nenhuma", que só chega aos contactos quando a app da pessoa o
-    envia. Uma app alterada pode não o enviar, e quem já tinha o antigo continua a ver o aro.
+    certificado mais recente com "nenhuma" e, desde 24/12/2026, pôr o antigo na lista de medalhas
+    retiradas, que as apps vão buscar ao relay. Conta a partir da publicação da lista e de a app a
+    receber; as apps até à 1.1.x não a pedem e continuam a mostrar a medalha antiga. A lista sai do registo da ferramenta:
+    um certificado que não esteja no registo nem num envio da Comunidade não entra nela. Cabem 1200.
 43. **Denúncias (desde a 0.9.18).** Quem denuncia escolhe as mensagens que seguem, e o texto não
     leva prova de quem o escreveu: uma app alterada pode inventar mensagens. A equipa da SEALER
     lê a denúncia, mas não consegue confirmar o conteúdo. O ID denunciado é confirmado com o bundle

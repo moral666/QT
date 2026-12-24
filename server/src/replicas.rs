@@ -103,8 +103,9 @@ impl Store {
         }
         match &local.copia {
             Some(c) if c.lookup == lookup && c.generation == generation => {
-                // Alteracao mais recente (ex.: banida): o prazo dela. A mesma: o maior.
-                let ttl = if at > local.at { ttl } else { ttl.max(c.ttl) };
+                // Alteracao mais recente (ex.: banida): o prazo dela. A mesma, ou a de uma conta
+                // registada aqui: o maior.
+                let ttl = if at > local.at && !self.is_registered(owner).await? { ttl } else { ttl.max(c.ttl) };
                 self.backup_expire_in(owner, lookup, ttl).await?;
                 self.bk_set_at(owner, at, ttl).await?;
                 Ok(false)

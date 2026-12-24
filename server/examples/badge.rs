@@ -22,7 +22,13 @@
 //!
 //! Registo (0.9.52): cada badge entregue fica numa linha de `<db>.registo`, ao lado da base de
 //! dados (so neste PC). A ferramenta `comunidade` usa-o para saber se um badge foi retirado ou
-//! substituido depois (o certificado antigo continua valido, so o registo o sabe).
+//! substituido depois.
+//!
+//! Medalhas retiradas: ao dar ou tirar um badge, o certificado anterior dessa pessoa entra em
+//! `<db>.retiradas`, uma lista assinada com a chave do emissor (so resumos, sem nomes nem IDs).
+//! `comunidade publicar` envia-a aos relays e as apps deixam de aceitar esses certificados.
+
+mod retiradas;
 
 use futures_util::{SinkExt, StreamExt};
 use qt_core::badge;
@@ -289,6 +295,10 @@ async fn cmd_dar() {
         die("nada foi entregue ao relay; tenta outra vez");
     }
     registar(&db, &cid, &user, num, now);
+    // O badge anterior desta pessoa deixa de valer: entra na lista que `comunidade publicar` envia.
+    if let Err(e) = retiradas::atualizar(&seed, std::path::Path::new(&format!("{db}.registo")), &[]) {
+        eprintln!("AVISO: a lista de medalhas retiradas nao foi atualizada: {e}");
+    }
     println!(
         "Feito: {} para {}… (chega quando a app abrir).",
         arg("--badge").unwrap_or_default(),

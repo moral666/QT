@@ -24,7 +24,13 @@
 //! apaga os envios tratados. A mesma foto mantem o mesmo hash de semana para semana (as apps
 //! nao a voltam a descarregar).
 //!
+//! `publicar` envia tambem a lista de medalhas retiradas ou substituidas (`<db>.retiradas`, feita
+//! a partir do registo): um documento a parte, que no relay nao expira. No resultado de cada
+//! relay, `retiradas_ok` diz se ficou la (um relay por atualizar ainda nao a aceita).
+//!
 //! A chave das medalhas e a do operador nunca saem deste PC: o relay so ve bytes cifrados.
+
+mod retiradas;
 
 use base64::Engine;
 use qt_core::{badge, community, report};
@@ -435,11 +441,26 @@ async fn cmd_publicar() {
     // O estado com as fotos ja cifradas (mesmo hash na proxima semana) antes de enviar.
     save_state(&seed, &st);
 
+    // As medalhas que deixaram de valer, pelo registo e pelos certificados que as apps enviaram.
+    let conhecidas: Vec<(String, u8, i64)> =
+        st.membros.iter().map(|(k, m)| (k.clone(), m.medalha, m.emitida_em_ms)).collect();
+    let retiradas = arg("--registo").map(|p| expand(&p)).filter(|p| p.exists()).and_then(|p| {
+        retiradas::atualizar(&issuer_seed, &p, &conhecidas)
+            .map_err(|e| eprintln!("AVISO: sem a lista de medalhas retiradas: {e}"))
+            .ok()
+    });
+
     let mut resultado = Vec::new();
     let mut publicada = false;
     for r in relays() {
+        let mut retiradas_erro = None;
         let res: Result<u32, String> = async {
             let mut c = connect(&seed, &r).await?;
+            // Uma falha aqui nao impede a lista da Comunidade, mas fica dita.
+            if let Some((_, bytes)) = &retiradas {
+                let pedido = ClientMessage::AdminBadgeRevoked { data: b64().encode(bytes) };
+                retiradas_erro = Some(ask(&mut c, pedido).await.err());
+            }
             let hashes: Vec<String> = fotos.iter().map(|(h, _)| h.clone()).collect();
             let mut missing = Vec::new();
             for chunk in hashes.chunks(MAX_COMMUNITY_KEEP) {
@@ -460,13 +481,23 @@ async fn cmd_publicar() {
             Ok(missing.len() as u32)
         }
         .await;
-        match res {
+        let mut linha = match res {
             Ok(n) => {
                 publicada = true;
-                resultado.push(serde_json::json!({"relay": r.url, "ok": true, "fotos_enviadas": n}));
+                serde_json::json!({"relay": r.url, "ok": true, "fotos_enviadas": n})
             }
-            Err(e) => resultado.push(serde_json::json!({"relay": r.url, "ok": false, "erro": e})),
+            Err(e) => serde_json::json!({"relay": r.url, "ok": false, "erro": e}),
+        };
+        match retiradas_erro {
+            Some(None) => linha["retiradas_ok"] = true.into(),
+            Some(Some(e)) => {
+                eprintln!("AVISO: as medalhas retiradas nao ficaram em {}: {e}", r.url);
+                linha["retiradas_ok"] = false.into();
+                linha["retiradas_erro"] = e.into();
+            }
+            None => {}
         }
+        resultado.push(linha);
     }
     if publicada {
         st.versao = version;
@@ -478,6 +509,7 @@ async fn cmd_publicar() {
         "membros": ix.members.len(),
         "ocultos": ocultos_n,
         "relays": resultado,
+        "retiradas": retiradas.as_ref().map(|(l, _)| l.hashes().len()),
     });
     if flag("--json") {
         println!("{out}");

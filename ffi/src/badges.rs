@@ -11,6 +11,10 @@
 //!   * Vale sempre o certificado mais recente: retirar um badge e um certificado novo
 //!     com o badge 0, que tambem segue para os contactos.
 //!
+//!   * A lista de medalhas retiradas (`qt_core::badge_revoked`), tambem assinada pelo emissor,
+//!     vem do relay. Um certificado que la esteja nao conta: nem o meu, nem os dos contactos,
+//!     nem os que chegarem depois. Sem lista, contam todos.
+//!
 //! FORMATO: payload v1, tipo 13, corpo = o certificado (106 bytes). `msg_id` fixo.
 
 use crate::client::{
@@ -18,6 +22,7 @@ use crate::client::{
 };
 use crate::history::{is_blocked_in, new_id, now_ms, ReceiveResult, PAYLOAD_V1};
 use qt_core::badge::{self as qb, BadgeCert};
+use qt_core::badge_revoked::RevokedList;
 use qt_storage as st;
 use qt_storage::messages as hm;
 
@@ -45,6 +50,9 @@ const KV_SENT: &str = "badge:sent:";
 /// Certificado recebido deste contacto.
 const KV_OF: &str = "badge:of:";
 
+/// A lista de medalhas retiradas mais recente (ja confirmada).
+const KV_REVOKED: &str = "badge:revoked";
+
 /// Recuperacao da conta: o meu certificado (a copia so traz os que eram validos), que volta
 /// a seguir para os contactos (versao nova).
 pub(crate) fn restore_mine(c: &st::rusqlite::Connection, cert: &[u8]) -> Result<(), QtError> {
@@ -68,8 +76,16 @@ pub fn set_test_issuer(public_key: [u8; 32]) {
     let _ = TEST_ISSUER.set(public_key);
 }
 
-fn verify(cert: &[u8]) -> Option<BadgeCert> {
-    qb::verify_with(&issuer_key(), cert)
+fn revoked(c: &st::rusqlite::Connection) -> Result<Option<RevokedList>, QtError> {
+    Ok(st::kv_get(c, KV_REVOKED)?.and_then(|b| RevokedList::parse(&b)))
+}
+
+/// O certificado, se for do emissor e nao estiver na lista dos retirados.
+pub(crate) fn verify(c: &st::rusqlite::Connection, cert: &[u8]) -> Result<Option<BadgeCert>, QtError> {
+    let Some(v) = qb::verify_with(&issuer_key(), cert) else {
+        return Ok(None);
+    };
+    Ok((!revoked(c)?.is_some_and(|l| l.contains(cert))).then_some(v))
 }
 
 /// Chave publica do emissor (a fixa; nos testes de debug, a de `set_test_issuer`). Tambem
@@ -82,19 +98,19 @@ pub(crate) fn issuer_key() -> [u8; 32] {
     qb::ISSUER_PUBLIC_KEY
 }
 
-pub(crate) fn verify_cert(cert: &[u8]) -> Option<BadgeCert> {
-    verify(cert)
-}
-
 fn get_i64(c: &st::rusqlite::Connection, key: &str) -> Result<Option<i64>, QtError> {
     Ok(st::kv_get(c, key)?
         .and_then(|v| v.try_into().ok())
         .map(i64::from_be_bytes))
 }
 
-/// Certificado guardado (ja foi verificado ao chegar; volta-se a verificar por seguranca).
+/// Certificado guardado (ja foi verificado ao chegar; volta-se a verificar: pode ter sido
+/// retirado entretanto).
 fn stored(c: &st::rusqlite::Connection, key: &str) -> Result<Option<BadgeCert>, QtError> {
-    Ok(st::kv_get(c, key)?.and_then(|b| verify(&b)))
+    match st::kv_get(c, key)? {
+        Some(b) => verify(c, &b),
+        None => Ok(None),
+    }
 }
 
 fn my_identity(c: &st::rusqlite::Connection) -> Result<[u8; 32], QtError> {
@@ -114,7 +130,11 @@ fn sync_in(
     let Some(cert) = st::kv_get(c, KV_MINE)? else {
         return Ok(0);
     };
-    let none = verify(&cert).is_none_or(|v| v.badge == qb::BADGE_NONE);
+    // Retirado: ja nao segue para ninguem.
+    let Some(v) = verify(c, &cert)? else {
+        return Ok(0);
+    };
+    let none = v.badge == qb::BADGE_NONE;
     let mut n = 0;
     for cid in contact_ids {
         if contact_to_identity(cid).is_err()
@@ -148,7 +168,7 @@ pub(crate) fn on_badge(
             contact_id: cid.to_string(),
         })
     };
-    let Some(cert) = verify(body) else {
+    let Some(cert) = verify(c, body)? else {
         return no_change();
     };
     let (key, mine) = if cert.subject == my_identity(c)? {
@@ -216,10 +236,32 @@ impl QtClient {
             .map_or(qb::BADGE_NONE, |v| v.badge))
     }
 
+    /// Pedido da lista de medalhas retiradas, se o relay tiver uma mais recente do que a
+    /// guardada. Resposta `BadgeRevokedList` (passar a `badge_revoked_apply`) ou
+    /// `BadgeRevokedNone`. Um relay antigo responde `Error`: fica tudo como esta.
+    pub fn relay_request_badge_revoked(&self) -> Result<Vec<u8>, QtError> {
+        let have = revoked(&*self.lock()?)?.map_or(0, |l| l.number);
+        serde_json::to_vec(&serde_json::json!({ "BadgeRevoked": { "have": have } })).map_err(|_| bad("badge_revoked"))
+    }
+
+    /// Confirma a lista (assinatura do emissor) e guarda-a se for mais recente do que a que ca
+    /// esta. Verdadeiro: mudou, e as medalhas no ecra devem ser lidas outra vez.
+    pub fn badge_revoked_apply(&self, data: Vec<u8>) -> Result<bool, QtError> {
+        let list = RevokedList::open(&issuer_key(), &data).ok_or_else(|| bad("badge_revoked"))?;
+        let c = self.lock()?;
+        let tx = c.unchecked_transaction()?;
+        if revoked(&tx)?.is_some_and(|old| old.number >= list.number) {
+            return Ok(false);
+        }
+        st::kv_set(&tx, KV_REVOKED, &data)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// So para a ferramenta do emissor: poe na outbox o certificado para `contact_id`
     /// (tem de haver sessao). Recusa certificados invalidos ou de outra identidade.
     pub fn badge_deliver(&self, contact_id: String, certificate: Vec<u8>) -> Result<(), QtError> {
-        match verify(&certificate) {
+        match qb::verify_with(&issuer_key(), &certificate) {
             Some(v) if hex(&v.subject) == contact_id => {}
             _ => return Err(bad("certificate")),
         }

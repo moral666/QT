@@ -255,3 +255,34 @@ async fn pin_errado_e_recusado_e_base_existente_nao_e_reescrita() {
     let short = run(&tmpdb("curta"), "curta", None, &["identity"]).await;
     assert!(!short.status.success(), "{}", out(&short));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn texto_por_ficheiro_ou_stdin_e_saida_sem_caracteres_de_controlo() {
+    let relay = start_relay("texto").await;
+    let (ana, rui) = (tmpdb("texto_ana"), tmpdb("texto_rui"));
+    let (pass_a, pass_r) = ("passphrase da Ana 123", "passphrase do Rui 456");
+    ok(run(&ana, pass_a, None, &["identity"]).await);
+    let id_r = public_id_from(&ok(run(&rui, pass_r, None, &["identity"]).await));
+    ok(run(&rui, pass_r, Some(&relay), &["register"]).await);
+    ok(run(&ana, pass_a, Some(&relay), &["register"]).await);
+    ok(run(&ana, pass_a, None, &["add", "Rui", &id_r]).await);
+
+    // Por ficheiro.
+    let ficheiro = format!("{ana}.txt");
+    std::fs::write(&ficheiro, "do ficheiro\u{1b}[1A\u{1b}[2K\rfim\nsegunda linha\n").unwrap();
+    ok(run(&ana, pass_a, Some(&relay), &["send", "--to", "Rui", "--message-file", &ficheiro]).await);
+    // Pelo stdin, a seguir a passphrase (`run` escreve-a e acaba a linha).
+    let stdin = format!("{pass_a}\ndo stdin");
+    ok(run(&ana, &stdin, Some(&relay), &["send", "--to", "Rui", "--message-file", "-"]).await);
+    // As duas opcoes juntas, ou um ficheiro que nao existe: erro, e nada e enviado.
+    for args in [&["send", "--to", "Rui", "--message", "x", "--message-file", "-"][..], &["send", "--to", "Rui", "--message-file", "/nao/existe"][..]] {
+        assert!(!run(&ana, pass_a, Some(&relay), args).await.status.success());
+    }
+
+    let r = run(&rui, pass_r, Some(&relay), &["receive"]).await;
+    let bruto = String::from_utf8(r.stdout.clone()).unwrap();
+    assert!(bruto.contains("do ficheiro\u{fffd}[1A\u{fffd}[2K\u{fffd}fim\n        | segunda linha"), "{bruto:?}");
+    assert!(bruto.contains(": do stdin\n"), "{bruto:?}");
+    let h = ok(run(&ana, pass_a, None, &["history", "Rui"]).await);
+    assert!(!h.chars().any(|c| c.is_control() && c != '\n'), "{h:?}");
+}

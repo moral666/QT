@@ -195,3 +195,61 @@ async fn lista_publicada_lida_por_qualquer_conta_e_so_as_fotos_pedidas() {
     let r = b.request(ClientMessage::CommunityPhotos { hashes: vec!["ab".repeat(32); MAX_COMMUNITY_PHOTOS_PER_REQUEST + 1] }).await.unwrap();
     assert!(matches!(r, ServerMessage::Error { .. }), "{r:?}");
 }
+
+#[path = "../examples/retiradas/mod.rs"]
+mod retiradas;
+
+/// As ferramentas fazem a lista a partir do registo; o relay guarda a mais recente, sem prazo.
+#[tokio::test]
+async fn medalhas_retiradas_do_registo_ate_as_apps() {
+    use qt_core::badge_revoked::RevokedList;
+    let relay = TestRelay::start(cfg()).await;
+    let mut op = client(&relay, &operator()).await;
+    let mut app = client(&relay, &SigningKeyPair::generate()).await;
+    assert!(matches!(app.request(ClientMessage::BadgeRevoked { have: 0 }).await.unwrap(), ServerMessage::BadgeRevokedNone));
+
+    // O registo: uma pessoa trocou de medalha, outra ficou sem ela.
+    let registo = std::env::temp_dir().join(format!("qt-retiradas-{}.db.registo", std::process::id()));
+    let (ana, rui) = ([1u8; 32], [2u8; 32]);
+    let linha = |m: &[u8; 32], b: u8, em: i64| format!("{{\"membro\":\"{}\",\"id\":\"x\",\"badge\":{b},\"emitido_em_ms\":{em}}}\n", hex(m));
+    let _ = std::fs::remove_file(registo.with_extension("retiradas"));
+    std::fs::write(&registo, linha(&ana, 4, 10) + &linha(&ana, 3, 20) + &linha(&rui, 4, 10)).unwrap();
+    let (l1, b1) = retiradas::atualizar(&ISSUER, &registo, &[]).unwrap();
+    assert!(l1.hashes().len() == 1 && l1.contains(&badge::issue(&ISSUER, &ana, 4, 10)));
+    assert_eq!(retiradas::atualizar(&ISSUER, &registo, &[]).unwrap().1, b1, "sem mudancas, a mesma lista");
+    std::fs::write(&registo, std::fs::read_to_string(&registo).unwrap() + &linha(&rui, 0, 30)).unwrap();
+    // Um certificado que uma app enviou e que falta no registo.
+    let (l2, b2) = retiradas::atualizar(&ISSUER, &registo, &[(hex(&rui), 5, 7)]).unwrap();
+    assert!(l2.number > l1.number && l2.hashes().len() == 3);
+    assert!(l2.contains(&badge::issue(&ISSUER, &rui, 5, 7)) && !l2.contains(&badge::issue(&ISSUER, &rui, 0, 30)));
+    std::fs::write(&registo, "estragada\n").unwrap();
+    assert!(retiradas::atualizar(&ISSUER, &registo, &[]).is_err());
+
+    // So o operador publica; bytes que nao sao uma lista nao entram.
+    let publicar = |b: &[u8]| ClientMessage::AdminBadgeRevoked { data: b64(b) };
+    assert!(matches!(app.request(publicar(&b1)).await.unwrap(), ServerMessage::Error { .. }));
+    assert!(matches!(op.request(publicar(&b1[1..])).await.unwrap(), ServerMessage::Error { .. }));
+    for _ in 0..2 {
+        assert!(matches!(op.request(publicar(&b2)).await.unwrap(), ServerMessage::Ack));
+    }
+    match op.request(publicar(&b1)).await.unwrap() {
+        ServerMessage::Error { reason } => assert_eq!(reason, BADGE_REVOKED_OLD),
+        o => panic!("{o:?}"),
+    }
+    match app.request(ClientMessage::BadgeRevoked { have: l1.number }).await.unwrap() {
+        ServerMessage::BadgeRevokedList { data } => {
+            assert_eq!(RevokedList::open(&badge::issuer_public(&ISSUER), &unb64(&data)).unwrap(), l2)
+        }
+        o => panic!("{o:?}"),
+    }
+    assert!(matches!(app.request(ClientMessage::BadgeRevoked { have: l2.number }).await.unwrap(), ServerMessage::BadgeRevokedNone));
+
+    // A maior lista possivel cabe numa resposta.
+    let muitas = (0..qt_core::badge_revoked::MAX_ENTRIES as u32).map(|i| qt_core::badge_revoked::cert_hash(&i.to_be_bytes())).collect();
+    let maior = RevokedList::new(l2.number + 1, 1, muitas).sign(&ISSUER).unwrap();
+    assert!(matches!(op.request(publicar(&maior)).await.unwrap(), ServerMessage::Ack));
+    match app.request(ClientMessage::BadgeRevoked { have: 0 }).await.unwrap() {
+        ServerMessage::BadgeRevokedList { data } => assert_eq!(unb64(&data), maior),
+        o => panic!("{o:?}"),
+    }
+}

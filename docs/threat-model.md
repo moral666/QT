@@ -18,7 +18,7 @@
 | Adversário | Capacidades assumidas |
 |---|---|
 | **Relay comprometido / curioso** | Acesso total ao processo, ao Redis e ao disco do relay; pode registar, atrasar, duplicar, reordenar, descartar ou fabricar envelopes e bundles. |
-| **Outro relay da federação** (curioso ou comprometido) | Recebe os pedidos do relay par: onde está uma conta, mensagens e anexos para as contas dele, bundles e, desde 26/11/2026, guarda uma réplica das cópias de recuperação (cifradas) das contas do outro. Pode mentir sobre onde está uma conta, atrasar ou descartar o que lhe pedem, ou apagar e substituir essas réplicas. |
+| **Outro relay da federação** (curioso ou comprometido) | Recebe os pedidos do relay par: onde está uma conta, mensagens e anexos para as contas dele, bundles e, desde 26/11/2026, guarda uma réplica das cópias de recuperação (cifradas) das contas do outro. Pode mentir sobre onde está uma conta, atrasar ou descartar o que lhe pedem, ou apagar e substituir essas réplicas. Não consegue dar ordens de operador nem apagar uma conta registada no outro relay (precisam da assinatura do operador ou do dono). |
 | **Atacante passivo na rede** | Vê todo o tráfego cliente↔relay e relay↔relay. |
 | **Atacante ativo na rede** | Injeta, repete, reordena, corta ou modifica frames. |
 | **Quem lê o Redis / o armazenamento do relay** | Cópia total do que o relay persiste (Redis, anexos e cópias de recuperação no disco). |
@@ -132,8 +132,14 @@ e depois alimenta a root key do Double Ratchet.
   * **Cópias de recuperação em todos os relays (desde 26/11/2026):** cada relay guarda também as
     cópias cifradas das contas dos outros, e sabe a que conta pertence cada uma e quando mudou. Não
     ganha acesso ao conteúdo (a chave são as 12 palavras). Um relay da lista comprometido pode apagar
-    as cópias, pôr lixo no lugar delas (a app não consegue abrir) ou mandar apagar uma conta nos
-    outros. Com um relay parado, um apagar ou um banir só lá chega quando ele voltar.
+    as cópias que guarda e pôr lixo no lugar delas, também no outro relay (a app não consegue abrir).
+    Com um relay parado, um apagar só lá chega quando ele voltar; uma ordem do operador falha e a
+    ferramenta diz em que relay falta repeti-la.
+  * **Ordens e pedidos assinados (desde 24/12/2026):** um relay só cumpre uma ordem do operador vinda do
+    outro com a assinatura dele, dentro de 10 minutos e uma só vez. Uma conta registada num relay, e a
+    cópia dela, só saem a pedido do outro com a assinatura do dono, feita depois do registo. A prova do pedido
+    fica guardada 30 dias, para o relay que estiver parado, e diz só que aquela conta pediu para ser apagada
+    e quando. As chaves do operador e do emissor das medalhas nunca saem do PC do operador.
   * Os dois relays são do mesmo operador.
 * **Conta nova no relay mais rápido (desde a 0.9.69):** ao criar a conta (e na recuperação, quando a
   conta tem de ser criada de novo), a app abre e fecha uma ligação TCP a cada relay da lista para ver
@@ -225,7 +231,7 @@ e depois alimenta a root key do Double Ratchet.
 | Android Keystore / Secure Enclave do iPhone | Proteger a chave que cifra o storage | Resistir a um dispositivo comprometido |
 | Operador (chave das denúncias e dos banimentos) | Ler as denúncias, banir e emitir medalhas | Ler outras mensagens (não tem como) |
 | Relay + Redis | Entregar o que recebe, quando quiser | Confidencialidade, autenticidade de bundles, ordem, disponibilidade |
-| Relay par da federação | Entregar às suas contas o que o outro relay lhe passa; dizer onde está cada conta | Confidencialidade, quem envia, autenticidade de bundles |
+| Relay par da federação | Entregar às suas contas o que o outro relay lhe passa; dizer onde está cada conta; passar as ordens assinadas | Confidencialidade, quem envia, autenticidade de bundles, ordens do operador sem assinatura, apagar contas do outro relay |
 | Relay das chamadas | Encaminhar a voz de salas anónimas (nunca vídeo) | Saber de que conta é uma sala (não tem como) |
 | Rede | Nada | Tudo |
 | Apps Kotlin e Swift | Mover bytes, UI, ciclo de vida, preparar imagens antes de as cifrar | Qualquer criptografia (proibido) |

@@ -240,8 +240,7 @@ async fn main() {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(10));
         loop {
             tick.tick().await;
-            let pct = s.redis_memory_pct().await.unwrap_or(0);
-            qt_server::limits::set_redis_pct(pct);
+            let pct = qt_server::limits::redis_pct_lido(s.redis_memory_pct().await.ok());
             stats.redis_mem_pct.store(pct, Relaxed);
             stats.blobs_reserved_mb.store(s.blobs_reserved() / 1_048_576, Relaxed);
             if let Ok(n) = s.reports_stored().await {
@@ -298,6 +297,7 @@ async fn main() {
     let slots = Arc::new(tokio::sync::Semaphore::new(max_conns));
     // Limites contra abusos (limits.rs): ligacoes por autenticar e por conta.
     let defaults = qt_server::ServerConfig::default();
+    let operator = load_operator();
     let cfg = Arc::new(qt_server::ServerConfig {
         max_unauthenticated: std::env::var("RELAY_MAX_UNAUTHENTICATED")
             .ok()
@@ -307,8 +307,8 @@ async fn main() {
             .ok()
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(defaults.max_connections_per_user),
-        operator: load_operator(),
-        federacao: arrancar_federacao(&store, &static_keys.private).await,
+        operator: operator.clone(),
+        federacao: arrancar_federacao(&store, operator, &static_keys.private).await,
         // RELAY_NOVAS_CONTAS=0: relay cheio, as apps novas vao para o relay seguinte da lista.
         novas_contas: !matches!(std::env::var("RELAY_NOVAS_CONTAS").as_deref(), Ok("0") | Ok("false") | Ok("no")),
         // RELAY_NEW_ACCOUNTS_PER_MIN=0: sem teto de contas novas (medicoes).
@@ -380,6 +380,7 @@ async fn main() {
 /// Os pares ligam-se a `RELAY_FED_BIND` (por omissao 127.0.0.1:9446, atras do HAProxy `/fed`).
 async fn arrancar_federacao(
     store: &Arc<Store>,
+    operador: Option<String>,
     chave_privada: &[u8],
 ) -> Option<Arc<qt_server::federation::Federacao>> {
     let path = std::env::var("RELAY_FED_FILE").unwrap_or_else(|_| "/etc/qt/federacao.json".to_string());
@@ -398,7 +399,7 @@ async fn arrancar_federacao(
         .unwrap_or_else(|_| fatal("federacao: nao foi possivel abrir RELAY_FED_BIND (porta ocupada?)"));
     let pares: Vec<String> = cfg.pares.iter().map(|p| p.nome.clone()).collect();
     println!("Federacao: este relay e \"{}\", pares: {} (a ouvir em {bind})", cfg.nome, pares.join(", "));
-    Some(qt_server::federation::Federacao::arrancar(cfg, store.clone(), chave_privada.to_vec(), ouvinte))
+    Some(qt_server::federation::Federacao::arrancar(cfg, store.clone(), operador, chave_privada.to_vec(), ouvinte))
 }
 
 fn env_u64(name: &str, default: u64) -> u64 {

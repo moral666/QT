@@ -20,7 +20,9 @@
 //!
 //! Registos: so o nome dos pares e contagens. Nunca IDs de contas.
 
-use crate::protocol::{is_valid_user_id, PremiumEntry, ServerMessage, UserId, WakeKind};
+use crate::ordens::Feita;
+use crate::protocol::{is_valid_user_id, PremiumEntry, ServerMessage, SignedOrder, UserId, WakeKind};
+use crate::remocao::Prova;
 use base64::Engine;
 use crate::store::Store;
 use futures_util::future::join_all;
@@ -154,6 +156,9 @@ impl FedConfig {
 // Protocolo entre relays (JSON dentro do Noise)
 // ---------------------------------------------------------------------------
 
+/// Resposta a um pedido que este relay nao conhece (o par e mais recente).
+const PEDIDO_DESCONHECIDO: &str = "pedido desconhecido";
+
 /// O que um relay sabe de uma conta (so do seu proprio Redis).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Estado {
@@ -198,12 +203,17 @@ pub enum Pedido {
     ApagarBlob { blob_id: String },
     /// Uma parte de uma copia de recuperacao. `Copia` ou `SemCopia`.
     LerCopia { lookup: String, part: u32 },
-    // ----- Fase 3: pedidos do operador para contas (ou para todos) noutro relay -----
-    /// O operador so fala com um relay; este passa o pedido ao relay da conta. So relays da
-    /// lista chegam aqui (federacao fechada).
+    // ----- Operador: contas (ou todos) noutro relay -----
+    /// Uma ordem assinada pelo operador, tal como ele a mandou (`ordens.rs`). `Feito`, a lista
+    /// pedida, ou `Recusado` com o motivo.
+    Ordem { ordem: SignedOrder },
+    /// Ao ligar: a ultima ordem do bloqueio premium de quem pergunta. Resposta: `OrdemBloqueio`,
+    /// com a deste relay. Fica a mais recente das duas.
+    OrdemBloqueio { ordem: Option<SignedOrder> },
+    /// Sem assinatura: so a contagem de pessoas ligadas. O resto (relays antigos) e recusado.
     Admin { a: AdminFed },
-    /// Ao ligar: o bloqueio premium de quem pergunta. Resposta: `Bloqueio`, com o deste relay.
-    /// Fica a decisao mais recente dos dois. Um relay sem isto nao responde ou responde `Erro`.
+    /// De um relay antigo, ao ligar. Resposta: `Bloqueio`, com o deste relay; o dele, sem
+    /// assinatura, nao conta aqui.
     Bloqueio { on: bool, at: u64 },
     // ----- Copias de recuperacao nos dois relays. Um relay sem isto nao responde ou responde `Erro`. -----
     /// A copia da conta `owner` no relay que pergunta. `Feito` se este ja a tem (fica com o
@@ -211,17 +221,21 @@ pub enum Pedido {
     ConferirCopia { owner: UserId, lookup: String, generation: String, at: u64, ttl: u64 },
     /// Uma parte dessa copia (`data` em base64). `Feito`.
     GuardarCopia { owner: UserId, lookup: String, generation: String, at: u64, ttl: u64, part: u32, parts: u32, data: String },
-    /// A copia foi apagada em `at`; com `conta`, a conta toda (apagada pelo dono), se nao for de
-    /// quem recebe. `Feito`.
+    /// A copia foi apagada em `at`; com `conta`, a conta toda (apagada pelo dono). O que for de
+    /// uma conta de quem recebe so sai com a `prova` do dono. `Feito` ou `Recusado`.
     ApagarCopia {
         owner: UserId,
         at: u64,
         #[serde(default)]
         conta: bool,
+        /// A assinatura do dono (`remocao.rs`). Relays e apps antigos nao a mandam.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prova: Option<Prova>,
     },
 }
 
-/// Pedidos do operador encaminhados entre relays (fase 3).
+/// Pedidos do operador entre relays, sem a assinatura dele. So `Online` e aceite; os outros sao
+/// os que os relays antigos ainda mandam.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum AdminFed {
     Premium { id: UserId, until_ms: u64 },
@@ -275,6 +289,7 @@ pub enum Resposta {
     ListaPremium { entries: Vec<PremiumEntry> },
     ListaBanidas { ids: Vec<UserId> },
     Bloqueio { on: bool, at: u64 },
+    OrdemBloqueio { ordem: Option<SignedOrder> },
     /// Resposta a `ConferirCopia`: manda os dados.
     QueroCopia,
 }
@@ -430,6 +445,8 @@ pub struct Federacao {
     pub nome: String,
     pares: Vec<Arc<Par>>,
     store: Arc<Store>,
+    /// Chave publica do operador (`/etc/qt/operator.pub`, hex). `None`: nenhuma ordem e aceite.
+    operador: Option<String>,
     reservas: Mutex<HashMap<UserId, (Origem, Instant)>>,
     cache: Mutex<HashMap<UserId, (Onde, Instant)>>,
     anexos: CacheNomes,
@@ -448,8 +465,15 @@ impl std::fmt::Debug for Federacao {
 impl Federacao {
     /// Arranca a federacao: ouve os pares em `ouvinte` (o `/fed` do HAProxy), liga-se a cada
     /// par e verifica de minuto a minuto as contas registadas com um par em baixo.
-    /// `chave_privada`: a chave Noise do relay (a mesma das apps).
-    pub fn arrancar(cfg: FedConfig, store: Arc<Store>, chave_privada: Vec<u8>, ouvinte: TcpListener) -> Arc<Self> {
+    /// `chave_privada`: a chave Noise do relay (a mesma das apps). `operador`: a chave publica do
+    /// operador, a mesma de `ServerConfig::operator`.
+    pub fn arrancar(
+        cfg: FedConfig,
+        store: Arc<Store>,
+        operador: Option<String>,
+        chave_privada: Vec<u8>,
+        ouvinte: TcpListener,
+    ) -> Arc<Self> {
         let mut filas = Vec::new();
         let pares = cfg
             .pares
@@ -474,6 +498,7 @@ impl Federacao {
             nome: cfg.nome,
             pares,
             store,
+            operador,
             reservas: Mutex::new(HashMap::new()),
             cache: Mutex::new(HashMap::new()),
             anexos: CacheNomes::new(CACHE_ANEXO),
@@ -722,7 +747,7 @@ impl Federacao {
             Esperar,
             /// A conta e do relay com este nome.
             Largar(String),
-            Banida,
+            Banida(String),
         }
         let falhou = || crate::stats::inc(&crate::stats::STATS.fed_verify_failed);
         let Ok(ids) = self.store.fed_por_verificar(500).await else {
@@ -757,9 +782,10 @@ impl Federacao {
                             decisao = Decisao::Esperar;
                         }
                     }
-                    // Banida noutro relay: tambem aqui.
+                    // Banida noutro relay: sai daqui e fica por conta dele. O banimento em si so
+                    // entra com uma ordem assinada pelo operador.
                     Some(Estado::Banida) => {
-                        decisao = Decisao::Banida;
+                        decisao = Decisao::Banida(nome.clone());
                         break;
                     }
                     Some(Estado::Tenho) => decisao = Decisao::Largar(nome.clone()),
@@ -783,12 +809,10 @@ impl Federacao {
                 Decisao::Largar(casa) => {
                     self.store.fed_marcar_movida(id, &casa).await.is_ok() && self.store.fed_largar(id).await.is_ok()
                 }
-                Decisao::Banida => {
-                    let banida = self.store.ban(id).await.is_ok() && self.store.fed_verificado(id).await.is_ok();
-                    if banida {
-                        let _ = self.store.expire_backup_of_banned(id).await;
-                    }
-                    banida
+                Decisao::Banida(casa) => {
+                    self.store.fed_marcar_movida(id, &casa).await.is_ok()
+                        && self.store.fed_largar(id).await.is_ok()
+                        && self.store.esvaziar_fila(id).await.is_ok()
                 }
             };
             if !feito {
@@ -967,10 +991,15 @@ impl Federacao {
                 at,
                 ttl: c.ttl as u64,
             },
-            None if at == 0 => return true,
             None => {
+                let Ok(guardada) = self.store.prova(owner).await else { return false };
+                // Sem copia, a hora do pedido do dono.
+                let at = at.max(guardada.as_ref().map_or(0, |g| g.recebida_ms));
+                if at == 0 {
+                    return true;
+                }
                 let Ok(e) = self.store.fed_estado(owner).await else { return false };
-                Pedido::ApagarCopia { owner: owner.to_string(), at, conta: e == Estado::Apagada }
+                Pedido::ApagarCopia { owner: owner.to_string(), at, conta: e == Estado::Apagada, prova: guardada.map(|g| g.prova) }
             }
         };
         match self.perguntar_com_erro(par, pedido).await {
@@ -1000,19 +1029,48 @@ impl Federacao {
         true
     }
 
-    /// Um par diz que a copia (ou a conta) foi apagada. A copia sai sempre; a conta so se nao for
-    /// deste relay, ou se passou daqui para esse par.
-    async fn apagar_pedido(&self, par: &str, owner: &str, at: u64, conta: bool) -> Result<(), crate::store::StoreError> {
+    /// Um par diz que a copia (ou a conta) foi apagada. O que for de uma conta deste relay so sai
+    /// com a assinatura do dono, feita depois do registo da conta; de outra conta, sai como antes.
+    /// Falso: ficou tudo como estava, por faltar a assinatura.
+    async fn apagar_pedido(&self, owner: &str, at: u64, conta: bool, prova: Option<Prova>) -> Result<bool, crate::store::StoreError> {
+        let copia_em = self.store.backup_state(owner).await?.at;
+        // A marca `movida` nasce do que um par responde: nao chega para dispensar a assinatura.
+        let daqui = self.store.is_registered(owner).await? || self.store.fed_movida(owner).await?.is_some();
+        if daqui {
+            let Some(p) = prova.filter(|p| p.vale_de_um_par(owner)) else { return Ok(false) };
+            let assinada_em = p.at_ms.min(at);
+            if self.store.registada_em(owner).await? >= assinada_em {
+                return Ok(false);
+            }
+            if !p.conta {
+                if copia_em > assinada_em {
+                    return Ok(false);
+                }
+                self.store.replica_delete(owner, at).await?;
+                return Ok(true);
+            }
+            self.apagar_conta(owner).await?;
+            self.store.replica_delete(owner, at.max(copia_em)).await?;
+            crate::limits::UserSlot::close_all(owner);
+            return Ok(true);
+        }
         // Aqui mudou depois: fica como esta.
-        if self.store.backup_state(owner).await?.at > at {
-            return Ok(());
+        if copia_em > at {
+            return Ok(true);
         }
-        if conta && (!self.store.is_registered(owner).await? || self.store.fed_movida(owner).await?.as_deref() == Some(par)) {
-            self.store.delete_account(owner).await?;
-            self.store.set_premium(owner, 0).await?;
-            crate::limits::UserSlot::forget_registered(owner);
+        if conta {
+            self.apagar_conta(owner).await?;
         }
-        self.store.replica_delete(owner, at).await
+        self.store.replica_delete(owner, at).await?;
+        Ok(true)
+    }
+
+    async fn apagar_conta(&self, owner: &str) -> Result<(), crate::store::StoreError> {
+        self.store.delete_account(owner).await?;
+        self.store.set_premium(owner, 0).await?;
+        crate::limits::UserSlot::forget_registered(owner);
+        self.esquecer(owner);
+        Ok(())
     }
 
     fn par(&self, nome: &str) -> Option<&Arc<Par>> {
@@ -1191,46 +1249,83 @@ impl Federacao {
         falhou.then(|| ServerMessage::Error { reason: "erro interno".into() })
     }
 
-    // ----- Fase 3: operador -----
+    // ----- Operador -----
 
-    /// Pedido do operador para uma conta que nao esta neste relay. `None`: a conta nao esta em
-    /// relay nenhum (o chamador faz localmente, como antes); `Some(false)`: o relay dela nao
-    /// respondeu.
-    pub async fn admin_conta(&self, id: &str, a: AdminFed) -> Option<bool> {
-        let Onde::Par(nome) = self.onde_esta(id).await else { return None };
-        let par = self.par(&nome)?;
-        Some(matches!(self.perguntar(par, Pedido::Admin { a }).await, Some(Resposta::Feito)))
+    /// Passa uma ordem assinada a um par. O erro diz porque nao ficou cumprida la.
+    async fn ordem_ao_par(&self, par: &Par, ordem: &SignedOrder) -> Result<Resposta, String> {
+        match self.perguntar_com_erro(par, Pedido::Ordem { ordem: ordem.clone() }).await {
+            Some(r @ (Resposta::Feito | Resposta::ListaBanidas { .. } | Resposta::ListaPremium { .. })) => Ok(r),
+            Some(Resposta::Erro { motivo }) if motivo == PEDIDO_DESCONHECIDO => Err(crate::ordens::PAR_ANTIGO.into()),
+            Some(Resposta::Erro { motivo } | Resposta::Recusado { motivo }) => {
+                Err(motivo.chars().filter(|c| !c.is_control()).take(200).collect())
+            }
+            Some(_) => Err("resposta inesperada".into()),
+            None => Err(crate::ordens::SEM_RESPOSTA.into()),
+        }
     }
 
-    /// Pedido do operador para todos os pares; as respostas dos que responderam.
-    pub async fn admin_todos(&self, a: AdminFed) -> Vec<Resposta> {
-        join_all(self.pares.iter().map(|p| self.perguntar(p, Pedido::Admin { a: a.clone() })))
+    pub async fn passar_ordem(&self, nome: &str, ordem: &SignedOrder) -> Result<Resposta, String> {
+        match self.par(nome) {
+            Some(par) => self.ordem_ao_par(par, ordem).await,
+            None => Err(crate::ordens::SEM_RESPOSTA.into()),
+        }
+    }
+
+    /// Passa a ordem a todos os pares: o nome de cada um e o que respondeu.
+    pub async fn passar_ordem_a_todos(&self, ordem: &SignedOrder) -> Vec<(String, Result<Resposta, String>)> {
+        join_all(self.pares.iter().map(|p| async move { (p.nome.clone(), self.ordem_ao_par(p, ordem).await) })).await
+    }
+
+    /// Algum par tem esta conta banida, ou nao respondeu?
+    pub async fn banida_noutro(&self, id: &str) -> bool {
+        self.estados_nos_pares(&[id.to_string()])
+            .await
+            .iter()
+            .any(|(_, e)| e.as_ref().is_none_or(|e| e.first() == Some(&Estado::Banida)))
+    }
+
+    /// Pessoas com a app ligada aos outros relays (os que responderem).
+    pub async fn online_nos_pares(&self) -> u64 {
+        join_all(self.pares.iter().map(|p| self.perguntar(p, Pedido::Admin { a: AdminFed::Online })))
             .await
             .into_iter()
-            .flatten()
-            .collect()
+            .map(|r| if let Some(Resposta::Contagem { n }) = r { n } else { 0 })
+            .fold(0, u64::saturating_add)
     }
 
-    /// O par disse o bloqueio dele: fica a decisao mais recente. Devolve a que ficou.
-    async fn bloqueio_recebido(&self, on: bool, at: u64) -> Resposta {
-        let Ok((meu, meu_at)) = self.store.premium_enforce_state().await else {
-            return Resposta::Erro { motivo: "erro interno".into() };
+    /// Ordem de um par: so se for do operador, dentro do prazo e mais recente do que a ultima.
+    async fn ordem_recebida(&self, ordem: SignedOrder) -> Resposta {
+        let feita = match crate::ordens::confirmar(self.operador.as_deref(), &ordem) {
+            Ok(o) => crate::ordens::cumprir(&self.store, Some(self), &ordem, &o).await,
+            Err(m) => Err(m.to_string()),
         };
-        if at > meu_at {
-            return match self.store.set_premium_enforced_at(on, at).await {
-                Ok(()) => Resposta::Bloqueio { on, at },
-                Err(_) => Resposta::Erro { motivo: "erro interno".into() },
-            };
+        match feita {
+            Ok(Feita::Feito) => Resposta::Feito,
+            Ok(Feita::Banidas(ids)) => Resposta::ListaBanidas { ids },
+            Ok(Feita::Premium(entries)) => Resposta::ListaPremium { entries },
+            Err(motivo) => Resposta::Recusado { motivo },
         }
-        Resposta::Bloqueio { on: meu, at: meu_at }
+    }
+
+    /// O par mandou a ultima ordem dele do bloqueio premium: fica a mais recente das duas.
+    async fn bloqueio_recebido(&self, dele: Option<SignedOrder>) -> Resposta {
+        if let Some(o) = &dele {
+            if let Err(motivo) = crate::ordens::acertar_bloqueio(&self.store, self.operador.as_deref(), o).await {
+                return Resposta::Recusado { motivo };
+            }
+        }
+        match self.store.premium_enforce_order().await {
+            Ok(ordem) => Resposta::OrdemBloqueio { ordem },
+            Err(_) => Resposta::Erro { motivo: "erro interno".into() },
+        }
     }
 
     /// Ligacao nova a um par: acerta o bloqueio premium (o par pode ter estado em baixo quando o
-    /// operador o mudou). Se ele ainda nao souber disto, nao responde e fica tudo como esta.
+    /// operador o mudou). Um relay antigo nao conhece a pergunta e fica tudo como esta.
     async fn acertar_bloqueio(&self, par: &Par) {
-        let Ok((on, at)) = self.store.premium_enforce_state().await else { return };
-        if let Some(Resposta::Bloqueio { on: dele, at: dele_at }) = self.perguntar(par, Pedido::Bloqueio { on, at }).await {
-            if dele_at > at && self.store.set_premium_enforced_at(dele, dele_at).await.is_ok() {
+        let Ok(ordem) = self.store.premium_enforce_order().await else { return };
+        if let Some(Resposta::OrdemBloqueio { ordem: Some(dele) }) = self.perguntar(par, Pedido::OrdemBloqueio { ordem }).await {
+            if let Ok(true) = crate::ordens::acertar_bloqueio(&self.store, self.operador.as_deref(), &dele).await {
                 println!("federacao: bloqueio acertado com {}", par.nome);
             }
         }
@@ -1243,42 +1338,6 @@ impl Federacao {
             && is_hex_of_len(lookup, 64)
             && is_hex_of_len(generation, 16)
             && at <= crate::store::now_ms() + 10 * 60 * 1000
-    }
-
-    async fn admin_pedido(&self, a: AdminFed) -> Resposta {
-        let feito = |r: Result<(), crate::store::StoreError>| match r {
-            Ok(()) => Resposta::Feito,
-            Err(_) => Resposta::Erro { motivo: "erro interno".into() },
-        };
-        let valido = |id: &str| is_valid_user_id(id);
-        match a {
-            AdminFed::Premium { id, until_ms } if valido(&id) => feito(self.store.set_premium(&id, until_ms).await),
-            AdminFed::Banir { id } if valido(&id) => {
-                let r = self.store.ban(&id).await;
-                if r.is_ok() {
-                    let _ = self.store.expire_backup_of_banned(&id).await;
-                    self.copia_mudou(&id).await;
-                    crate::limits::UserSlot::close_all(&id);
-                    crate::stats::inc(&crate::stats::STATS.bans);
-                }
-                feito(r)
-            }
-            AdminFed::Desbanir { id } if valido(&id) => feito(self.store.unban(&id).await),
-            // Sem hora (relay por atualizar): o operador decidiu agora.
-            AdminFed::BloqueioPremium { on, at } => {
-                feito(self.store.set_premium_enforced_at(on, if at == 0 { crate::store::now_ms() } else { at }).await)
-            }
-            AdminFed::Online => Resposta::Contagem { n: crate::limits::UserSlot::users_online(None) as u64 },
-            AdminFed::ListarPremium => match self.store.list_premium().await {
-                Ok(entries) => Resposta::ListaPremium { entries },
-                Err(_) => Resposta::Erro { motivo: "erro interno".into() },
-            },
-            AdminFed::ListarBanidas => match self.store.list_bans().await {
-                Ok(ids) => Resposta::ListaBanidas { ids },
-                Err(_) => Resposta::Erro { motivo: "erro interno".into() },
-            },
-            _ => Resposta::Erro { motivo: "id invalido".into() },
-        }
     }
 
     /// Responde a um pedido de um par (ja autenticado como `par`).
@@ -1303,11 +1362,19 @@ impl Federacao {
                 }
                 Resposta::Aqui { estados }
             }
-            Pedido::Admin { a } => self.admin_pedido(a).await,
+            Pedido::Admin { a: AdminFed::Online } => {
+                Resposta::Contagem { n: crate::limits::UserSlot::users_online(None) as u64 }
+            }
+            Pedido::Admin { .. } => Resposta::Recusado { motivo: crate::ordens::SEM_ASSINATURA.into() },
+            Pedido::Ordem { ordem } => self.ordem_recebida(ordem).await,
+            Pedido::OrdemBloqueio { ordem } => self.bloqueio_recebido(ordem).await,
             Pedido::Entregar { to, sealed_from, ciphertext, silent, wake, jovem } => {
                 self.entrega_pedida(to, &sealed_from, &ciphertext, silent, wake, jovem).await
             }
-            Pedido::Bloqueio { on, at } => self.bloqueio_recebido(on, at).await,
+            Pedido::Bloqueio { .. } => match self.store.premium_enforce_state().await {
+                Ok((on, at)) => Resposta::Bloqueio { on, at },
+                Err(_) => Resposta::Erro { motivo: "erro interno".into() },
+            },
             Pedido::ConferirCopia { owner, lookup, generation, at, ttl } => {
                 if !Self::copia_valida(&owner, &lookup, &generation, at) {
                     return Resposta::Recusado { motivo: "copia invalida".into() };
@@ -1335,12 +1402,13 @@ impl Federacao {
                     Err(_) => Resposta::Erro { motivo: "erro interno".into() },
                 }
             }
-            Pedido::ApagarCopia { owner, at, conta } => {
+            Pedido::ApagarCopia { owner, at, conta, prova } => {
                 if !is_valid_user_id(&owner) || at > crate::store::now_ms() + 10 * 60 * 1000 {
                     return Resposta::Recusado { motivo: "copia invalida".into() };
                 }
-                match self.apagar_pedido(par, &owner, at, conta).await {
-                    Ok(()) => Resposta::Feito,
+                match self.apagar_pedido(&owner, at, conta, prova).await {
+                    Ok(true) => Resposta::Feito,
+                    Ok(false) => Resposta::Recusado { motivo: "falta a assinatura da conta".into() },
                     Err(_) => Resposta::Erro { motivo: "erro interno".into() },
                 }
             }
@@ -1603,7 +1671,7 @@ async fn atender(fed: Arc<Federacao>, mut s: Servidor, mut noise: qt_transport::
                     let Ok(PedidoN { n, p }) = serde_json::from_slice::<PedidoN>(&texto) else {
                         // Pedido de um relay mais recente: responde logo, para ele nao ficar a espera.
                         let Ok(NumeroDoPedido { n }) = serde_json::from_slice(&texto) else { continue };
-                        let r = RespostaN { n, r: Resposta::Erro { motivo: "pedido desconhecido".into() } };
+                        let r = RespostaN { n, r: Resposta::Erro { motivo: PEDIDO_DESCONHECIDO.into() } };
                         if ws::send_encrypted(&mut s, &mut noise, &enc(&r)).await.is_err() {
                             break;
                         }

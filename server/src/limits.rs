@@ -484,6 +484,15 @@ pub fn redis_pct() -> u64 {
     REDIS_PCT.load(Ordering::Relaxed)
 }
 
+/// Guarda uma leitura da memoria do Redis. Se falhou (`None`), fica o ultimo valor conhecido.
+/// Devolve o valor em uso.
+pub fn redis_pct_lido(lido: Option<u64>) -> u64 {
+    if let Some(pct) = lido {
+        set_redis_pct(pct);
+    }
+    redis_pct()
+}
+
 /// O Redis esta quase cheio?
 pub fn redis_tight() -> bool {
     redis_pct() >= REDIS_TIGHT_PCT
@@ -522,6 +531,14 @@ mod rate_tests {
         assert!(charge_daily(Limited::Egress, &user, rate, 50));
         assert!(!charge_daily(Limited::Egress, &user, rate, 150), "acabou");
         assert!(!charge_daily(Limited::Egress, &user, rate, 0), "continua sem fichas");
+    }
+
+    #[test]
+    fn leitura_falhada_do_redis_mantem_a_ultima() {
+        assert_eq!(redis_pct_lido(Some(37)), 37);
+        assert_eq!(redis_pct_lido(None), 37);
+        assert_eq!(redis_pct_lido(Some(0)), 0, "um 0 lido e mesmo 0");
+        assert_eq!(redis_pct_lido(None), 0);
     }
 
     #[test]

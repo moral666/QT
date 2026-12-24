@@ -27,6 +27,7 @@ use qt_core::pqxdh::{
 use crate::{old_sessions, prekeys};
 use qt_core::identity::{self, session_associated_data};
 use qt_core::primitives::{DhKeyPair, SigningKeyPair};
+use qt_core::removal::Removal;
 use qt_core::ratchet::{EncryptedMessage, RatchetState};
 use qt_core::sealed_sender::{seal_sender_identity_bound, unseal_sender_identity_bound};
 use sha2::{Digest, Sha256};
@@ -277,6 +278,13 @@ fn ratchet_to_bytes(m: &EncryptedMessage) -> Vec<u8> {
 }
 
 impl QtClient {
+    /// A hora de agora e a assinatura (hex) desta conta para apagar a conta ou a copia dela.
+    pub(crate) fn sign_removal(&self, what: Removal) -> Result<(u64, String), QtError> {
+        let at_ms = crate::history::now_ms().max(0) as u64;
+        let ident = st::load_identity(&*self.lock()?)?;
+        Ok((at_ms, hex(&qt_core::removal::sign(what, &ident.identity_signing, at_ms))))
+    }
+
     fn noise_session(&self, relay: Option<&[u8]>) -> Result<Arc<crate::NoiseSession>, QtError> {
         let c = self.lock()?;
         let key = match st::load_noise_static(&c)? {
@@ -685,14 +693,16 @@ impl QtClient {
         json_bytes(serde_json::json!({"WaitMessages": {"user_id": uid, "timeout_secs": timeout_secs}}))
     }
 
-    /// Apaga a conta deste utilizador no relay: bundle de pre-keys, fila de mensagens
+    /// Apaga a conta deste utilizador no relay (com a assinatura da conta, para o pedido valer
+    /// tambem nos outros relays da federacao): bundle de pre-keys, fila de mensagens
     /// e contagem de anexos. Resposta `Ack`. Depois, quem tentar enviar-lhe uma mensagem
     /// recebe `Error` com `relay_recipient_deleted_reason()`. Um relay antigo responde
     /// `Error` (pedido desconhecido). Chamar ANTES de `delete_identity` (depois ja nao ha
     /// chave para autenticar).
     pub fn relay_request_delete_account(&self) -> Result<Vec<u8>, QtError> {
         let uid = self.relay_user_id()?;
-        json_bytes(serde_json::json!({"DeleteAccount": {"user_id": uid}}))
+        let (at_ms, sig) = self.sign_removal(Removal::Account)?;
+        json_bytes(serde_json::json!({"DeleteAccount": {"user_id": uid, "at_ms": at_ms, "sig": sig}}))
     }
 
     /// Notificacoes com a app fechada: regista no relay o token do Firebase Cloud
@@ -1173,6 +1183,10 @@ pub enum RelayResponse {
     CommunityIndex { version: u64, data: Vec<u8> },
     /// Comunidade: o relay nao tem lista (mostrar a guardada).
     CommunityNone,
+    /// Medalhas retiradas: a lista nova (passar a `badge_revoked_apply`).
+    BadgeRevokedList { data: Vec<u8> },
+    /// Medalhas retiradas: nada mais recente do que a lista guardada.
+    BadgeRevokedNone,
     /// Comunidade: fotos pedidas (guardar com `community_put_photo`).
     CommunityPhotos { photos: Vec<crate::community::CommunityPhotoBlob> },
 }
@@ -1211,6 +1225,8 @@ enum WireServerMsg {
     CommunityVersion { version: u64 },
     CommunityIndex { version: u64, data: String },
     CommunityNone,
+    BadgeRevokedList { data: String },
+    BadgeRevokedNone,
     CommunityPhotos { photos: Vec<WireCommunityPhoto> },
 }
 
@@ -1276,6 +1292,12 @@ pub fn relay_parse_response(bytes: Vec<u8>) -> Result<RelayResponse, QtError> {
             RelayResponse::CommunityIndex { version, data }
         }
         WireServerMsg::CommunityNone => RelayResponse::CommunityNone,
+        WireServerMsg::BadgeRevokedList { data } => {
+            use base64::Engine;
+            let data = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| QtError::InvalidEnvelope)?;
+            RelayResponse::BadgeRevokedList { data }
+        }
+        WireServerMsg::BadgeRevokedNone => RelayResponse::BadgeRevokedNone,
         WireServerMsg::CommunityPhotos { photos } => {
             use base64::Engine;
             let mut out = Vec::with_capacity(photos.len());

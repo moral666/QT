@@ -19,8 +19,10 @@ use crate::protocol::{
 use crate::blobs::{b64, BlobError};
 use crate::stats::{self, STATS};
 use base64::Engine;
+use crate::remocao::Prova;
 use crate::store::{Store, StoreError};
 use ed25519_dalek::{Signature, VerifyingKey};
+use qt_core::order::OrderKind;
 use qt_core::primitives::verify_signature;
 use qt_transport::ws_transport::{self, TransportError};
 use std::sync::{Arc, OnceLock};
@@ -337,7 +339,7 @@ pub async fn handle_connection_with(
                 }
                 Err(_) => {
                     stats::inc(&STATS.invalid_requests);
-                    err("mensagem invalida")
+                    err(crate::protocol::UNKNOWN_REQUEST)
                 }
             };
             // Muitas paginas seguidas: esta demora mais a sair.
@@ -944,7 +946,7 @@ async fn handle_client_message(
                 Err(e) => internal(e),
             }
         }
-        ClientMessage::DeleteAccount { user_id } => {
+        ClientMessage::DeleteAccount { user_id, at_ms, sig } => {
             if user_id != me {
                 return err("so podes apagar a tua propria conta");
             }
@@ -953,10 +955,9 @@ async fn handle_client_message(
                     crate::limits::UserSlot::forget_registered(&user_id);
                     let tinha_copia = store.delete_backup(&user_id).await.unwrap_or(true);
                     let _ = store.set_premium(&user_id, 0).await;
-                    // Sem copia nao ha nada para apagar nos outros relays.
-                    if let (Some(fed), true) = (&cfg.federacao, tinha_copia) {
-                        fed.copia_mudou(&user_id).await;
-                    }
+                    // Com a assinatura da conta, ela sai tambem do relay onde esteja registada.
+                    let prova = Prova::do_dono(&user_id, true, at_ms, sig).filter(|_| existia || tinha_copia);
+                    pedir_aos_pares(store, cfg, &user_id, prova, tinha_copia).await;
                     if existia {
                         stats::inc(&STATS.accounts_deleted);
                     }
@@ -1248,6 +1249,8 @@ async fn handle_client_message(
         | ClientMessage::AdminUnban { .. }
         | ClientMessage::AdminListBans
         | ClientMessage::AdminOnline
+        | ClientMessage::AdminOrder { .. }
+        | ClientMessage::AdminBadgeRevoked { .. }
             if cfg.operator.as_deref() != Some(me) =>
         {
             err(crate::protocol::NOT_OPERATOR)
@@ -1310,64 +1313,67 @@ async fn handle_client_message(
                 Err(e) => internal(e),
             }
         }
+        ClientMessage::AdminOrder { order } => {
+            crate::ordens::do_operador(store, cfg.federacao.as_deref(), cfg.operator.as_deref(), order).await
+        }
+        ClientMessage::BadgeRevoked { have } => {
+            if !session.egress_left(cfg, me) {
+                stats::limitado(&STATS.limited_community);
+                return err(crate::protocol::RATE_LIMITED);
+            }
+            match store.badge_revoked(have).await {
+                Ok(Some(list)) => ServerMessage::BadgeRevokedList { data: b64().encode(list) },
+                Ok(None) => ServerMessage::BadgeRevokedNone,
+                Err(e) => internal(e),
+            }
+        }
+        ClientMessage::AdminBadgeRevoked { data } => {
+            // O relay nao conhece o emissor: ve o formato e o numero; quem confirma a assinatura
+            // sao as apps.
+            let Some((list, bytes)) =
+                b64().decode(&data).ok().and_then(|b| Some((qt_core::badge_revoked::RevokedList::parse(&b)?, b)))
+            else {
+                return err("lista invalida");
+            };
+            match store.badge_revoked_publish(list.number, bytes).await {
+                Ok(true) => ServerMessage::Ack,
+                Ok(false) => err(crate::protocol::BADGE_REVOKED_OLD),
+                Err(e) => internal(e),
+            }
+        }
+        // Os pedidos abaixo, sem ordem assinada, valem so neste relay (ver `ordens.rs`).
         ClientMessage::AdminBan { user_id } => {
             if !is_valid_user_id(&user_id) || user_id == me {
                 return err("user_id invalido");
             }
-            if let Some(r) = admin_noutro_relay(store, cfg, &user_id, crate::federation::AdminFed::Banir { id: user_id.clone() }).await {
-                return r;
-            }
-            match store.ban(&user_id).await {
-                Ok(()) => {
-                    let _ = store.expire_backup_of_banned(&user_id).await;
-                    if let Some(fed) = &cfg.federacao {
-                        fed.copia_mudou(&user_id).await;
-                    }
-                    crate::limits::UserSlot::close_all(&user_id);
-                    stats::inc(&STATS.bans);
-                    ServerMessage::Ack
-                }
-                Err(e) => internal(e),
-            }
+            admin_direto(store, cfg, OrderKind::Ban, &user_id, 0).await
         }
         ClientMessage::AdminUnban { user_id } => {
             if !is_valid_user_id(&user_id) {
                 return err("user_id invalido");
             }
-            // O banimento pode estar em qualquer relay: levanta-se em todos.
-            if let Some(fed) = &cfg.federacao {
-                fed.admin_todos(crate::federation::AdminFed::Desbanir { id: user_id.clone() }).await;
+            match crate::ordens::direta(store, cfg.federacao.as_deref(), OrderKind::Unban, &user_id, 0).await {
+                Ok(()) => {}
+                Err(e) => return internal(e),
             }
-            match store.unban(&user_id).await {
-                Ok(()) => ServerMessage::Ack,
-                Err(e) => internal(e),
+            // Pode continuar banida noutro relay: aqui ja nao, mas o operador fica a saber.
+            match &cfg.federacao {
+                Some(fed) if fed.banida_noutro(&user_id).await => {
+                    err("desbanida so neste relay: atualiza a ferramenta do operador para os outros")
+                }
+                _ => ServerMessage::Ack,
             }
         }
         ClientMessage::AdminOnline => {
             let mut users = crate::limits::UserSlot::users_online(Some(me)) as u64;
             // Federacao: a soma de todos os relays que responderem.
             if let Some(fed) = &cfg.federacao {
-                for r in fed.admin_todos(crate::federation::AdminFed::Online).await {
-                    if let crate::federation::Resposta::Contagem { n } = r {
-                        users += n;
-                    }
-                }
+                users = users.saturating_add(fed.online_nos_pares().await);
             }
             ServerMessage::Online { users }
         }
         ClientMessage::AdminListBans => match store.list_bans().await {
-            Ok(mut user_ids) => {
-                if let Some(fed) = &cfg.federacao {
-                    for r in fed.admin_todos(crate::federation::AdminFed::ListarBanidas).await {
-                        if let crate::federation::Resposta::ListaBanidas { ids } = r {
-                            user_ids.extend(ids.into_iter().filter(|i| is_valid_user_id(i)));
-                        }
-                    }
-                    user_ids.sort();
-                    user_ids.dedup();
-                }
-                ServerMessage::Bans { user_ids }
-            }
+            Ok(user_ids) => ServerMessage::Bans { user_ids },
             Err(e) => internal(e),
         },
         ClientMessage::BackupPut { lookup, generation, part, parts, data } => {
@@ -1454,9 +1460,15 @@ async fn handle_client_message(
         }
         ClientMessage::BackupDelete => match store.delete_backup(me).await {
             Ok(havia) => {
-                if let (Some(fed), true) = (&cfg.federacao, havia) {
-                    fed.copia_mudou(me).await;
-                }
+                pedir_aos_pares(store, cfg, me, None, havia).await;
+                ServerMessage::Ack
+            }
+            Err(e) => internal(e),
+        },
+        ClientMessage::BackupDeleteSigned { at_ms, sig } => match store.delete_backup(me).await {
+            Ok(havia) => {
+                let prova = Prova::do_dono(me, false, Some(at_ms), Some(sig)).filter(|_| havia);
+                pedir_aos_pares(store, cfg, me, prova, havia).await;
                 ServerMessage::Ack
             }
             Err(e) => internal(e),
@@ -1467,21 +1479,13 @@ async fn handle_client_message(
         },
         ClientMessage::AdminPremiumEnforce { on } => {
             let pares = cfg.federacao.as_ref().map_or(0, |f| f.pares().len()) as u32;
-            let mut confirmados = 0;
             if let Some(on) = on {
-                let at = crate::store::now_ms();
-                if let Err(e) = store.set_premium_enforced_at(on, at).await {
+                if let Err(e) = crate::ordens::direta(store, None, OrderKind::PremiumEnforce, "", on as u64).await {
                     return internal(e);
-                }
-                // O bloqueio vale para todos os relays da federacao. Um relay em baixo acerta-se
-                // quando voltar a ligar (`acertar_bloqueio`).
-                if let Some(fed) = &cfg.federacao {
-                    let respostas = fed.admin_todos(crate::federation::AdminFed::BloqueioPremium { on, at }).await;
-                    confirmados = respostas.iter().filter(|r| matches!(r, crate::federation::Resposta::Feito)).count() as u32;
                 }
             }
             match store.premium_enforced().await {
-                Ok(on) => ServerMessage::PremiumEnforce { on, pares, confirmados },
+                Ok(on) => ServerMessage::PremiumEnforce { on, pares, confirmados: 0 },
                 Err(e) => internal(e),
             }
         }
@@ -1489,28 +1493,10 @@ async fn handle_client_message(
             if !is_valid_user_id(&user_id) {
                 return err("user_id invalido");
             }
-            let a = crate::federation::AdminFed::Premium { id: user_id.clone(), until_ms };
-            if let Some(r) = admin_noutro_relay(store, cfg, &user_id, a).await {
-                return r;
-            }
-            match store.set_premium(&user_id, until_ms).await {
-                Ok(()) => ServerMessage::Ack,
-                Err(e) => internal(e),
-            }
+            admin_direto(store, cfg, OrderKind::Premium, &user_id, until_ms).await
         }
         ClientMessage::AdminListPremium => match store.list_premium().await {
-            Ok(mut entries) => {
-                if let Some(fed) = &cfg.federacao {
-                    for r in fed.admin_todos(crate::federation::AdminFed::ListarPremium).await {
-                        if let crate::federation::Resposta::ListaPremium { entries: e } = r {
-                            entries.extend(e.into_iter().filter(|x| is_valid_user_id(&x.user_id)));
-                        }
-                    }
-                    entries.sort_by(|a, b| a.user_id.cmp(&b.user_id));
-                    entries.dedup_by(|a, b| a.user_id == b.user_id);
-                }
-                ServerMessage::PremiumList { entries }
-            }
+            Ok(entries) => ServerMessage::PremiumList { entries },
             Err(e) => internal(e),
         },
         // Apps antigas (0.9.37 a 0.9.52): as fichas do video acabaram. O erro que elas ja tratam.
@@ -1594,21 +1580,31 @@ fn fed_lookup_allowed(fed: &crate::federation::Federacao, blob_id: &str, me: &st
     false
 }
 
-/// Federacao (fase 3): pedido do operador para uma conta que vive noutro relay. `None`: a conta
-/// esta aqui (ou em relay nenhum) e o pedido faz-se localmente, como antes.
-async fn admin_noutro_relay(
-    store: &Store,
-    cfg: &ServerConfig,
-    user_id: &str,
-    a: crate::federation::AdminFed,
-) -> Option<ServerMessage> {
-    let fed = cfg.federacao.as_ref()?;
-    if !matches!(store.is_registered(user_id).await, Ok(false)) {
-        return None;
+/// O dono apagou a conta ou a copia neste relay: avisa os outros, se houver que apagar la. A
+/// prova fica guardada para os que estiverem em baixo.
+async fn pedir_aos_pares(store: &Store, cfg: &ServerConfig, user_id: &str, prova: Option<Prova>, havia_copia: bool) {
+    let Some(fed) = &cfg.federacao else { return };
+    let assinado = match prova {
+        Some(p) => store.guardar_prova(user_id, p).await.is_ok(),
+        None => false,
+    };
+    if assinado || havia_copia {
+        fed.copia_mudou(user_id).await;
     }
-    match fed.admin_conta(user_id, a).await? {
-        true => Some(ServerMessage::Ack),
-        false => Some(err(crate::protocol::FED_UNAVAILABLE)),
+}
+
+/// Pedido do operador para uma conta, sem ordem assinada: vale neste relay. Se a conta vive
+/// noutro, so uma ordem assinada la chega.
+async fn admin_direto(store: &Store, cfg: &ServerConfig, kind: OrderKind, user_id: &str, value: u64) -> ServerMessage {
+    let fed = cfg.federacao.as_deref();
+    if let Some(fed) = fed {
+        if matches!(store.is_registered(user_id).await, Ok(false)) && matches!(fed.onde_esta(user_id).await, crate::federation::Onde::Par(_)) {
+            return err(crate::ordens::FERRAMENTA_ANTIGA);
+        }
+    }
+    match crate::ordens::direta(store, fed, kind, user_id, value).await {
+        Ok(()) => ServerMessage::Ack,
+        Err(e) => internal(e),
     }
 }
 

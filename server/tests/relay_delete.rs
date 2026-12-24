@@ -57,7 +57,7 @@ async fn so_se_apaga_a_propria_conta() {
 
     registar(&relay, &uid(&eve)).await;
     let mut e = client(&relay, &eve).await;
-    let r = e.request(ClientMessage::DeleteAccount { user_id: uid(&bob) }).await.unwrap();
+    let r = e.request(ClientMessage::DeleteAccount { user_id: uid(&bob), at_ms: None, sig: None }).await.unwrap();
     assert!(matches!(r, ServerMessage::Error { .. }), "{r:?}");
     assert_eq!(e.fetch_bundle(&uid(&bob)).await.unwrap(), Some(bundle), "o bundle do Bob ficou");
 }
