@@ -290,9 +290,12 @@ class MainActivity : FragmentActivity() {
         showOverLock(false)
     }
 
-    /** A chamada acabou com o telemovel ainda bloqueado: fecha a app. */
+    /**
+     * A chamada acabou com o telemovel ainda bloqueado: fecha a app sem mudar o que esta no ecra.
+     * Voltar primeiro a app normal mostrava as conversas por um instante (1.2.0).
+     */
     private fun finishOverLock() {
-        leaveLock()
+        showOverLock(false)
         finish()
     }
 
@@ -562,6 +565,9 @@ fun AppRoot(
             onDismiss = { groupNotice = null },
         )
     }
+    // Com o bloqueio da app ativo, durante uma chamada so se veem os controlos dela (1.2.0).
+    val callOnly = CallLock.onlyControls(ui.lockEnabled, call != null || groupCall != null || ui.callWaiting)
+    if (callOnly) addingToCall = false   // a lista de contactos nao faz parte dos controlos da chamada
     if (addingToCall) {
         val g = groupCall
         val inCall = g?.tiles?.map { it.contactId }?.toSet() ?: setOfNotNull(call?.contactId)
@@ -577,8 +583,8 @@ fun AppRoot(
     // Cada chamada nova comeca em ecra inteiro; a chamada a chegar nunca fica escondida.
     var callMinimized by remember { mutableStateOf(false) }
     LaunchedEffect(call?.callId) { callMinimized = false }
-    val canMinimize = call != null && call.phase != CallPhase.INCOMING && call.phase != CallPhase.ENDED
-    val showCallBar = call != null && callMinimized && call.phase != CallPhase.INCOMING &&
+    val canMinimize = call != null && !callOnly && call.phase != CallPhase.INCOMING && call.phase != CallPhase.ENDED
+    val showCallBar = call != null && callMinimized && !callOnly && call.phase != CallPhase.INCOMING &&
         !overLock && !ui.locked && !ui.loading
     CompositionLocalProvider(LocalPhotos provides ui.photos, LocalBadges provides ui.badges) {
     Column(Modifier.fillMaxSize()) {
@@ -587,7 +593,7 @@ fun AppRoot(
     // A barra ja ocupa a barra de estado: os ecras por baixo nao a reservam outra vez.
     Box(Modifier.weight(1f).then(if (showCallBar) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
     when {
-        overLock -> CallOverLock(ui, vm, withMic, withCamera, keyguardLocked, onLeaveLock, onDone)
+        overLock -> CallOverLock(ui, vm, groupCall != null, withMic, withCamera, keyguardLocked, onLeaveLock, onDone)
         ui.loading -> LoadingScreen()
         groupCall != null && !ui.locked -> {
             val g = groupCall!!
@@ -606,7 +612,7 @@ fun AppRoot(
                 onSurface = { id, surface -> vm.groupCalls.setSurface(id, surface) },
                 onClearSurface = { id, surface -> vm.groupCalls.clearSurface(id, surface) },
                 diagnostic = if (CallDiag.enabled) ({ vm.groupCalls.diagnostic() }) else null,
-                onAdd = if (g.joined && g.tiles.size < CALL_MAX_PEOPLE - 1) ({ addingToCall = true }) else null,
+                onAdd = if (!callOnly && g.joined && g.tiles.size < CALL_MAX_PEOPLE - 1) ({ addingToCall = true }) else null,
             )
         }
         call != null && !ui.locked && !showCallBar -> {
@@ -626,11 +632,13 @@ fun AppRoot(
                 onVideoRespond = { r -> if (r == VideoResponse.VIEW_AND_CAMERA) withCamera { vm.respondVideo(r) } else vm.respondVideo(r) },
                 onSelfPreview = vm::setSelfPreview,
                 onRemoteSurface = vm::setRemoteSurface,
-                onAddToCall = { addingToCall = true },
+                onAddToCall = if (callOnly) null else ({ addingToCall = true }),
                 diagnostic = if (CallDiag.enabled) vm::callDiagnostic else null,
             )
         }
         ui.locked -> LockScreen(ui, onCode = vm::unlockWithCode, onBio = vm::requestBioUnlock, onWipe = vm::wipeLockedData)
+        // A chamada esta a chegar ao ecra, ou acabou e a app vai bloquear.
+        ui.callWaiting -> CallWaitingScreen()
         !ui.termsAccepted -> TermsScreen(onAccept = vm::acceptTerms)
         !ui.hasIdentity && showRestore -> {
             BackHandler { if (!ui.recoveryBusy) showRestore = false }
@@ -753,10 +761,16 @@ fun AppRoot(
             onAdd = { showAddContact = true },
             onDeleteConversation = vm::deleteConversation, onDeleteContact = vm::deleteContact,
             onDeleteGroup = vm::deleteGroup,
+            onAcceptGroupInvite = vm::acceptGroupInvite, onDeclineGroupInvite = vm::declineGroupInvite,
         )
     } } } }
     // Por cima do bloqueio do telemovel: nenhum dialogo (so a chamada).
     if (overLock) return
+    if (callOnly && !ui.locked) {
+        // So os controlos da chamada: nada do que estava aberto por cima das conversas.
+        ui.error?.let { ErrorDialog(it, vm::dismissError) }
+        return
+    }
     if (showMyId && !ui.locked) MyIdDialog(ui.publicId, onDismiss = { showMyId = false })
     if (showLanguage && !ui.locked) {
         LanguageDialog(
@@ -843,13 +857,23 @@ fun AppRoot(
             },
         )
     }
-    ui.error?.let { msg ->
-        AlertDialog(
-            onDismissRequest = vm::dismissError,
-            confirmButton = { TextButton(onClick = vm::dismissError) { Text("OK") } },
-            text = { Text(msg) },
-        )
-    }
+    ui.error?.let { ErrorDialog(it, vm::dismissError) }
+}
+
+@Composable
+private fun ErrorDialog(msg: String, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
+        text = { Text(msg) },
+    )
+}
+
+/** Entre a chamada e o bloqueio (ou a chamada seguinte): so o logotipo, nada das conversas. */
+@Composable
+private fun CallWaitingScreen() {
+    BackHandler { }
+    Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.Center) { BrandLogo(72) }
 }
 
 /**
@@ -864,6 +888,8 @@ fun AppRoot(
 private fun CallOverLock(
     ui: UiState,
     vm: MainViewModel,
+    /** Ha uma chamada de grupo (o ecra dela aparece depois de desbloquear o telemovel). */
+    inGroup: Boolean,
     withMic: (() -> Unit) -> Unit,
     withCamera: (() -> Unit) -> Unit,
     keyguardLocked: () -> Boolean,
@@ -871,8 +897,16 @@ private fun CallOverLock(
     onDone: () -> Unit,
 ) {
     val call = ui.call
+    /** Ja aqui houve uma chamada a dois; `hadGroup`, uma de grupo. */
     var hadCall by remember { mutableStateOf(false) }
-    LaunchedEffect(call != null) { if (call != null) hadCall = true }
+    var hadGroup by remember { mutableStateOf(false) }
+    LaunchedEffect(call != null, inGroup) {
+        if (call != null) hadCall = true
+        if (inGroup) hadGroup = true
+    }
+    // Acabou (ou a chamada a dois passou a de grupo, que continua sem este ecra): a app fecha ja, e
+    // ate la nada muda para as conversas nem para o codigo.
+    val over = call == null && (hadCall || (hadGroup && !inGroup))
     LaunchedEffect(Unit) {
         while (true) {
             delay(1_000L)
@@ -882,15 +916,17 @@ private fun CallOverLock(
             }
         }
     }
-    LaunchedEffect(call == null, ui.locked, ui.loading, hadCall) {
-        if (call == null && !ui.locked && !ui.loading) {
-            // Acabou: fecha logo. Nunca chegou (ex.: codigo da app a meio): da tempo a oferta.
-            delay(if (hadCall) 300L else 15_000L)
+    LaunchedEffect(call == null, inGroup, ui.locked, ui.loading, over, ui.ringGone) {
+        if (over || (call == null && !inGroup && !ui.locked && !ui.loading)) {
+            // Acabou, ou ja se sabe que nao ha chamada valida: fecha logo. Ainda nao chegou (ex.:
+            // codigo da app a meio): da tempo a oferta.
+            delay(if (over || ui.ringGone) 300L else 15_000L)
             onDone()
         }
     }
     BackHandler { }
     when {
+        over || (inGroup && call == null && !ui.locked) -> CallWaitingScreen()
         call != null && !ui.locked -> CallScreen(
             call,
             onAccept = { withMic { vm.acceptCall() } },
@@ -1056,6 +1092,8 @@ fun HomeScreen(
     onDeleteConversation: (String) -> Unit,
     onDeleteContact: (String) -> Unit,
     onDeleteGroup: (String) -> Unit = {},
+    onAcceptGroupInvite: (uniffi.qt_ffi.GroupInvite) -> Unit = {},
+    onDeclineGroupInvite: (uniffi.qt_ffi.GroupInvite) -> Unit = {},
 ) {
     /** Grupo escolhido com toque longo (para apagar). */
     var groupActions by remember { mutableStateOf<uniffi.qt_ffi.GroupInfo?>(null) }
@@ -1078,10 +1116,13 @@ fun HomeScreen(
             val withHistory = ui.conversations.map { it.contactId }.toSet()
             val idle = ui.contacts.filter { it.contactId !in withHistory }
             val idleGroups = ui.groups.filter { it.conversationId !in withHistory }
-            if (ui.conversations.isEmpty() && idle.isEmpty() && idleGroups.isEmpty()) {
+            if (ui.conversations.isEmpty() && idle.isEmpty() && idleGroups.isEmpty() && ui.groupInvites.isEmpty()) {
                 EmptyConversations(onMyId)
             } else {
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 88.dp)) {
+                    items(ui.groupInvites, key = { "convite-" + it.fromContact + it.groupId }) { inv ->
+                        GroupInviteCard(ui, inv, onAccept = { onAcceptGroupInvite(inv) }, onDecline = { onDeclineGroupInvite(inv) })
+                    }
                     val onlineNow = ui.contacts.filter { it.contactId in ui.online && it.contactId !in ui.blocked }
                     if (onlineNow.isNotEmpty()) {
                         item(key = "online-now") { OnlineNowStrip(onlineNow, onOpen) }

@@ -287,6 +287,11 @@ object SystemCalls {
         return SystemClock.elapsedRealtime() - t < SealerCore.RING_MS
     }
 
+    /** Afinal nao havia chamada nenhuma por detras do toque (bloqueio da app): sai do sistema ja. */
+    fun endUnbound() {
+        for (e in entries.values.toList()) if (e.incoming && e.callId == null) end(e.key, CallEnd.MISSED)
+    }
+
     /**
      * Antes de ligar o microfone de uma chamada do sistema: o modo de chamada e do Telecom e chega
      * pouco depois de atender. Criar o microfone antes disso para-o ~0,5 s em muitos telemoveis.

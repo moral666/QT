@@ -45,10 +45,15 @@
 "gcall_me" = "Me";
 "gcall_name_text" = "People who don’t have you in their contacts will see this name.";
 "gcall_name_title" = "Your name in this call";
+"gcall_not_contact" = "Not in your contacts";
 "gcall_notice" = "In group calls, your network address is visible to the other participants.";
 "gcall_title" = "Group call";
 "gcall_video_title" = "Group video call";
 "gcall_waiting" = "Waiting for others to join…";
+"group_invite_from" = "Sent by %1$@";
+"group_invite_members" = "Members: %1$@";
+"group_invite_replaces" = "You already have this group. If you accept, its member list is replaced by the one in this invitation.";
+"group_invite_title" = "Invitation to the group \"%1$@\"";
 "ios_bio_changed" = "Face ID, Touch ID or the iPhone passcode changed. Use the app code and turn quick unlock on again.";
 "ios_bio_confirm" = "Confirm with your code. Next, the iPhone asks for Face ID, Touch ID or the iPhone passcode.";
 "ios_bio_unavailable" = "Unavailable: this iPhone has no passcode.";
@@ -56,6 +61,7 @@
 "ios_mic_denied_call" = "Without microphone access you cannot make calls. You can turn it on in the iPhone Settings.";
 "ios_no_image_to_paste" = "There is no copied image.";
 "ios_no_image_to_paste_hint" = "In the GIF keyboard, tap a GIF to copy it, then choose Paste image or GIF.";
+"ios_no_preview" = "This type of file does not open inside the app. You can save it.";
 "ios_open_settings" = "Open Settings";
 "ios_paste_image" = "Paste image or GIF";
 "ios_quick_unlock" = "Face ID, Touch ID or iPhone passcode";
@@ -74,6 +80,7 @@
 "msg_copied" = "Copied";
 "msg_copy" = "Copy message";
 "msg_copy_link" = "Copy link";
+"photo_community_note" = "Because you have a badge, your photo also appears in the Community, where people who are not your contacts can see it.";
 "photo_invalid" = "That image cannot be used as a profile photo.";
 "photo_preview_note" = "After applying, you can only change your photo again in 72 hours.";
 "photo_updated" = "Photo updated";

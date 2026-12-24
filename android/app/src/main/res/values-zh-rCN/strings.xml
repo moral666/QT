@@ -438,4 +438,11 @@
     <string name="gcall_me">我</string>
     <string name="gcall_name_title">你在本次通话中的名字</string>
     <string name="gcall_name_text">没有把你加为联系人的人会看到这个名字。</string>
+    <!-- 1.2.0 -->
+    <string name="group_invite_title">加入群组“%1$s”的邀请</string>
+    <string name="group_invite_from">发送者：%1$s</string>
+    <string name="group_invite_members">成员：%1$s</string>
+    <string name="group_invite_replaces">你已有这个群组。接受后，成员列表将替换为此邀请中的列表。</string>
+    <string name="gcall_not_contact">不在你的联系人中</string>
+    <string name="photo_community_note">因为你有徽章，你的照片也会显示在社区中，不是你联系人的人也能看到。</string>
 </resources>

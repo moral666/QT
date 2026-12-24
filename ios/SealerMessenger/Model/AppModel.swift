@@ -94,6 +94,11 @@ struct UiState {
     /// A lista de contactos guardada nao abriu (0.9.23): nada e gravado por cima ate o
     /// utilizador escolher reabrir a app ou comecar uma lista nova.
     var contactsUnreadable = false
+    /// Grupos que esperam que eu aceite ou recuse (ex.: sai e voltaram a pôr-me) (1.2.0).
+    var groupInvites: [GroupInvite] = []
+    /// Bloqueio da app ativo e uma chamada a chegar ao ecra, a mudar para grupo ou acabada agora
+    /// (falta so bloquear): entretanto nao se mostra nada das conversas (1.2.0).
+    var callWaiting = false
     /// Contactos com video (o botao da videochamada so aparece para eles). Vem do Rust.
     var videoContacts: Set<String> = []
 
@@ -204,7 +209,9 @@ final class AppModel: ObservableObject {
             callKitName: { [weak self] cid in
                 guard let self, let c = self.ui.contact(cid) else { return "" }
                 return self.callKitName(c)
-            }
+            },
+            onEnding: { [weak self] in self?.coverForLock() },
+            onEnded: { [weak self] in self?.lockSoon() }
         )
         groupCallsSink = m.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         return m
@@ -240,8 +247,8 @@ final class AppModel: ObservableObject {
     private var publishOnResume = false
     /// A app esta no ecra (cena ativa).
     private(set) var visible = false
-    /// Bloquear quando a chamada acabar (o tempo do bloqueio passou durante ela).
-    private var lockAfterCall = false
+    /// Confirmar os IDs publicos antes de enviar ou denunciar (1.2.0).
+    private let publicIds = PublicIds()
     private var presenceTask: Task<Void, Never>?
     private var deletedNotified = Set<String>()
     private var photoCache: [String: (Int, UIImage)] = [:]
@@ -262,7 +269,8 @@ final class AppModel: ObservableObject {
     /// O que a chamada a dois deixou para a de grupo, ate o grupo ficar com isso.
     private var handover: CallHandover?
     /// Push VoIP que ainda nao se sabe de que chamada e (bloqueio da app, ou a oferta ainda a chegar).
-    private var pendingRing: (uuid: UUID, at: Double)?
+    /// `locked`: tocou com a app ja bloqueada (no fim nao se bloqueia outra vez).
+    private var pendingRing: (uuid: UUID, at: Double, locked: Bool)?
     /// Carregou-se em "Atender" no CallKit antes de a app saber qual era a chamada.
     private var answerRequestedAt: Double = 0
     // ------------------------------------------------------------- video (0.9.50)
@@ -301,6 +309,8 @@ final class AppModel: ObservableObject {
     /// Quanto tempo uma chamada toca (igual ao Rust).
     static let ringSeconds: Double = 45
     private static let answerValidSeconds: Double = 60
+    /// Fim de uma chamada: quanto se espera pelos envios a meio antes de bloquear (decimos de segundo).
+    private static let lockWaitTenths = 50
     static let myPhotoKey = "\u{0}eu"
 
     private init() {
@@ -370,7 +380,8 @@ final class AppModel: ObservableObject {
         struct Loaded: Sendable {
             let has: Bool; let publicId: String; let contacts: [Contact]; let contactsBroken: Bool
             let convs: [ConversationSummary]
-            let blocked: [String]; let invites: [String]; let lockEnabled: Bool; let recoveryOn: Bool
+            let blocked: [String]; let invites: [String]; let groupInvites: [GroupInvite]
+            let lockEnabled: Bool; let recoveryOn: Bool
         }
         let l = try await background { () -> Loaded in
             var contacts: [Contact] = []
@@ -387,6 +398,7 @@ final class AppModel: ObservableObject {
                 has: has, publicId: pid,
                 contacts: contacts, contactsBroken: broken, convs: try client.conversations(),
                 blocked: try client.blockedContacts(), invites: try client.pendingIntros(),
+                groupInvites: has ? (try? client.groupInvites()) ?? [] : [],
                 lockEnabled: StorageKeyProvider.lockEnabled(),
                 recoveryOn: has ? try client.recoveryEnabled() : false
             )
@@ -414,6 +426,7 @@ final class AppModel: ObservableObject {
         u.lockTimeoutMs = (prefs.object(forKey: "lock_timeout_ms") as? Int64) ?? defaultLockTimeoutMs
         u.blocked = Set(l.blocked)
         u.invites = Set(l.invites)
+        u.groupInvites = l.groupInvites
         u.recoveryOn = l.recoveryOn
         u.premiumLock = prefs.bool(forKey: "premium_enforced")
         u.premiumUntil = (prefs.object(forKey: "premium_until") as? Int64) ?? 0
@@ -473,9 +486,37 @@ final class AppModel: ObservableObject {
     /// Bloqueia ja (so se o bloqueio estiver ativo).
     func lockNow() {
         // Durante uma chamada (a dois ou de grupo) nao se fecha a base de dados: a chamada precisa dela.
-        guard ui.lockEnabled, !ui.locked, ui.call == nil, groupCalls.ui == nil else { return }
+        guard ui.lockEnabled, !ui.locked, !inCall() else { return }
         closeSession()
         showLocked()
+    }
+
+    /// Ha uma chamada no ecra (a dois ou de grupo, a tocar ou atendida) ou a tocar no CallKit.
+    private func inCall() -> Bool { ui.call != nil || groupCalls.ui != nil || pendingRing != nil }
+
+    /// Com o bloqueio ativo, tapa as conversas ate se bloquear ou ate a chamada aparecer.
+    private func coverForLock() { if ui.lockEnabled, !ui.locked { ui.callWaiting = true } }
+
+    /// Acabou uma chamada (a dois ou de grupo, atendida ou nao): com o bloqueio ativo, a app
+    /// bloqueia (1.2.0). Espera primeiro pelo que estiver a sair ou a chegar (fechar a base de dados
+    /// a meio perdia o aviso de "desligou"), com o ecra ja tapado (`coverForLock`).
+    private func lockSoon() {
+        guard ui.lockEnabled, !ui.locked else { return }
+        let bg = UIApplication.shared.beginBackgroundTask(withName: "sealer-bloqueio")
+        Task {
+            for _ in 0..<Self.lockWaitTenths {
+                let receiving = await receiveLock.busy
+                let sending = await flushLock.busy
+                if !receiving && !sending { break }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            if CallLock.lockAtEnd(lockEnabled: ui.lockEnabled, locked: ui.locked, otherCall: inCall()) {
+                lockNow()
+            } else if ui.callWaiting {
+                ui.callWaiting = pendingRing != nil
+            }
+            if bg != .invalid { UIApplication.shared.endBackgroundTask(bg) }
+        }
     }
 
     /// A app saiu do ecra (cena em segundo plano). Conta o tempo para o bloqueio e, ao fim de
@@ -508,7 +549,7 @@ final class AppModel: ObservableObject {
 
     /// Bloqueia em segundo plano quando passa o tempo escolhido; com "Imediatamente", logo ao
     /// sair (0.9.23). Antes so se via ao voltar a app, e a base de dados e as chaves ficavam em
-    /// memoria entretanto. Com uma chamada (no ecra ou a tocar) bloqueia quando ela acabar.
+    /// memoria entretanto. Com uma chamada (no ecra ou a tocar) bloqueia quando ela acabar (`lockSoon`).
     private func scheduleAutoLock() {
         autoLockTask?.cancel()
         autoLockTask = nil
@@ -523,8 +564,7 @@ final class AppModel: ObservableObject {
     }
 
     private func lockInBackground() {
-        guard !visible, ui.lockEnabled, !ui.locked else { return }
-        if ui.call != nil || groupCalls.ui != nil || pendingRing != nil { lockAfterCall = true; return }
+        guard !visible else { return }
         lockNow()
     }
 
@@ -547,7 +587,7 @@ final class AppModel: ObservableObject {
         if let t = hiddenAt {
             hiddenAt = nil
             if ui.lockEnabled, !ui.locked, monotonicSeconds() - t >= Double(ui.lockTimeoutMs) / 1000 {
-                if ui.call == nil && pendingRing == nil { lockNow() } else { lockAfterCall = true }
+                lockNow()
             }
         }
         if ui.locked || ui.loading { return }
@@ -750,7 +790,7 @@ final class AppModel: ObservableObject {
         contactsBroken = false
         for k in ["relay_url", "relay_key", "relay_home", "read_receipts", "push_on", "push_asked", "lock_timeout_ms", "terms_version",
                   "presence", "lock_fails", "lock_until", "lock_wait", "lock_wait_at", "lock_pending",
-                  "premium_until", "premium_enforced", "premium_active"] {
+                  "premium_until", "premium_enforced", "premium_active", "badges_checked"] {
             prefs.removeObject(forKey: k)
         }
         ui = UiState()
@@ -937,6 +977,23 @@ final class AppModel: ObservableObject {
         // Copia de recuperacao: so se mudou alguma coisa desde a ultima.
         if publishBundle { scheduleBackup() }
         await refreshPremium(client, f)
+        await refreshRevokedBadges(client, f)
+    }
+
+    /// Uma vez por dia, ao ligar: as medalhas retiradas, para deixarem de aparecer (1.2.0).
+    private func refreshRevokedBadges(_ client: QtClient, _ l: RelayLink) async {
+        let now = nowMs()
+        let last = (prefs.object(forKey: "badges_checked") as? NSNumber)?.int64Value ?? 0
+        guard dayPassed(last: last, now: now) else { return }
+        do {
+            let r = try await l.request(try await background { try client.relayRequestBadgeRevoked() })
+            prefs.set(NSNumber(value: now), forKey: "badges_checked")
+            // Sem lista, ou um relay que ainda nao a tem: fica tudo como esta.
+            guard case .badgeRevokedList(let data) = r else { return }
+            if try await background({ try client.badgeRevokedApply(data: data) }) { await refreshBadges(client) }
+        } catch {
+            log("SealerRelay", "medalhas retiradas: \(safeMessage(error))")
+        }
     }
 
     // ================================================================ notificacoes
@@ -1396,7 +1453,9 @@ final class AppModel: ObservableObject {
         ui.recoveryBusy = true
         Task {
             do {
-                let r = try await l.request(try await background { try client.relayRequestBackupDelete() })
+                var r = try await l.request(try await background { try client.relayRequestBackupDeleteSigned() })
+                // Um relay antigo nao conhece o pedido assinado: o de antes (1.2.0).
+                if case .error = r { r = try await l.request(try await background { try client.relayRequestBackupDelete() }) }
                 guard case .ack = r else { throw SecureStoreError(message: r.describe) }
                 try await background { try client.recoveryDisable() }
                 ui.recoveryOn = false
@@ -1553,6 +1612,7 @@ final class AppModel: ObservableObject {
                 _ = try? await background { try q.dismissIntro(contactId: cid) }
                 await syncPresence(q)
                 await refreshViews(q)
+                kickTransfers()   // as imagens que ja tinha mandado descarregam agora
             }
             await flushOutbox()   // recibos que estavam a espera de saber o endereco deste contacto
         }
@@ -1672,6 +1732,16 @@ final class AppModel: ObservableObject {
             }
             guard let publicId = found else { showError(s("report_failed")); return }
             guard let l = link else { showError(s("t_sem_ligacao_ao_servidor")); return }
+            // O ID ainda nao foi confirmado com as chaves do relay: confirma-se primeiro (1.2.0).
+            do {
+                var known = try await background { try client.publicIdConfirmed(publicId: publicId) }
+                if !known { known = try await publicIds.confirm(client, l, publicId) == .ok }
+                if !known { showError(s("report_failed")); return }
+            } catch is QtError {
+                showError(s("report_failed")); return
+            } catch {
+                showError(s("t_sem_ligacao_ao_servidor")); return
+            }
             let request: Data
             do {
                 request = try await background {
@@ -1705,6 +1775,8 @@ final class AppModel: ObservableObject {
             do {
                 try await background { try client.unblockContact(contactId: id) }
                 ui.blocked.remove(id)
+                await refreshViews(client)
+                kickTransfers()
                 scheduleBackup()
             } catch {
                 showError(s("t_nao_foi_possivel_desbloquear_2", safeMessage(error)))
@@ -1728,6 +1800,7 @@ final class AppModel: ObservableObject {
                 ui.invites.remove(id)
                 await syncPresence(client)
                 await refreshViews(client)
+                kickTransfers()   // as imagens que vinham no convite descarregam agora
                 await flushOutbox()
             } catch is ContactsUnreadableError {
                 // o aviso dos contactos ja esta no ecra
@@ -1827,19 +1900,21 @@ final class AppModel: ObservableObject {
         let n = min(max(ui.chatMessages.count, Self.page), Self.refreshMax)
         struct R: Sendable {
             let window: [ChatMessage]?; let invites: [String]; let groups: [GroupInfo]; let online: [String]; let convs: [ConversationSummary]
-            let video: [String]
+            let video: [String]; let groupInvites: [GroupInvite]
         }
         guard let r = try? await background({ () -> R in
             R(window: try cid.map { try client.messagesPage(contactId: $0, beforeSeq: nil, limit: UInt32(n)) },
               invites: try client.pendingIntros(), groups: try client.groups(), online: client.presenceOnline(),
               convs: try client.conversations(),
               // Quem anunciou que tem video chega como mensagem: o botao da videochamada aparece.
-              video: (try? client.callVideoContacts()) ?? [])
+              video: (try? client.callVideoContacts()) ?? [],
+              groupInvites: (try? client.groupInvites()) ?? [])
         }) else { return }
         let video = Set(r.video)
         if video != ui.videoContacts { ui.videoContacts = video }
         ui.invites = Set(r.invites)
         ui.groups = r.groups
+        if r.groupInvites != ui.groupInvites { ui.groupInvites = r.groupInvites }
         let on = Set(r.online)
         if on != ui.online { ui.online = on }
         ui.conversations = r.convs
@@ -2004,6 +2079,33 @@ final class AppModel: ObservableObject {
             } catch {
                 showError(s("t_nao_foi_possivel_mudar_o_grupo", safeMessage(error)))
             }
+        }
+    }
+
+    /// ACEITAR um convite de grupo (1.2.0): quem saiu volta, com a lista de membros do convite. Se ja
+    /// la estou, a lista troca pela do convite.
+    func acceptGroupInvite(_ inv: GroupInvite) {
+        guard let client = qt else { return }
+        Task {
+            do {
+                let g = try await background { try client.groupAccept(groupId: inv.groupId, fromContact: inv.fromContact) }
+                await ensureSessions(client, try await background { try client.groupMembersNeedingSession(groupId: g.groupId) })
+                await refreshViews(client)
+                kickTransfers()   // anexos do grupo que esperavam por isto
+                await flushOutbox()
+            } catch {
+                await refreshViews(client)
+                showError(s("t_este_convite_ja_nao_esta_disponivel"))
+            }
+        }
+    }
+
+    /// RECUSAR um convite de grupo. Quem convidou nao e avisado.
+    func declineGroupInvite(_ inv: GroupInvite) {
+        guard let client = qt else { return }
+        Task {
+            _ = try? await background { () -> Void in try client.groupDecline(groupId: inv.groupId, fromContact: inv.fromContact) }
+            await refreshViews(client)
         }
     }
 
@@ -2399,6 +2501,7 @@ final class AppModel: ObservableObject {
 
     private func flushOutboxLocked() async {
         guard let client = qt, let l = link else { return }
+        await publicIds.confirmWaiting(client, l, contacts: ui.contacts.map(\.publicId))
         guard let items = try? await background({ try client.outbox() }) else { return }
         var members: [String: String]?
         var changed = false
@@ -2416,7 +2519,13 @@ final class AppModel: ObservableObject {
                 if let pid = members?[item.contactId] { relayId = try? relayIdOfPublicId(publicId: pid) }
             }
             guard let rid = relayId else { continue }
-            guard let req = try? await background({ try client.relayRequestSendItem(toRelayId: rid, item: item) }) else { break }
+            let req: Data
+            do {
+                req = try await background { try client.relayRequestSendItem(toRelayId: rid, item: item) }
+            } catch {
+                if PublicIds.isUnconfirmed(error) { continue }   // esta espera; as outras seguem
+                break
+            }
             let r: RelayResponse
             do {
                 r = try await l.request(req)
@@ -2552,14 +2661,17 @@ final class AppModel: ObservableObject {
             var received = false
             var updated = false   // foto, badge, presenca, reacao ou grupo: algo alem de mensagens
             var pending = first
+            var readAt: Double?   // quando se pediu ao relay o que havia (e ele respondeu)
             for _ in 0..<Self.maxPages {
                 let msgs: [RelayDelivered]
                 if let p = pending {
                     msgs = p
                     pending = nil
                 } else {
+                    let askedAt = monotonicSeconds()
                     guard case .messages(let m) = try await l.request(try await background { try client.relayRequestFetch() }) else { break }
                     msgs = m
+                    readAt = askedAt
                 }
                 if msgs.isEmpty { break }
                 struct Page: Sendable {
@@ -2603,6 +2715,7 @@ final class AppModel: ObservableObject {
             await restartSessions(client)
             await handleCallEvents(client)
             await groupCalls.onEvents(client)
+            if let readAt { await endRingWithoutCall(client, readAt: readAt) }
             if received {
                 // Fotos e badges recebidos (updated) ja; por mensagens novas (contactos com sessao
                 // nova), no maximo de minuto a minuto. Antes relia as fotos e os badges de todos os
@@ -2626,27 +2739,13 @@ final class AppModel: ObservableObject {
 
     // ================================================================ chamadas de voz
 
-    private func pinData(_ pinHex: String) -> Data? {
-        let hex = pinHex.trimmingCharacters(in: .whitespaces)
-        guard hex.count == 64 else { return nil }
-        var out = Data(capacity: 32)
-        var i = hex.startIndex
-        while i < hex.endIndex {
-            let j = hex.index(i, offsetBy: 2)
-            guard let b = UInt8(hex[i..<j], radix: 16) else { return nil }
-            out.append(b)
-            i = j
-        }
-        return out
-    }
-
     /// Arranca o motor de audio e entra ja na sala do relay das chamadas.
     /// Federacao (fase 4): os dois telemoveis usam o relay das chamadas de quem liga (vem na
     /// oferta; sem nome, o principal), mesmo que as contas estejam em relays diferentes.
     private func startCallAudio(_ client: QtClient, _ callId: String) async {
         guard callAudio == nil else { return }
         let r = Relays.forCall(prefs, try? client.callRelay(callId: callId))
-        guard let pin = pinData(r.pin) else { diag("chamada: sem a chave do relay"); return }
+        guard let pin = relayKeyData(r.pin) else { diag("chamada: sem a chave do relay"); return }
         let url = r.url
         do {
             callAudio = try await background { try client.callAudioStart(callId: callId, relayUrl: url, relayPublicKey: pin) }
@@ -2856,14 +2955,17 @@ final class AppModel: ObservableObject {
         c.endText = text
         ui.call = c
         let id = c.callId
+        // Fora do ecra, o iOS podia parar a app antes de a bloquear.
+        let bg = UIApplication.shared.beginBackgroundTask(withName: "sealer-chamada")
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(Self.endedShowSeconds * 1_000_000_000))
+            defer { if bg != .invalid { UIApplication.shared.endBackgroundTask(bg) } }
             guard let self else { return }
-            if let cur = self.ui.call, cur.callId == id, cur.phase == .ended { self.ui.call = nil }
-            if self.lockAfterCall, self.ui.call == nil {
-                self.lockAfterCall = false
-                self.lockNow()
+            if let cur = self.ui.call, cur.callId == id, cur.phase == .ended {
+                self.coverForLock()   // o ecra "Chamada terminada" da lugar ao bloqueio
+                self.ui.call = nil
             }
+            if self.ui.call == nil { self.lockSoon() }
             if !self.visible { self.onAppHiddenAfterCall() }
         }
     }
@@ -2897,14 +2999,17 @@ final class AppModel: ObservableObject {
         guard ui.call != nil else { return }
         handover = takeHandover()
         stopCallMedia()
+        coverForLock()   // ate ao ecra da chamada de grupo
         ui.call = nil
         // Se a chamada de grupo nao chegar a arrancar, a chamada no CallKit acaba aqui.
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: 5_000_000_000)
-            guard let self, let h = self.handover else { return }
+            guard let self else { return }
+            let h = self.handover
             self.handover = nil
             if self.groupCalls.ui != nil || self.ui.call != nil { return }
-            if let uuid = h.callKitId { CallKitBridge.shared.reportEnded(uuid, reason: .remoteEnded) }
+            if let uuid = h?.callKitId { CallKitBridge.shared.reportEnded(uuid, reason: .remoteEnded) }
+            self.lockSoon()
         }
     }
 
@@ -3272,7 +3377,8 @@ final class AppModel: ObservableObject {
             CallKitBridge.shared.reportEnded(uuid, reason: .failed)   // ocupado: o Rust responde ao outro
             return
         }
-        pendingRing = (uuid, monotonicSeconds())
+        pendingRing = (uuid, monotonicSeconds(), ui.locked || ui.loading)
+        coverForLock()   // ate se saber quem e: nada das conversas
         ensureCallTicker()
         if ui.locked || ui.loading { return }   // bloqueio da app: o codigo e pedido ao atender
         Task {
@@ -3293,6 +3399,23 @@ final class AppModel: ObservableObject {
         answerRequestedAt = 0
         CallKitBridge.shared.reportEnded(pr.uuid, reason: reason)
         onAppHiddenAfterCall()
+        if !pr.locked { lockSoon() }
+    }
+
+    /// Ja se leu tudo o que o relay tinha quando o iPhone comecou a tocar e nao ha chamada valida
+    /// (cancelada, de um bloqueado ou de quem nao e contacto): para ja de tocar (1.2.0; antes tocava
+    /// ate 20 s). O push so sai depois de a oferta estar na fila do relay.
+    private func endRingWithoutCall(_ client: QtClient, readAt: Double) async {
+        guard let pr = pendingRing, readAt >= pr.at else { return }
+        // O nucleo tem uma chamada que ainda nao chegou ao ecra: nao e este o caso.
+        do {
+            if try await background({ try client.callCurrent() }) != nil { return }
+        } catch {
+            return
+        }
+        guard let now = pendingRing, now.uuid == pr.uuid, groupCalls.ui == nil else { return }
+        if let c = ui.call, c.phase != .ended { return }
+        endPendingRing(reason: .unanswered)
     }
 
     /// O PushKit acordou a app mas a chamada nao apareceu (ou passou o tempo de tocar).
@@ -3301,12 +3424,7 @@ final class AppModel: ObservableObject {
         let age = monotonicSeconds() - pr.at
         // Com a base aberta, a oferta chega em segundos; com o bloqueio da app, toca ate ao fim.
         let limit = (ui.locked || ui.loading) ? Self.ringSeconds : 20
-        if age > limit {
-            pendingRing = nil
-            answerRequestedAt = 0
-            CallKitBridge.shared.reportEnded(pr.uuid, reason: .unanswered)
-            onAppHiddenAfterCall()
-        }
+        if age > limit { endPendingRing(reason: .unanswered) }
     }
 
     /// "Atender" no ecra do iPhone (CallKit).
@@ -3333,6 +3451,7 @@ final class AppModel: ObservableObject {
             pendingRing = nil
             answerRequestedAt = 0
             onAppHiddenAfterCall()
+            if !pr.locked { lockSoon() }
             return
         }
         guard let callId = callKitIds.first(where: { $0.value == uuid })?.key else { return }

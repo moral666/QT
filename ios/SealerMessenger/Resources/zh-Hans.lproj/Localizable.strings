@@ -45,10 +45,15 @@
 "gcall_me" = "我";
 "gcall_name_text" = "没有把你加为联系人的人会看到这个名字。";
 "gcall_name_title" = "你在本次通话中的名字";
+"gcall_not_contact" = "不在你的联系人中";
 "gcall_notice" = "在群组通话中，其他参与者可以看到你的网络地址。";
 "gcall_title" = "群组通话";
 "gcall_video_title" = "群组视频通话";
 "gcall_waiting" = "正在等待其他人加入…";
+"group_invite_from" = "发送者：%1$@";
+"group_invite_members" = "成员：%1$@";
+"group_invite_replaces" = "你已有这个群组。接受后，成员列表将替换为此邀请中的列表。";
+"group_invite_title" = "加入群组“%1$@”的邀请";
 "ios_bio_changed" = "面容 ID、触控 ID或iPhone密码已更改。请使用应用密码，并重新开启快速解锁。";
 "ios_bio_confirm" = "请输入应用密码确认。接下来，iPhone会要求验证面容 ID、触控 ID或iPhone密码。";
 "ios_bio_unavailable" = "不可用：此iPhone未设置密码。";
@@ -56,6 +61,7 @@
 "ios_mic_denied_call" = "没有麦克风权限，无法进行通话。你可以在iPhone设置中开启。";
 "ios_no_image_to_paste" = "没有已复制的图片。";
 "ios_no_image_to_paste_hint" = "在GIF键盘中点击GIF进行复制，然后选择“粘贴图片或GIF”。";
+"ios_no_preview" = "此类文件无法在应用内打开，但可以保存。";
 "ios_open_settings" = "打开设置";
 "ios_paste_image" = "粘贴图片或GIF";
 "ios_quick_unlock" = "面容 ID、触控 ID或iPhone密码";
@@ -74,6 +80,7 @@
 "msg_copied" = "已复制";
 "msg_copy" = "复制消息";
 "msg_copy_link" = "复制链接";
+"photo_community_note" = "因为你有徽章，你的照片也会显示在社区中，不是你联系人的人也能看到。";
 "photo_invalid" = "该图片不能用作头像。";
 "photo_preview_note" = "确定后，72小时内无法再次更换头像。";
 "photo_updated" = "头像已更新";

@@ -46,6 +46,8 @@ data class GroupTile(
     val videoW: Int = 0,
     val videoH: Int = 0,
     val rotation: Int = 0,
+    /** Esta nos meus contactos. Se nao, o quadrado di-lo: o nome foi ele que o escolheu (1.2.0). */
+    val known: Boolean = true,
 )
 
 /**
@@ -106,6 +108,11 @@ class GroupCallController(
     private val isContact: (String) -> Boolean = { false },
     /** O que a chamada a dois deixou, uma so vez. `null`: nao vim de uma chamada a dois. */
     private val takeHandover: () -> CallHandover? = { null },
+    /** Bloqueio da app ativo: o nome nunca aparece nas notificacoes, como nas chamadas a dois. */
+    private val lockEnabled: () -> Boolean = { true },
+    /** A chamada vai sair do ecra (`onEnding`) e ja saiu (`onEnded`), seja qual for o motivo. */
+    private val onEnding: () -> Unit = {},
+    private val onEnded: () -> Unit = {},
 ) {
     private val prefs = app.getSharedPreferences("sealer_group_call", android.content.Context.MODE_PRIVATE)
 
@@ -449,13 +456,13 @@ class GroupCallController(
                         continue
                     }
                     sounds.ringIncoming()
-                    if (!visible()) CallNotify.ringing(app, nameOf(ev.from), sound = false, video = ev.video)
+                    if (!visible()) CallNotify.ringing(app, shownName(nameOf(ev.from)), sound = false, video = ev.video)
                 }
                 is GroupCallEvent.Changed -> refresh(c)
                 is GroupCallEvent.Ended -> {
                     val cur = _ui.value
                     if (cur != null && cur.callId == ev.callId) {
-                        if (ev.reason == GroupCallEndReason.MISSED && !cur.joined) CallNotify.missed(app, cur.title)
+                        if (ev.reason == GroupCallEndReason.MISSED && !cur.joined) CallNotify.missed(app, shownName(cur.title))
                         end()
                     }
                 }
@@ -472,6 +479,9 @@ class GroupCallController(
         routes = h.routes
         route = h.route
     }
+
+    /** O nome para uma notificacao: nenhum com o bloqueio da app ativo. */
+    private fun shownName(name: String): String? = if (lockEnabled()) null else name
 
     /** O que dizer quando nao deu para entrar ou adicionar. */
     private fun joinError(e: Exception): String = when ((e as? QtException.InvalidInput)?.field) {
@@ -494,18 +504,12 @@ class GroupCallController(
         }
     }
 
-    private fun pin(hex: String): ByteArray? {
-        val h = hex.trim()
-        if (h.length != 64) return null
-        return ByteArray(32) { i -> h.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
-    }
-
     /** O microfone, o altifalante, a rede e (com a camara ligada) a camara. */
     private fun startMedia(c: QtClient, callId: String) {
         if (audio != null) return
         val main = Relays.main
-        val mainPin = pin(main.pin) ?: run { Log.w(TAG, "sem a chave do relay"); return }
-        val others = Relays.all.drop(1).mapNotNull { r -> pin(r.pin)?.let { CallRelayInfo(r.name, r.url, it) } }
+        val mainPin = relayKeyBytes(main.pin) ?: run { Log.w(TAG, "sem a chave do relay"); return }
+        val others = Relays.all.drop(1).mapNotNull { r -> relayKeyBytes(r.pin)?.let { CallRelayInfo(r.name, r.url, it) } }
         val a = c.groupCallAudioStart(callId, main.url, mainPin, others)
         audio = a
         a.setNetwork(VideoNet.current(app))
@@ -558,10 +562,11 @@ class GroupCallController(
         val old = g.tiles.associateBy { it.contactId }
         val tiles = parts.map { p ->
             val prev = old[p.contactId]
+            val known = isContact(p.contactId)
             GroupTile(
                 // Nos meus contactos: o nome que lhe dei. Senao: o nome que escolheu para a chamada.
-                p.contactId, if (isContact(p.contactId)) nameOf(p.contactId) else p.name ?: nameOf(p.contactId), p.connected, p.camera,
-                prev?.videoW ?: 0, prev?.videoH ?: 0, prev?.rotation ?: 0,
+                p.contactId, if (known) nameOf(p.contactId) else p.name ?: nameOf(p.contactId), p.connected, p.camera,
+                prev?.videoW ?: 0, prev?.videoH ?: 0, prev?.rotation ?: 0, known,
             )
         }
         _ui.update { it?.copy(tiles = tiles, speaker = a?.speaker(), meSpeaking = a?.meSpeaking() == true) }
@@ -633,6 +638,8 @@ class GroupCallController(
         ringingSystemId = null
         routes = emptyList()
         route = null
+        onEnding()
         _ui.value = null
+        onEnded()
     }
 }

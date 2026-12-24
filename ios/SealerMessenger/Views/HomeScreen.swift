@@ -13,6 +13,8 @@ struct HomeScreen: View {
     let onDeleteConversation: (String) -> Void
     let onDeleteContact: (String) -> Void
     let onDeleteGroup: (String) -> Void
+    let onAcceptGroupInvite: (GroupInvite) -> Void
+    let onDeclineGroupInvite: (GroupInvite) -> Void
     @State private var deleteTarget: DeleteTarget?
     @Environment(\.chat) private var c
 
@@ -22,11 +24,15 @@ struct HomeScreen: View {
             let withHistory = Set(ui.conversations.map(\.contactId))
             let idle = ui.contacts.filter { !withHistory.contains($0.contactId) }
             let idleGroups = ui.groups.filter { !withHistory.contains($0.conversationId) }
-            if ui.conversations.isEmpty && idle.isEmpty && idleGroups.isEmpty {
+            if ui.conversations.isEmpty && idle.isEmpty && idleGroups.isEmpty && ui.groupInvites.isEmpty {
                 EmptyConversations(onMyId: onMyId)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
+                        ForEach(ui.groupInvites) { inv in
+                            GroupInviteCard(ui: ui, invite: inv, onAccept: { onAcceptGroupInvite(inv) },
+                                            onDecline: { onDeclineGroupInvite(inv) })
+                        }
                         let onlineNow = ui.contacts.filter { ui.online.contains($0.contactId) && !ui.blocked.contains($0.contactId) }
                         if !onlineNow.isEmpty { OnlineNowStrip(contacts: onlineNow, onOpen: onOpen) }
                         ForEach(ui.conversations, id: \.contactId) { conv in

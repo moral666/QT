@@ -35,6 +35,7 @@ import uniffi.qt_ffi.AttachmentState
 import uniffi.qt_ffi.ChatMessage
 import uniffi.qt_ffi.ConversationSummary
 import uniffi.qt_ffi.GroupInfo
+import uniffi.qt_ffi.GroupInvite
 import uniffi.qt_ffi.GroupMemberInput
 import uniffi.qt_ffi.QtClient
 import uniffi.qt_ffi.QtException
@@ -169,6 +170,15 @@ data class UiState(
     val fullScreenAsked: Boolean = true,
     /** Texto que nao chegou a ser enviado (conversa, texto): volta a caixa de escrita (0.9.23). */
     val unsentText: Pair<String, String>? = null,
+    /** Grupos que esperam que eu aceite ou recuse (ex.: sai e voltaram a pôr-me) (1.2.0). */
+    val groupInvites: List<GroupInvite> = emptyList(),
+    /**
+     * Bloqueio da app ativo e uma chamada a chegar ao ecra, a mudar para grupo ou acabada agora
+     * (falta so bloquear): entretanto nao se mostra nada das conversas (1.2.0).
+     */
+    val callWaiting: Boolean = false,
+    /** O telemovel tocou mas afinal nao ha chamada valida: o ecra por cima do bloqueio fecha ja. */
+    val ringGone: Boolean = false,
 )
 
 enum class CallPhase { CALLING, RINGING_OUT, INCOMING, ACTIVE, ENDED }
@@ -276,8 +286,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val contactsKey: ByteArray? get() = SealerCore.contactsKey()
     /** Chave do armazenamento a espera do BiometricPrompt para ativar a biometria. */
     @Volatile private var pendingBioKey: ByteArray? = null
-    /** Bloquear quando a chamada acabar (o tempo do bloqueio passou durante ela). */
-    @Volatile private var lockAfterCall = false
+    /**
+     * Tocou com a app bloqueada, sem se saber quem era: a primeira vez que se ler o que chegou
+     * diz se ha mesmo uma chamada ([checkRing]).
+     */
+    @Volatile private var ringUnchecked = false
     /** Quando a app foi para segundo plano (relogio desde o arranque do telemovel). */
     @Volatile private var hiddenAt: Long? = null
     /** Fecha as ligacoes ao relay depois de BACKGROUND_GRACE_MS em segundo plano (ver onAppHidden). */
@@ -332,6 +345,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         ensureSessions = { ids -> qt?.let { c -> ensureSessions(c, ids) } },
         isContact = { cid -> _ui.value.contacts.any { it.contactId == cid } },
         takeHandover = { handover.also { handover = null } ?: currentHandover() },
+        lockEnabled = { _ui.value.lockEnabled },
+        onEnding = { coverForLock() },
+        onEnded = { lockSoon() },
     )
 
     /** O que a chamada a dois deixou para a de grupo, ate o grupo ficar com isso. */
@@ -408,6 +424,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // Este ecra passa a ser o dono do nucleo (um ecra antigo que acabe ja nao o fecha).
         SealerCore.uiOwner = this
         SystemCalls.listener = systemCalls
+        SealerCore.onRingEnded = { coverForLock(); lockSoon() }
         stopNetworkWatch = NetworkWatch.start(app) { onNewNetwork() }
         ImagePrep.cleanCache(app)
         io { openStorage() }
@@ -470,6 +487,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val blocked = client.blockedContacts().toSet()
         val invites = client.pendingIntros().toSet()
         val recoveryOn = has && client.recoveryEnabled()
+        val groupInvites = if (has) runCatching { client.groupInvites() }.getOrDefault(emptyList()) else emptyList()
         _ui.update {
             it.copy(
                 loading = false, hasIdentity = has, relayUrl = url, relayKeyHex = pin,
@@ -494,11 +512,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 premiumUntil = prefs.getLong(PREF_PREMIUM_UNTIL, 0),
                 premium = premiumCached(),
                 contactsUnreadable = contactsBroken,
+                groupInvites = groupInvites,
             )
         }
         syncPresence(client)
         updateReceiving()
-        adoptRinging(client)
+        adoptRinging(client, justOpened = true)
         if (has) startLink()
     }
 
@@ -532,6 +551,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // Imagens decifradas que estavam em memoria para o ecra, e ficheiros abertos noutra app.
         SealerImages.clearMemory()
         AttachmentCache.clear()
+        ImagePrep.cleanAnimated(getApplication<Application>().cacheDir)
         SealerFileProvider.clear()
         pendingPhoto = null
         qt = null
@@ -553,9 +573,40 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun lockNow() {
         if (!_ui.value.lockEnabled || _ui.value.locked) return
         // Durante uma chamada nao se fecha a base de dados (a chamada precisa dela).
-        if (_ui.value.call != null || groupCalls.ui.value != null) return
+        if (inCall()) return
+        lockSession()
+    }
+
+    /** Ha uma chamada no ecra (a dois ou de grupo, a tocar ou atendida) ou a tocar sem ele. */
+    private fun inCall(): Boolean =
+        _ui.value.call != null || groupCalls.ui.value != null || SealerCore.ringing != null
+
+    /** Primeiro o ecra de bloqueio, so depois fechar: as conversas nunca aparecem pelo meio. */
+    private fun lockSession() {
+        _ui.update { it.copy(locked = true, call = null, callWaiting = false) }
         closeSession()
         showLocked()
+    }
+
+    /** Com o bloqueio ativo, tapa as conversas ate se bloquear ou ate a chamada aparecer. */
+    private fun coverForLock() = _ui.update { if (it.lockEnabled && !it.locked) it.copy(callWaiting = true) else it }
+
+    /**
+     * Acabou uma chamada (a dois ou de grupo, atendida ou nao): com o bloqueio ativo, a app
+     * bloqueia. Espera primeiro pelo que estiver a sair ou a chegar (fechar a base de dados a meio
+     * perdia o aviso de "desligou"), com o ecra ja tapado ([coverForLock]).
+     */
+    private fun lockSoon() {
+        if (!_ui.value.lockEnabled || _ui.value.locked) return
+        viewModelScope.launch(Dispatchers.IO) {
+            withTimeoutOrNull(LOCK_WAIT_MS) { SealerCore.receiveLock.withLock { flushLock.withLock { } } }
+            val st = _ui.value
+            if (CallLock.lockAtEnd(st.lockEnabled, st.locked, otherCall = inCall())) {
+                lockSession()
+            } else {
+                _ui.update { it.copy(callWaiting = false) }
+            }
+        }
     }
 
     /**
@@ -571,6 +622,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (authInProgress) return
         hiddenAt = SystemClock.elapsedRealtime()
         synchronized(pauseLock) { visible = false }
+        if (_ui.value.ringGone) _ui.update { it.copy(ringGone = false) }
         updateReceiving()
         // Presenca: "offline" a quem me via online (o seletor de fotos nao conta como sair).
         if (!AutoLockPause.active) io { presenceAnnounce(false) }
@@ -592,7 +644,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Bloqueia em segundo plano quando passa o tempo escolhido (0.9.23). Antes so se via ao
      * voltar a app, e a base de dados e as chaves ficavam em memoria entretanto. Com uma
-     * chamada (no ecra ou a tocar) bloqueia quando ela acabar. O Android pode atrasar este
+     * chamada (no ecra ou a tocar) bloqueia quando ela acabar ([lockSoon]). O Android pode atrasar este
      * relogio com o telemovel a dormir: [onAppVisible] volta a ver ao regressar.
      */
     private fun scheduleAutoLock() {
@@ -606,7 +658,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (visible || authInProgress) return@launch
             val now = _ui.value
             if (!now.lockEnabled || now.locked) return@launch
-            if (now.call != null || SealerCore.ringing != null) { lockAfterCall = true; return@launch }
             lockNow()
         }
     }
@@ -637,9 +688,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (!authInProgress && st.lockEnabled && !st.locked && SystemClock.elapsedRealtime() - t - grace >= st.lockTimeoutMs) {
                 // Com uma chamada (no ecra ou a tocar no segundo plano), fechar a base perdia-a:
                 // bloqueia quando acabar.
-                if (st.call == null && SealerCore.ringing == null) lockNow() else lockAfterCall = true
+                lockNow()
             }
         }
+        // A tocar sem o ecra: ate a chamada passar para aqui, nada das conversas.
+        if (SealerCore.ringing != null) coverForLock()
         resumeLinks()
         // Ligacoes ainda abertas (voltou antes de 30 s): "online" ja. Senao, startLink trata.
         io { if (link != null && !_ui.value.locked) presenceAnnounce(true) }
@@ -658,11 +711,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (_ui.value.locked || !_ui.value.hasIdentity) return@io
             refreshViews(c)
             adoptRinging(c)
-            // O toque do segundo plano ja tinha acabado: bloqueia como devia.
-            if (lockAfterCall && _ui.value.call == null) {
-                lockAfterCall = false
-                lockNow()
-            }
         }
     }
 
@@ -670,7 +718,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun pauseLinks() {
         synchronized(pauseLock) {
             // Voltou ao ecra entretanto; ou bloqueada, sem identidade ou ja fechadas; ou em chamada.
-            if (visible || qt == null || link == null || _ui.value.call != null) return
+            if (visible || qt == null || link == null || _ui.value.call != null || groupCalls.ui.value != null) return
             poller?.cancel()
             poller = null
             transferJob?.cancel()
@@ -703,6 +751,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         try {
             val key = codeAttempt { storageKeys.storageKeyWithCode(code) }
             resetFails()
+            refreshLockedKey()
             openClient(key)
         } catch (e: QtException.Crypto) {
             val wait2 = registerFail()
@@ -737,10 +786,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         try {
             val key = bio.open(cipher)
             resetFails()
+            refreshLockedKey()
             openClient(key)
         } catch (e: Exception) {
             _ui.update { it.copy(unlocking = false, lockMessage = s(R.string.t_nao_foi_possivel_desbloquear_assim_usa)) }
         }
+    }
+
+    /** Passa a chave do bloqueio para a nova, se for preciso. Se falhar, fica como estava. */
+    private fun refreshLockedKey() {
+        runCatching { storageKeys.refreshLockedKey() }
+            .onFailure { Log.w(TAG, "chave do bloqueio: fica a antiga (${it.javaClass.simpleName})") }
     }
 
     /** Erro no BiometricPrompt que o utilizador deve ver (cancelar nao conta). */
@@ -1011,6 +1067,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         refreshPremium(client, bundleLink)
         // Presenca: "online" aos contactos (se a app estiver no ecra).
         if (visible) presenceAnnounce(true)
+        refreshRevokedBadges(client, bundleLink)
+    }
+
+    /** Uma vez por dia, ao ligar: as medalhas retiradas, para deixarem de aparecer (1.2.0). */
+    private suspend fun refreshRevokedBadges(client: QtClient, l: RelayLink) {
+        val now = System.currentTimeMillis()
+        if (!dayPassed(prefs.getLong(PREF_BADGES_CHECKED, 0L), now)) return
+        try {
+            val r = l.request(client.relayRequestBadgeRevoked())
+            prefs.edit().putLong(PREF_BADGES_CHECKED, now).apply()
+            // Sem lista, ou um relay que ainda nao a tem: fica tudo como esta.
+            if (r is RelayResponse.BadgeRevokedList && client.badgeRevokedApply(r.data)) refreshBadges(client)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "medalhas retiradas: ${e.safeMsg()}")
+        }
     }
 
     /** Relays ja tentados nesta sessao por estarem fechados a contas novas. */
@@ -1421,6 +1494,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 syncPresence(client)
                 refreshViews(client)
             }
+            transferKick.trySend(Unit)   // as imagens que ja tinha mandado descarregam agora
             flushOutbox()   // recibos que estavam a espera de saber o endereco deste contacto
         } catch (e: QtException) {
             error(s(R.string.t_public_id_invalido))
@@ -1542,11 +1616,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val l = link ?: run { error(s(R.string.t_sem_ligacao_ao_servidor)); return@io }
         val outcome = try {
-            when (val r = l.request(client.relayRequestReport(publicId, messageIds, reason))) {
-                is RelayResponse.Ack -> null
-                is RelayResponse.Error ->
-                    if (r.reason == RELAY_UNKNOWN_REQUEST) s(R.string.t_o_servidor_ainda_nao_tem_esta) else s(R.string.t_o_servidor_respondeu, r.reason)
-                else -> s(R.string.t_resposta_inesperada_do_servidor)
+            // O ID ainda nao foi confirmado com as chaves do relay: confirma-se primeiro (1.2.0).
+            val known = client.publicIdConfirmed(publicId) || PublicIds.confirm(client, l, publicId) == PublicIds.Result.OK
+            if (!known) {
+                s(R.string.report_failed)
+            } else {
+                when (val r = l.request(client.relayRequestReport(publicId, messageIds, reason))) {
+                    is RelayResponse.Ack -> null
+                    is RelayResponse.Error ->
+                        if (r.reason == RELAY_UNKNOWN_REQUEST) s(R.string.t_o_servidor_ainda_nao_tem_esta) else s(R.string.t_o_servidor_respondeu, r.reason)
+                    else -> s(R.string.t_resposta_inesperada_do_servidor)
+                }
             }
         } catch (e: QtException) {
             Log.w("SealerRelay", "denuncia: ${e.safeMsg()}")
@@ -1727,7 +1807,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val l = link ?: run { error(s(R.string.t_sem_ligacao_ao_servidor)); return@io }
         _ui.update { it.copy(recoveryBusy = true) }
         try {
-            val r = l.request(client.relayRequestBackupDelete())
+            var r = l.request(client.relayRequestBackupDeleteSigned())
+            // Um relay antigo nao conhece o pedido assinado: o de antes (1.2.0).
+            if (r is RelayResponse.Error) r = l.request(client.relayRequestBackupDelete())
             if (r !is RelayResponse.Ack) throw IllegalStateException(r.describe())
             client.recoveryDisable()
             _ui.update { it.copy(recoveryOn = false, recoveryWords = null, recoveryBusy = false) }
@@ -1855,6 +1937,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         try {
             client.unblockContact(contactId)
             _ui.update { it.copy(blocked = it.blocked - contactId) }
+            refreshViews(client)
+            transferKick.trySend(Unit)
             scheduleBackup()
         } catch (e: Exception) {
             error(s(R.string.t_nao_foi_possivel_desbloquear_2, e.safeMsg()))
@@ -1877,6 +1961,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             scheduleBackup()
             syncPresence(client)
             refreshViews(client)
+            transferKick.trySend(Unit)   // as imagens que vinham no convite descarregam agora
             flushOutbox()   // recibos que estavam a espera de saber o endereco deste contacto
         } catch (e: Exception) {
             error(s(R.string.t_nao_foi_possivel_aceitar_o_convite, e.safeMsg()))
@@ -2006,6 +2091,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val window = if (cid != null) client.messagesPage(cid, null, n.toUInt()) else null
         val invites = client.pendingIntros().toSet()
         val groups = client.groups()
+        val groupInvites = runCatching { client.groupInvites() }.getOrDefault(emptyList())
         val online = client.presenceOnline().toSet()
         // Quem anunciou que tem video chega como mensagem: o botao da videochamada aparece.
         val video = runCatching { client.callVideoContacts().toSet() }.getOrDefault(emptySet())
@@ -2015,6 +2101,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 invites = invites,
                 groups = groups,
+                groupInvites = groupInvites,
                 online = online,
                 videoContacts = video,
                 conversations = conversations,
@@ -2186,6 +2273,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) {
             error(s(R.string.t_nao_foi_possivel_mudar_o_grupo, e.safeMsg()))
         }
+    }
+
+    /**
+     * ACEITAR um convite de grupo (1.2.0): quem saiu volta, com a lista de membros do convite.
+     * Se ja la estou, a lista troca pela do convite.
+     */
+    fun acceptGroupInvite(inv: GroupInvite) = io {
+        val client = qt ?: return@io
+        try {
+            val g = client.groupAccept(inv.groupId, inv.fromContact)
+            ensureSessions(client, client.groupMembersNeedingSession(g.groupId))
+            refreshViews(client)
+            transferKick.trySend(Unit)   // anexos do grupo que esperavam por isto
+            flushOutbox()
+        } catch (e: QtException) {
+            refreshViews(client)
+            error(s(R.string.t_este_convite_ja_nao_esta_disponivel))
+        }
+    }
+
+    /** RECUSAR um convite de grupo. Quem convidou nao e avisado. */
+    fun declineGroupInvite(inv: GroupInvite) = io {
+        val client = qt ?: return@io
+        client.groupDecline(inv.groupId, inv.fromContact)
+        refreshViews(client)
     }
 
     /** SAIR DO GRUPO: os outros sao avisados; a conversa fica ate ser apagada. */
@@ -2557,13 +2669,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val members by lazy {
             client.groups().flatMap { it.members }.associate { it.contactId to it.publicId }
         }
+        PublicIds.confirmWaiting(client, l, _ui.value.contacts)
         for (item in client.outbox()) {
             // O relay identifica caixas pela chave de assinatura (do Public ID do contacto).
             val relayId = item.relayId   // aviso "sessao terminada" a quem ja nao esta nos contactos
                 ?: _ui.value.contacts.firstOrNull { it.contactId == item.contactId }?.relayId
                 ?: members[item.contactId]?.let { runCatching { relayIdOfPublicId(it) }.getOrNull() }
                 ?: continue
-            val req = client.relayRequestSendItem(relayId, item)   // recibos/presenca: sem campainha
+            val req = try {
+                client.relayRequestSendItem(relayId, item)   // recibos/presenca: sem campainha
+            } catch (e: QtException) {
+                if (PublicIds.isUnconfirmed(e)) continue   // esta espera; as outras seguem
+                throw e
+            }
             val r = try {
                 l.request(req)
             } catch (e: CancellationException) {
@@ -2712,11 +2830,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         try {
             if (first == null) flushOutbox()
             var received = false
+            var read = first != null   // o relay respondeu com o que havia
             var updated = false   // foto, badge, presenca, reacao ou grupo: algo alem de mensagens
             var pending = first
             for (page in 0 until MAX_PAGES) {
                 val msgs = pending ?: (l.request(client.relayRequestFetch()) as? RelayResponse.Messages)?.messages ?: break
                 pending = null
+                read = true
                 if (msgs.isEmpty()) break
                 val ackIds = mutableListOf<ULong>()
                 var gotPage = false
@@ -2756,6 +2876,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             restartSessions(client)
             handleCallEvents(client)
             groupCalls.onEvents(client)
+            if (read) checkRing()
             if (received) {
                 // Fotos e badges recebidos (Updated) ja; por mensagens novas (contactos com sessao
                 // nova), no maximo de minuto a minuto. Antes relia as fotos e os badges de todos os
@@ -2782,12 +2903,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- chamadas de voz
 
-    private fun pinBytes(pinHex: String): ByteArray? {
-        val hex = pinHex.trim()
-        if (hex.length != 64) return null
-        return ByteArray(32) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
-    }
-
     /**
      * Arranca o motor de audio e entra ja na sala do relay das chamadas (enquanto toca).
      * Federacao (fase 4): os dois telemoveis usam o relay das chamadas de quem liga (vem na
@@ -2796,7 +2911,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun startCallAudio(client: QtClient, callId: String) {
         if (callAudio != null) return
         val r = Relays.forCall(prefs, runCatching { client.callRelay(callId) }.getOrNull())
-        val pin = pinBytes(r.pin) ?: run { Log.w(TAG, "chamada: sem a chave do relay"); return }
+        val pin = relayKeyBytes(r.pin) ?: run { Log.w(TAG, "chamada: sem a chave do relay"); return }
         callAudio = client.callAudioStart(callId, r.url, pin)
     }
 
@@ -3020,20 +3135,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val c = _ui.value.call ?: return
         stopCallMedia(how)
         _ui.update { it.copy(call = c.copy(phase = CallPhase.ENDED, endText = text), answerNow = null) }
-        // O bloqueio automatico que ficou adiado por causa da chamada.
-        if (lockAfterCall) {
-            lockAfterCall = false
-            viewModelScope.launch {
-                delay(ENDED_SHOW_MS + 300L)   // depois de o ecra "Chamada terminada" sair
-                if (_ui.value.call == null) lockNow()
-            }
-        }
         viewModelScope.launch {
             delay(ENDED_SHOW_MS)
             _ui.update { u ->
                 val cur = u.call
-                if (cur != null && cur.callId == c.callId && cur.phase == CallPhase.ENDED) u.copy(call = null) else u
+                // Com o bloqueio ativo, o ecra "Chamada terminada" da lugar ao bloqueio.
+                if (cur != null && cur.callId == c.callId && cur.phase == CallPhase.ENDED) u.copy(call = null, callWaiting = u.lockEnabled) else u
             }
+            if (_ui.value.call == null) lockSoon()
         }
     }
 
@@ -3063,7 +3172,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_ui.value.call == null) return
         handover = currentHandover()
         stopCallMedia(CallEnd.LOCAL, forGroup = true)
-        _ui.update { it.copy(call = null, answerNow = null) }
+        _ui.update { it.copy(call = null, answerNow = null, callWaiting = it.lockEnabled) }
         // Se a chamada de grupo nao chegar a arrancar, o servico e a chamada no sistema saem aqui.
         viewModelScope.launch {
             delay(HANDOVER_WAIT_MS)
@@ -3072,6 +3181,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (groupCalls.ui.value != null || _ui.value.call != null) return@launch
             CallService.stop(getApplication())
             h.systemId?.let { SystemCalls.end(it, CallEnd.LOCAL) }
+            lockSoon()
         }
     }
 
@@ -3094,21 +3204,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Uma chamada a tocar no segundo plano (app fechada, ver SealerCore) passa para o ecra.
      * Com o bloqueio da app nao se sabia qual era: aparece quando chegar a oferta (pollOnce).
+     * `justOpened`: o codigo acabou de ser escrito (sem chamada valida, nao se pede outra vez).
      */
-    private fun adoptRinging(client: QtClient) {
+    private fun adoptRinging(client: QtClient, justOpened: Boolean = false) {
         // Ainda a mostrar outra chamada (que nao acabou): o toque fica no segundo plano.
         val shown = _ui.value.call
         if (shown != null && shown.phase != CallPhase.ENDED) return
         val r = SealerCore.takeRinging(getApplication()) ?: return
+        _ui.update { it.copy(ringGone = false) }
+        fun gone() {
+            _ui.update { it.copy(ringGone = true, callWaiting = it.callWaiting && !justOpened) }
+            if (!justOpened) lockSoon()
+        }
         if (r.group) {
             groupCalls.adoptRinging(client, r)
+            if (groupCalls.ui.value == null) gone()
             return
         }
-        val id = r.callId ?: return
+        val id = r.callId ?: run { ringUnchecked = true; return }
         // Entretanto acabou (desligou, ou passou o tempo): fica so como perdida.
         if (runCatching { client.callCurrent() }.getOrNull() != id) {
             SealerCore.clearAnswer()
             SystemCalls.end(r.sysKey, CallEnd.MISSED)
+            gone()
             return
         }
         // Nome: o do segundo plano, ou o dos contactos (com o bloqueio da app ele nao o sabia).
@@ -3123,6 +3241,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { startCallAudio(client, id) }
         ensureCallTicker()
         checkAutoAnswer()
+    }
+
+    /**
+     * Tocou com a app bloqueada e ja se leu tudo o que chegou: sem chamada valida (cancelada, de um
+     * bloqueado ou de quem nao e contacto), acaba ja o que restava do toque (1.2.0).
+     */
+    private fun checkRing() {
+        if (!ringUnchecked) return
+        ringUnchecked = false
+        if (_ui.value.call != null || groupCalls.ui.value != null) return
+        SealerCore.clearAnswer()
+        SystemCalls.endUnbound()
+        _ui.update { it.copy(ringGone = true) }
     }
 
     /** "Atender" na notificacao (a Activity abriu com essa acao). */
@@ -3496,6 +3627,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         stopNetworkWatch = null
         val owner = SealerCore.uiOwner === this
         if (owner) SealerCore.uiOwner = null
+        if (owner) SealerCore.onRingEnded = null
         if (SystemCalls.listener === systemCalls) SystemCalls.listener = null
         // Chamada a meio: o outro lado e avisado ("desligou") antes de fechar o nucleo.
         val c = _ui.value.call
@@ -3518,6 +3650,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val COMMUNITY_PHOTOS_PER_REQUEST = 20
         private const val COMMUNITY_MAX_ROUNDS = 60
         private const val PREF_LOCK_PENDING = "lock_pending"
+        /** Ultima vez que se perguntou pelas medalhas retiradas (hora do telemovel). */
+        private const val PREF_BADGES_CHECKED = "badges_checked"
+        /** Fim de uma chamada: quanto se espera pelos envios a meio antes de bloquear. */
+        private const val LOCK_WAIT_MS = 5_000L
         private const val PREF_PREMIUM_ACTIVE = "premium_active"
         private const val PREMIUM_TIMEOUT_MS = 4_000L
         private const val PREF_PREMIUM_UNTIL = "premium_until"

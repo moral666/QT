@@ -16,6 +16,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
+import uniffi.qt_ffi.FfiException
 import uniffi.qt_ffi.NoiseSession
 import uniffi.qt_ffi.QtClient
 import uniffi.qt_ffi.RelayResponse
@@ -45,7 +46,7 @@ class PermanentRelayException(msg: String) : Exception(msg)
 class RelayLink(
     private val qt: QtClient,
     private val url: String,
-    /** Chave publica estatica Noise do relay (hex), impressa no arranque do `relay_server`. Opcional. */
+    /** Chave publica estatica Noise do relay (hex), impressa no arranque do `relay_server`. Sem ela nao se liga. */
     private val pinnedRelayKeyHex: String?,
 ) {
     /** Para ligar e para escrever na ligacao: cifrar e enviar tem de ser pela mesma ordem. */
@@ -233,7 +234,10 @@ class RelayLink(
             throw PermanentRelayException("URL do relay recusado: usa wss:// (ws:// so na build debug)")
         }
         val started = android.os.SystemClock.elapsedRealtime()
-        val noise = qt.relayNoiseSession()
+        // O pin e obrigatorio em todas as builds: sem ele nao se liga (0.9.23; tambem na debug desde a 0.9.53).
+        val pin = relayKeyBytes(pinnedRelayKeyHex) ?: throw PermanentRelayException("falta a chave do relay (pin)")
+        // O nucleo so continua com este relay (1.2.0): com outra chave, o handshake para a meio.
+        val noise = qt.relayNoiseSession(pin)
         val inbox = Channel<ByteArray>(Channel.UNLIMITED)
         val c = Conn(noise, inbox)
         val listener = object : WebSocketListener() {
@@ -255,14 +259,19 @@ class RelayLink(
             withTimeout(HANDSHAKE_MS) {
                 while (!noise.isFinished()) {
                     send(ws, noise.writeStep())
-                    if (!noise.isFinished()) noise.readStep(inbox.receive())
+                    if (!noise.isFinished()) {
+                        val frame = inbox.receive()
+                        try {
+                            noise.readStep(frame)
+                        } catch (e: FfiException) {
+                            // Outra chave (possivel intermediario): aborta SEM repetir.
+                            throw PermanentRelayException("chave do relay diferente da esperada (possivel intermediario)")
+                        }
+                    }
                 }
             }
-            // Pinning: se a chave do relay nao for a esperada, aborta SEM repetir (possivel MITM)
-            val pin = pinnedRelayKeyHex?.trim()?.lowercase().orEmpty()
-            // O pin e obrigatorio em todas as builds: sem ele nao se liga (0.9.23; tambem na debug desde a 0.9.53).
-            if (pin.isEmpty()) throw PermanentRelayException("falta a chave do relay (pin)")
-            if (pin.isNotEmpty() && noise.remoteStaticPublicKey().toHex() != pin) {
+            // Pinning: confirma no fim o que o nucleo ja verificou (defesa em profundidade).
+            if (!noise.remoteStaticPublicKey().contentEquals(pin)) {
                 throw PermanentRelayException("chave do relay diferente da esperada (possivel intermediario)")
             }
             // Autenticacao ligada a esta sessao Noise
@@ -319,6 +328,13 @@ class RelayLink(
         /** Etiqueta dos registos (adb logcat -s SealerRelay). Nunca regista conteudo nem chaves. */
         private const val TAG = "SealerRelay"
     }
+}
+
+/** A chave publica de um relay (64 digitos hexadecimais) em bytes; `null` se nao for uma. */
+fun relayKeyBytes(hex: String?): ByteArray? {
+    val h = hex?.trim() ?: return null
+    if (h.length != 64 || h.any { Character.digit(it, 16) < 0 || it.code > 127 }) return null
+    return ByteArray(32) { i -> h.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
 }
 
 fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }

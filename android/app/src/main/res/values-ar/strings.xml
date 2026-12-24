@@ -438,4 +438,11 @@
     <string name="gcall_me">أنا</string>
     <string name="gcall_name_title">اسمك في هذه المكالمة</string>
     <string name="gcall_name_text">من ليس لديك في جهات اتصاله سيرى هذا الاسم.</string>
+    <!-- 1.2.0 -->
+    <string name="group_invite_title">دعوة إلى المجموعة «%1$s»</string>
+    <string name="group_invite_from">أرسلها %1$s</string>
+    <string name="group_invite_members">الأعضاء: %1$s</string>
+    <string name="group_invite_replaces">لديك هذه المجموعة بالفعل. عند القبول، تُستبدل قائمة الأعضاء بقائمة هذه الدعوة.</string>
+    <string name="gcall_not_contact">ليس في جهات اتصالك</string>
+    <string name="photo_community_note">لأن لديك شارة، تظهر صورتك أيضًا في المجتمع، حيث يراها من ليسوا في جهات اتصالك.</string>
 </resources>

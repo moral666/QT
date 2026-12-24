@@ -37,7 +37,8 @@ class KeystoreUnavailableException(message: String, cause: Throwable? = null) : 
 class KeystoreBox(
     private val alias: String = DEFAULT_ALIAS,
     /**
-     * `true` (antiga): a chave so funciona com o ecra desbloqueado. `false`: funciona tambem
+     * `true`: a chave so funciona com o ecra desbloqueado (as novas, so a partir do Android 15: ver
+     * [requiresUnlocked]). `false`: funciona tambem
      * com o telemovel bloqueado (depois do primeiro desbloqueio desde que ligou), para a app
      * receber chamadas e mensagens em segundo plano (fase 4b das chamadas, ver nota no fim).
      */
@@ -48,11 +49,22 @@ class KeystoreBox(
         const val DEFAULT_ALIAS = "qt_wrap_key_v1"
         /** Chave para o segundo plano (sem `setUnlockedDeviceRequired`), desde a app 0.9.6. */
         const val BACKGROUND_ALIAS = "qt_wrap_key_bg_v1"
+        /** Chave do bloqueio da app desde a 1.2.0 (a antiga, `DEFAULT_ALIAS`, fica so para abrir). */
+        const val LOCK_ALIAS = "qt_wrap_key_v2"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val IV_LEN = 12
         private const val TAG_BITS = 128
         private val lock = Any()
+
+        /**
+         * Exigir o ecra desbloqueado na chave? So a partir do Android 15: ate ao 14 o sistema pode
+         * apagar essas chaves (ex.: ao tirar o bloqueio do telemovel) e perdia-se tudo.
+         */
+        fun requiresUnlocked(sdk: Int, wanted: Boolean): Boolean = wanted && sdk >= 35
+
+        /** Android 9 a 14: a chave antiga tem essa exigencia e passa-se para a nova. */
+        fun oldKeyAtRisk(sdk: Int): Boolean = sdk in 28..34
     }
 
     private fun keyStore(): KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -84,7 +96,7 @@ class KeystoreBox(
             .apply {
                 if (Build.VERSION.SDK_INT >= 28) {
                     // So utilizavel com o ecra desbloqueado (ver nota no fim do ficheiro).
-                    if (unlockedDeviceRequired) setUnlockedDeviceRequired(true)
+                    if (requiresUnlocked(Build.VERSION.SDK_INT, unlockedDeviceRequired)) setUnlockedDeviceRequired(true)
                     if (strongBox) setIsStrongBoxBacked(true)
                 }
             }
@@ -149,6 +161,8 @@ class AppLockedException : Exception("a app esta bloqueada")
  * Formato v3 (desde a 0.9.6): "QTK3" || IV(12) || ct || tag, cifrado por `bgBox` (chave do
  * Keystore que funciona com o telemovel bloqueado, para tocar chamadas com a app fechada).
  * Com o bloqueio da app ativo ("QTL1"), a chave continua a precisar do codigo.
+ * O bloqueio tem dois formatos: "QTL2" (desde a 1.2.0, cifrado por `lockBox`) e "QTL1" (por
+ * `box`), que continua a abrir e passa a "QTL2" ao desbloquear ([refreshLockedKey]).
  * Formato v2: "QTK2", cifrado por `box` (so com o ecra desbloqueado): passa a v3 da primeira
  * vez que abre. Ficheiros v1 (sem cabecalho, sem AAD) tambem sao migrados.
  *
@@ -160,12 +174,15 @@ class StorageKeyProvider(
     private val box: KeystoreBox,
     private val bgBox: KeystoreBox,
     private val dbFile: File? = null,
+    private val lockBox: KeystoreBox = KeystoreBox(KeystoreBox.LOCK_ALIAS),
 ) {
     private companion object {
         val MAGIC = byteArrayOf('Q'.code.toByte(), 'T'.code.toByte(), 'K'.code.toByte(), '2'.code.toByte())
         val MAGIC3 = byteArrayOf('Q'.code.toByte(), 'T'.code.toByte(), 'K'.code.toByte(), '3'.code.toByte())
         /** Bloqueio ativo: "QTL1" || Keystore( Rust app_lock_wrap(codigo, chave) ). */
         val MAGIC_LOCKED = byteArrayOf('Q'.code.toByte(), 'T'.code.toByte(), 'L'.code.toByte(), '1'.code.toByte())
+        /** O mesmo, com a chave do Keystore `lockBox` (desde a 1.2.0). */
+        val MAGIC_LOCKED2 = byteArrayOf('Q'.code.toByte(), 'T'.code.toByte(), 'L'.code.toByte(), '2'.code.toByte())
         const val KEY_LEN = 32
         val lock = Any()
     }
@@ -177,13 +194,61 @@ class StorageKeyProvider(
     private fun startsWith(blob: ByteArray, magic: ByteArray): Boolean =
         blob.size > magic.size && blob.copyOfRange(0, magic.size).contentEquals(magic)
 
+    private fun isLocked(blob: ByteArray): Boolean = startsWith(blob, MAGIC_LOCKED) || startsWith(blob, MAGIC_LOCKED2)
+
+    /** Tira a camada do Keystore de um ficheiro com bloqueio (o que fica ainda precisa do codigo). */
+    private fun openLocked(blob: ByteArray): ByteArray {
+        val b = if (startsWith(blob, MAGIC_LOCKED2)) lockBox else box
+        return b.open(blob.copyOfRange(MAGIC_LOCKED.size, blob.size), lockedAad)
+    }
+
+    /**
+     * Passa o ficheiro do bloqueio da chave antiga do Keystore para a nova, nos Android em que a
+     * antiga corre o risco de ser apagada pelo sistema. Chamar com a app acabada de desbloquear.
+     * So troca o ficheiro depois de confirmar que o novo abre e da o mesmo; se algo falhar fica o
+     * antigo, e a chave antiga nunca e apagada: nao ha momento nenhum em que se possa perder a chave.
+     */
+    fun refreshLockedKey() {
+        if (!KeystoreBox.oldKeyAtRisk(Build.VERSION.SDK_INT)) return
+        synchronized(lock) {
+            val old = readBlob()
+            if (!startsWith(old, MAGIC_LOCKED)) return
+            val inner = openLocked(old)
+            try {
+                val fresh = MAGIC_LOCKED2 + lockBox.seal(inner, lockedAad)
+                if (!opensTo(fresh, inner)) return
+                writeRaw(fresh)
+                if (!opensTo(runCatching { file.readFully() }.getOrDefault(ByteArray(0)), inner)) writeRaw(old)
+            } finally {
+                inner.fill(0)
+            }
+        }
+    }
+
+    private fun opensTo(blob: ByteArray, inner: ByteArray): Boolean = runCatching {
+        val back = openLocked(blob)
+        MessageDigest.isEqual(back, inner).also { back.fill(0) }
+    }.getOrDefault(false)
+
+    /** Escrita atomica: ou fica o ficheiro novo inteiro, ou o anterior. */
+    private fun writeRaw(blob: ByteArray) {
+        val out = file.startWrite()
+        try {
+            out.write(blob)
+            file.finishWrite(out)
+        } catch (e: Exception) {
+            file.failWrite(out)
+            throw e
+        }
+    }
+
     private fun readBlob(): ByteArray = try { file.readFully() } catch (e: Exception) {
         throw StorageKeyUnavailableException("nao foi possivel ler o ficheiro da chave", e)
     }
 
     /** `true` se o bloqueio da app (codigo) esta ativo. */
     fun lockEnabled(): Boolean = synchronized(lock) {
-        file.baseFile.exists() && runCatching { startsWith(file.readFully(), MAGIC_LOCKED) }.getOrDefault(false)
+        file.baseFile.exists() && runCatching { isLocked(file.readFully()) }.getOrDefault(false)
     }
 
     /**
@@ -192,9 +257,9 @@ class StorageKeyProvider(
      */
     fun storageKeyWithCode(code: String): ByteArray = synchronized(lock) {
         val blob = readBlob()
-        if (!startsWith(blob, MAGIC_LOCKED)) throw StorageKeyUnavailableException("o bloqueio nao esta ativo")
+        if (!isLocked(blob)) throw StorageKeyUnavailableException("o bloqueio nao esta ativo")
         val inner = try {
-            box.open(blob.copyOfRange(MAGIC_LOCKED.size, blob.size), lockedAad)
+            openLocked(blob)
         } catch (e: AEADBadTagException) {
             throw StorageKeyUnavailableException("ficheiro da chave corrompido ou de outro aparelho", e)
         } catch (e: KeystoreUnavailableException) {
@@ -269,15 +334,7 @@ class StorageKeyProvider(
     }
 
     private fun writeLocked(lockBlob: ByteArray) {
-        val out = file.startWrite()
-        try {
-            out.write(MAGIC_LOCKED)
-            out.write(box.seal(lockBlob, lockedAad))
-            file.finishWrite(out)
-        } catch (e: Exception) {
-            file.failWrite(out)
-            throw e
-        }
+        writeRaw(MAGIC_LOCKED2 + lockBox.seal(lockBlob, lockedAad))
     }
 
     /**
@@ -287,7 +344,7 @@ class StorageKeyProvider(
     fun storageKey(): ByteArray = synchronized(lock) {
         if (!file.baseFile.exists()) return createNew()
         val blob = readBlob()
-        if (startsWith(blob, MAGIC_LOCKED)) throw AppLockedException()
+        if (isLocked(blob)) throw AppLockedException()
         try {
             if (startsWith(blob, MAGIC3)) {
                 bgBox.open(blob.copyOfRange(MAGIC3.size, blob.size), aad).also { checkLen(it) }
@@ -379,5 +436,8 @@ class StorageKeyProvider(
  * do primeiro desbloqueio desde que ligou (antes disso os ficheiros da app nem estao
  * acessiveis). Continua presa ao hardware do telemovel e nunca sai dele. Quem quiser a
  * protecao antiga usa o bloqueio da app (codigo): com ele ativo nada abre sem o codigo.
- * O ficheiro do bloqueio ("QTL1") continua com a chave antiga.
+ *
+ * Desde a 1.2.0 essa exigencia so existe a partir do Android 15, na chave do bloqueio
+ * (`LOCK_ALIAS`): do 12 ao 14 o sistema podia apagar a chave ao tirar o bloqueio do telemovel.
+ * O ficheiro antigo do bloqueio ("QTL1") passa para a chave nova ao desbloquear.
  */

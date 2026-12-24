@@ -449,6 +449,10 @@ struct ProfilePhotoSheet: View {
                 }
                 .accessibilityLabel(s("t_a_tua_foto"))
                 Text(s("t_so_os_teus_contactos_a_veem")).font(.sBodySmall).multilineTextAlignment(.center).foregroundStyle(c.onSurfaceVariant)
+                // Quem tem medalha aparece na Comunidade, com a foto (1.2.0).
+                if Badges.inCommunity(ui.myBadge) {
+                    Text(s("photo_community_note")).font(.sBodySmall).multilineTextAlignment(.center)
+                }
                 let canChange = ui.photoNextChangeMs <= 0
                 if !canChange {
                     Text(s("t_proxima_mudanca", waitText(ui.photoNextChangeMs))).font(.sBodySmall).multilineTextAlignment(.center)

@@ -288,7 +288,7 @@ private fun PeerTile(
         } else {
             Box(Modifier.align(Alignment.Center).alpha(if (t.connected) 1f else 0.5f)) { Avatar(t.name, t.contactId, sizeDp = 64) }
         }
-        TileLabel(t.name, camera = t.camera, Modifier.align(Alignment.BottomCenter))
+        TileLabel(t.name, camera = t.camera, Modifier.align(Alignment.BottomCenter), stranger = !t.known)
     }
 }
 
@@ -312,18 +312,26 @@ private fun SelfTile(g: GroupCallUi, myName: String, myId: String, onPreview: (S
 }
 
 @Composable
-private fun TileLabel(name: String, camera: Boolean, modifier: Modifier, muted: Boolean = false) {
-    Row(
+private fun TileLabel(name: String, camera: Boolean, modifier: Modifier, muted: Boolean = false, stranger: Boolean = false) {
+    Column(
         modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x99000000)))).padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(
-            if (camera) VideoCallIcon else if (muted) MicOffIcon else MicIcon,
-            contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp),
-        )
-        Spacer(Modifier.width(6.dp))
-        Text(name.uppercase(), style = MaterialTheme.typography.labelLarge, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                if (camera) VideoCallIcon else if (muted) MicOffIcon else MicIcon,
+                contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(name.uppercase(), style = MaterialTheme.typography.labelLarge, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        // Nao esta nos meus contactos: o nome foi ele que o escolheu para a chamada (1.2.0).
+        if (stranger) {
+            Text(
+                s(R.string.gcall_not_contact), style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFD28A),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

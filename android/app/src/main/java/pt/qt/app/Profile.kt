@@ -221,6 +221,13 @@ fun ProfilePhotoDialog(
                     style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                // Quem tem medalha aparece na Comunidade, com a foto (1.2.0).
+                if (Badges.inCommunity(ui.myBadge)) {
+                    Text(
+                        s(R.string.photo_community_note),
+                        style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
+                    )
+                }
                 if (!canChange) {
                     Text(
                         s(R.string.t_proxima_mudanca, waitText(ui.photoNextChangeMs)),

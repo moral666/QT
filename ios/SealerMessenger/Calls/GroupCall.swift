@@ -60,6 +60,8 @@ struct GroupTile: Equatable {
     let connected: Bool
     let camera: Bool
     var rotation: UInt32 = 0
+    /// Esta nos meus contactos. Se nao, o quadrado di-lo: o nome foi ele que o escolheu (1.2.0).
+    var known = true
 }
 
 /// O que a chamada a dois deixa para a de grupo: o microfone e a saida do som ficam como estavam,
@@ -121,6 +123,9 @@ final class GroupCallModel: ObservableObject {
     private var consumeAnswer: () -> Bool = { false }
     /// O nome a mostrar no CallKit (com o bloqueio da app, nenhum).
     private var callKitName: (String) -> String = { _ in "" }
+    /// A chamada vai sair do ecra (`onEnding`) e ja saiu (`onEnded`), seja qual for o motivo.
+    private var onEnding: () -> Void = {}
+    private var onEnded: () -> Void = {}
 
     /// O nome que escolhi para as chamadas de grupo (0.9.67; na base cifrada desde a 0.9.74).
     var myName: String {
@@ -167,8 +172,12 @@ final class GroupCallModel: ObservableObject {
         takeHandover: @escaping () -> CallHandover? = { nil },
         takePendingRing: @escaping () -> UUID? = { nil },
         consumeAnswer: @escaping () -> Bool = { false },
-        callKitName: @escaping (String) -> String = { _ in "" }
+        callKitName: @escaping (String) -> String = { _ in "" },
+        onEnding: @escaping () -> Void = {},
+        onEnded: @escaping () -> Void = {}
     ) {
+        self.onEnding = onEnding
+        self.onEnded = onEnded
         self.ensureSessions = ensureSessions
         self.isContact = isContact
         self.takeHandover = takeHandover
@@ -475,26 +484,12 @@ final class GroupCallModel: ObservableObject {
         return s("t_erro", safeMessage(error))
     }
 
-    private func pin(_ hex: String) -> Data? {
-        let h = hex.trimmingCharacters(in: .whitespaces)
-        guard h.count == 64 else { return nil }
-        var out = Data(capacity: 32)
-        var i = h.startIndex
-        while i < h.endIndex {
-            let j = h.index(i, offsetBy: 2)
-            guard let b = UInt8(h[i..<j], radix: 16) else { return nil }
-            out.append(b)
-            i = j
-        }
-        return out
-    }
-
     /// O microfone, o altifalante, a rede e (com a camara ligada) a camara.
     private func startMedia(_ c: QtClient, _ callId: String) {
         guard audio == nil else { return }
         let main = Relays.main
-        guard let mainPin = pin(main.pin) else { return }
-        let others = Relays.all.dropFirst().compactMap { r in pin(r.pin).map { CallRelayInfo(name: r.name, url: r.url, publicKey: $0) } }
+        guard let mainPin = relayKeyData(main.pin) else { return }
+        let others = Relays.all.dropFirst().compactMap { r in relayKeyData(r.pin).map { CallRelayInfo(name: r.name, url: r.url, publicKey: $0) } }
         guard let a = try? c.groupCallAudioStart(callId: callId, relayUrl: main.url, relayPublicKey: mainPin, otherRelays: Array(others)) else {
             onError(s("t_erro", "audio"))
             return
@@ -587,11 +582,12 @@ final class GroupCallModel: ObservableObject {
         let id = g.callId
         let parts = (try? await background { try c.groupCallParticipants(callId: id) }) ?? []
         let old = Dictionary(uniqueKeysWithValues: g.tiles.map { ($0.contactId, $0) })
-        let tiles = parts.map { p in
+        let tiles = parts.map { p -> GroupTile in
+            let known = isContact(p.contactId)
             // Nos meus contactos: o nome que lhe dei. Senao: o nome que escolheu para a chamada.
-            GroupTile(contactId: p.contactId, name: isContact(p.contactId) ? nameOf(p.contactId) : (p.name ?? nameOf(p.contactId)),
-                      connected: p.connected, camera: p.camera,
-                      rotation: old[p.contactId]?.rotation ?? 0)
+            return GroupTile(contactId: p.contactId, name: known ? nameOf(p.contactId) : (p.name ?? nameOf(p.contactId)),
+                             connected: p.connected, camera: p.camera,
+                             rotation: old[p.contactId]?.rotation ?? 0, known: known)
         }
         ui?.tiles = tiles
         ui?.speaker = audio?.speaker()
@@ -660,6 +656,8 @@ final class GroupCallModel: ObservableObject {
         systemEnded = false
         rangViaCallKit = false
         audioActive = false
+        onEnding()
         ui = nil
+        onEnded()
     }
 }

@@ -45,10 +45,15 @@
 "gcall_me" = "Ich";
 "gcall_name_text" = "Wer dich nicht in den Kontakten hat, sieht diesen Namen.";
 "gcall_name_title" = "Dein Name in diesem Anruf";
+"gcall_not_contact" = "Nicht in deinen Kontakten";
 "gcall_notice" = "Bei Gruppenanrufen ist deine Netzwerkadresse für die anderen Teilnehmer sichtbar.";
 "gcall_title" = "Gruppenanruf";
 "gcall_video_title" = "Gruppen-Videoanruf";
 "gcall_waiting" = "Warten, bis andere beitreten…";
+"group_invite_from" = "Gesendet von %1$@";
+"group_invite_members" = "Mitglieder: %1$@";
+"group_invite_replaces" = "Du hast diese Gruppe bereits. Wenn du annimmst, wird die Mitgliederliste durch die aus dieser Einladung ersetzt.";
+"group_invite_title" = "Einladung zur Gruppe „%1$@“";
 "ios_bio_changed" = "Face ID, Touch ID oder der iPhone-Code haben sich geändert. Nutze den App-Code und aktiviere die Schnellentsperrung erneut.";
 "ios_bio_confirm" = "Bestätige mit deinem Code. Danach fragt das iPhone nach Face ID, Touch ID oder dem iPhone-Code.";
 "ios_bio_unavailable" = "Nicht verfügbar: Dieses iPhone hat keinen Code.";
@@ -56,6 +61,7 @@
 "ios_mic_denied_call" = "Ohne Mikrofonzugriff sind keine Anrufe möglich. Du kannst ihn in den iPhone-Einstellungen aktivieren.";
 "ios_no_image_to_paste" = "Es wurde kein Bild kopiert.";
 "ios_no_image_to_paste_hint" = "Tippe in der GIF-Tastatur auf ein GIF, um es zu kopieren, und wähle dann Bild oder GIF einfügen.";
+"ios_no_preview" = "Dieser Dateityp wird nicht in der App geöffnet. Du kannst die Datei sichern.";
 "ios_open_settings" = "Einstellungen öffnen";
 "ios_paste_image" = "Bild oder GIF einfügen";
 "ios_quick_unlock" = "Face ID, Touch ID oder iPhone-Code";
@@ -74,6 +80,7 @@
 "msg_copied" = "Kopiert";
 "msg_copy" = "Nachricht kopieren";
 "msg_copy_link" = "Link kopieren";
+"photo_community_note" = "Weil du ein Abzeichen hast, erscheint dein Foto auch in der Community. Dort sehen es auch Personen, die nicht deine Kontakte sind.";
 "photo_invalid" = "Dieses Bild kann nicht als Profilfoto verwendet werden.";
 "photo_preview_note" = "Danach kannst du dein Foto erst in 72 Stunden wieder ändern.";
 "photo_updated" = "Foto aktualisiert";

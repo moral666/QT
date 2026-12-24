@@ -35,12 +35,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -64,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import uniffi.qt_ffi.ChatMessage
 import uniffi.qt_ffi.GroupInfo
+import uniffi.qt_ffi.GroupInvite
 import uniffi.qt_ffi.GroupMember
 import uniffi.qt_ffi.GroupMemberInput
 
@@ -194,6 +197,36 @@ fun GroupChatScreen(
             text = if (m.attachment == null) coreText(m.text) else null,
             canReact = group.active,
         )
+    }
+}
+
+/**
+ * Convite para um grupo (1.2.0), no topo da lista de conversas: quem saiu e voltaram a pôr, ou um
+ * grupo com uma lista diferente da que tenho. So entra quem aceitar.
+ */
+@Composable
+fun GroupInviteCard(ui: UiState, invite: GroupInvite, onAccept: () -> Unit, onDecline: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            s(R.string.group_invite_title, invite.name), style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
+        Text(s(R.string.group_invite_from, ui.memberName(invite.fromContact)), style = MaterialTheme.typography.bodyMedium)
+        Text(
+            s(R.string.group_invite_members, invite.members.joinToString(", ") { ui.memberName(it.contactId) }),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (invite.replacesCurrent) {
+            Text(s(R.string.group_invite_replaces), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onAccept) { Text(s(R.string.t_aceitar)) }
+            OutlinedButton(onClick = onDecline) { Text(s(R.string.t_recusar)) }
+        }
     }
 }
 

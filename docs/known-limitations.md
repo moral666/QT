@@ -55,7 +55,7 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
     outro relay já a tinha) perde as mensagens que estavam na fila do relay que a largou. Desde a
     0.9.69, as contas novas ficam no relay que responde mais depressa (ver 48).
     Apagar a conta, ou só a cópia, no outro relay com o de casa em baixo (desde 24/12/2026) vale também no de casa quando ele
-    voltar, se o pedido levar a assinatura da conta. As apps até à 1.1.x não a mandam: a conta e a
+    voltar, se o pedido levar a assinatura da conta. As apps até à 1.1.x não a mandam (a 1.2.0 já): a conta e a
     cópia ficam no relay de casa até expirarem (90 dias). O mesmo acontece com a hora do telemóvel
     errada em mais de 10 minutos.
     As ordens do operador precisam da hora certa no PC dele e de todos os relays atualizados; se
@@ -129,7 +129,9 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
     para nada, porque a chave cifrada também depende do Keystore do aparelho. Mas num telemóvel com
     root, quem conseguir correr código como a app pode tentar códigos através desse Keystore: cada
     tentativa custa cerca de 0,5 a 1 s (Argon2id, 64 MiB), por isso um código de 6 dígitos aguenta
-    dias, não anos. Códigos mais longos protegem mais. A espera crescente depois de 5 erros só trava
+    dias, não anos. Códigos mais longos protegem mais. No Android, o Keystore só exige o telemóvel
+    desbloqueado a partir do Android 15 (desde a 1.2.0): nos anteriores, o sistema podia apagar essa
+    chave ao tirar o bloqueio do ecrã, e perdia-se tudo. A espera crescente depois de 5 erros só trava
     tentativas pela interface (desde a 0.9.22 conta pelo relógio desde que o telemóvel ligou, por
     isso mudar a hora não a salta, e recomeça inteira depois de reiniciar). Com o desbloqueio por impressão digital ativo, quem souber o PIN do
     telemóvel também abre a app (é uma escolha do utilizador). No iPhone (desde a 0.9.13) é igual,
@@ -154,11 +156,14 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
     info do grupo, cifrada). Quem está com uma lista de membros antiga só dá por isso quando chega
     uma mensagem de alguém com uma app que manda a versão da lista, e precisa de um administrador que
     responda. Os grupos criados até à 1.1.x não ficam ligados a quem os criou. Quem saiu de um grupo
-    e volta a ser adicionado tem de aceitar: enquanto a app não mostrar esse convite, não volta.
+    e volta a ser adicionado tem de aceitar o convite, que aparece no topo das conversas desde a 1.2.0
+    (as apps até à 1.1.x não o mostram). Recusar não avisa quem convidou.
 38. **App iPhone (desde a 0.9.13; a 0.9.15 foi testada com a Android 0.9.16 a 20/10/2026, sem erros):**
     as mesmas funcionalidades da Android. Diferenças: com a app fechada não envia os recibos de entregue (só ao abrir); com o
-    bloqueio da app ativo, uma chamada cancelada continua a tocar até 45 s (o iOS não deixa um push
-    VoIP sem chamada nova); sem a conta paga da Apple não há notificações nem chamadas com a app
+    bloqueio da app ativo, uma chamada cancelada, de um bloqueado ou de quem não é contacto toca até
+    45 s ou até se escrever o código (o iOS não deixa um push VoIP sem chamada nova, e sem o código a
+    app não sabe quem liga); sem o bloqueio, para assim que a app confirma com o relay que não há
+    chamada válida; os ficheiros HTML, SVG e webarchive só se guardam, não se abrem na app; sem a conta paga da Apple não há notificações nem chamadas com a app
     fechada; o CallKit não é aceite na App Store da China continental.
 39. **Online / offline.** Só com a app aberta (a app fechada não diz nada).
     Se a app morrer ou o telemóvel ficar sem rede, os contactos continuam a ver "online" até 5
@@ -181,7 +186,7 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
 42. **Medalhas (desde a 0.9.14).** O certificado não tem validade: retirar uma medalha é emitir um
     certificado mais recente com "nenhuma" e, desde 24/12/2026, pôr o antigo na lista de medalhas
     retiradas, que as apps vão buscar ao relay. Conta a partir da publicação da lista e de a app a
-    receber; as apps até à 1.1.x não a pedem e continuam a mostrar a medalha antiga. A lista sai do registo da ferramenta:
+    receber (desde a 1.2.0, no máximo um pedido por dia); as apps até à 1.1.x não a pedem e continuam a mostrar a medalha antiga. A lista sai do registo da ferramenta:
     um certificado que não esteja no registo nem num envio da Comunidade não entra nela. Cabem 1200.
 43. **Denúncias (desde a 0.9.18).** Quem denuncia escolhe as mensagens que seguem, e o texto não
     leva prova de quem o escreveu: uma app alterada pode inventar mensagens. A equipa da SEALER
@@ -204,5 +209,6 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
 47. **Chamadas de grupo (desde a 0.9.62).** Quem fica 60 s
     sem rede sai da chamada (pode voltar a entrar enquanto ela decorre). Se duas pessoas entrarem
     ao mesmo tempo quando já há 4 na chamada, as duas entram e algumas pessoas não se ouvem umas às
-    outras. É raro. Um sinal para alguém da lista que não está nos contactos só sai depois de o ID
+    outras. É raro. Com o bloqueio da app ativo não se pode adicionar pessoas a meio da chamada (era
+    preciso mostrar a lista de contactos). Um sinal para alguém da lista que não está nos contactos só sai depois de o ID
     ser confirmado com o relay.

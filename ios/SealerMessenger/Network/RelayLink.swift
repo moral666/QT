@@ -296,7 +296,13 @@ actor RelayLink {
         else {
             throw RelayLinkError.permanent("URL do relay recusado: usa wss:// (ws:// so na build debug)")
         }
-        let noise = try qt.relayNoiseSession()
+        // O pin e obrigatorio em todas as builds: sem ele nao se liga (0.9.23; tambem na Debug
+        // desde a 0.9.53, sem relay de teste editavel).
+        guard let pin = relayKeyData(pinnedRelayKeyHex) else {
+            throw RelayLinkError.permanent("falta a chave do relay (pin)")
+        }
+        // O nucleo so continua com este relay (1.2.0): com outra chave, o handshake para a meio.
+        let noise = try qt.relayNoiseSession(relayPublicKey: pin)
         let ws = session.webSocketTask(with: u)
         ws.maximumMessageSize = 4 * 1024 * 1024
         ws.resume()
@@ -309,17 +315,18 @@ actor RelayLink {
                 while !noise.isFinished() {
                     try await ws.send(.data(try noise.writeStep()))
                     if !noise.isFinished() {
-                        try noise.readStep(message: try await Self.receiveData(ws))
+                        let frame = try await Self.receiveData(ws)
+                        do {
+                            try noise.readStep(message: frame)
+                        } catch {
+                            // Outra chave (possivel intermediario): aborta SEM repetir.
+                            throw RelayLinkError.permanent("chave do relay diferente da esperada (possivel intermediario)")
+                        }
                     }
                 }
             }
-            // O pin e obrigatorio em todas as builds: sem ele nao se liga (0.9.23; tambem na Debug
-            // desde a 0.9.53, sem relay de teste editavel).
-            if pinnedRelayKeyHex.isEmpty {
-                throw RelayLinkError.permanent("falta a chave do relay (pin)")
-            }
-            // Pinning: se a chave do relay nao for a esperada, aborta SEM repetir (possivel MITM)
-            if !pinnedRelayKeyHex.isEmpty, try noise.remoteStaticPublicKey().hex != pinnedRelayKeyHex {
+            // Pinning: confirma no fim o que o nucleo ja verificou (defesa em profundidade).
+            if try noise.remoteStaticPublicKey() != pin {
                 throw RelayLinkError.permanent("chave do relay diferente da esperada (possivel intermediario)")
             }
             // Autenticacao ligada a esta sessao Noise
@@ -379,4 +386,24 @@ actor RelayLink {
             return first
         }
     }
+}
+
+/// A chave publica de um relay (64 digitos hexadecimais) em bytes; `nil` se nao for uma.
+func relayKeyData(_ hex: String?) -> Data? {
+    let h = Array((hex ?? "").trimmingCharacters(in: .whitespaces).utf8)
+    guard h.count == 64 else { return nil }
+    func digit(_ b: UInt8) -> UInt8? {
+        switch b {
+        case 0x30...0x39: return b - 0x30
+        case 0x41...0x46: return b - 0x41 + 10
+        case 0x61...0x66: return b - 0x61 + 10
+        default: return nil
+        }
+    }
+    var out = Data(capacity: 32)
+    for i in stride(from: 0, to: 64, by: 2) {
+        guard let a = digit(h[i]), let b = digit(h[i + 1]) else { return nil }
+        out.append(a << 4 | b)
+    }
+    return out
 }

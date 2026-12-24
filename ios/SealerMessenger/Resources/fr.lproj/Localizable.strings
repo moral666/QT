@@ -45,10 +45,15 @@
 "gcall_me" = "Moi";
 "gcall_name_text" = "Les personnes qui ne t’ont pas dans leurs contacts verront ce nom.";
 "gcall_name_title" = "Ton nom dans cet appel";
+"gcall_not_contact" = "Pas dans tes contacts";
 "gcall_notice" = "Dans les appels de groupe, ton adresse réseau est visible par les autres participants.";
 "gcall_title" = "Appel de groupe";
 "gcall_video_title" = "Appel vidéo de groupe";
 "gcall_waiting" = "En attente des autres participants…";
+"group_invite_from" = "Envoyée par %1$@";
+"group_invite_members" = "Membres : %1$@";
+"group_invite_replaces" = "Tu as déjà ce groupe. Si tu acceptes, la liste des membres est remplacée par celle de cette invitation.";
+"group_invite_title" = "Invitation au groupe « %1$@ »";
 "ios_bio_changed" = "Face ID, Touch ID ou le code de l'iPhone ont changé. Utilisez le code de l'app et réactivez le déverrouillage rapide.";
 "ios_bio_confirm" = "Confirmez avec votre code. Ensuite, l'iPhone demande Face ID, Touch ID ou le code de l'iPhone.";
 "ios_bio_unavailable" = "Indisponible : cet iPhone n'a pas de code.";
@@ -56,6 +61,7 @@
 "ios_mic_denied_call" = "Sans accès au micro, impossible de passer des appels. Vous pouvez l'activer dans les Réglages de l'iPhone.";
 "ios_no_image_to_paste" = "Aucune image copiée.";
 "ios_no_image_to_paste_hint" = "Dans le clavier de GIF, touchez un GIF pour le copier, puis choisissez Coller une image ou un GIF.";
+"ios_no_preview" = "Ce type de fichier ne s'ouvre pas dans l'app. Vous pouvez l'enregistrer.";
 "ios_open_settings" = "Ouvrir Réglages";
 "ios_paste_image" = "Coller une image ou un GIF";
 "ios_quick_unlock" = "Face ID, Touch ID ou code de l'iPhone";
@@ -74,6 +80,7 @@
 "msg_copied" = "Copié";
 "msg_copy" = "Copier le message";
 "msg_copy_link" = "Copier le lien";
+"photo_community_note" = "Comme tu as un badge, ta photo apparaît aussi dans la Communauté, où des personnes hors de tes contacts la voient.";
 "photo_invalid" = "Cette image ne peut pas servir de photo de profil.";
 "photo_preview_note" = "Une fois appliquée, tu ne pourras changer ta photo qu'après 72 heures.";
 "photo_updated" = "Photo mise à jour";

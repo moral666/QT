@@ -45,10 +45,15 @@
 "gcall_me" = "Io";
 "gcall_name_text" = "Chi non ti ha nei contatti vedrà questo nome.";
 "gcall_name_title" = "Il tuo nome in questa chiamata";
+"gcall_not_contact" = "Non è tra i tuoi contatti";
 "gcall_notice" = "Nelle chiamate di gruppo, il tuo indirizzo di rete è visibile agli altri partecipanti.";
 "gcall_title" = "Chiamata di gruppo";
 "gcall_video_title" = "Videochiamata di gruppo";
 "gcall_waiting" = "In attesa che entrino gli altri…";
+"group_invite_from" = "Inviato da %1$@";
+"group_invite_members" = "Membri: %1$@";
+"group_invite_replaces" = "Hai già questo gruppo. Se accetti, l’elenco dei membri viene sostituito con quello di questo invito.";
+"group_invite_title" = "Invito al gruppo «%1$@»";
 "ios_bio_changed" = "Face ID, Touch ID o il codice dell'iPhone sono cambiati. Usa il codice dell'app e riattiva lo sblocco rapido.";
 "ios_bio_confirm" = "Conferma con il tuo codice. Poi l'iPhone chiede Face ID, Touch ID o il codice dell'iPhone.";
 "ios_bio_unavailable" = "Non disponibile: questo iPhone non ha un codice.";
@@ -56,6 +61,7 @@
 "ios_mic_denied_call" = "Senza accesso al microfono non è possibile chiamare. Puoi attivarlo nelle Impostazioni dell'iPhone.";
 "ios_no_image_to_paste" = "Nessuna immagine copiata.";
 "ios_no_image_to_paste_hint" = "Nella tastiera GIF, tocca una GIF per copiarla e poi scegli Incolla immagine o GIF.";
+"ios_no_preview" = "Questo tipo di file non si apre nell'app. Puoi salvarlo.";
 "ios_open_settings" = "Apri Impostazioni";
 "ios_paste_image" = "Incolla immagine o GIF";
 "ios_quick_unlock" = "Face ID, Touch ID o codice dell'iPhone";
@@ -74,6 +80,7 @@
 "msg_copied" = "Copiato";
 "msg_copy" = "Copia messaggio";
 "msg_copy_link" = "Copia link";
+"photo_community_note" = "Poiché hai un badge, la tua foto appare anche nella Community, dove la vede anche chi non è tra i tuoi contatti.";
 "photo_invalid" = "Questa immagine non può essere usata come foto del profilo.";
 "photo_preview_note" = "Dopo averla applicata, potrai cambiare di nuovo la foto solo tra 72 ore.";
 "photo_updated" = "Foto aggiornata";

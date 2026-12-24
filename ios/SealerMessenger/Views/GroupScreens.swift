@@ -298,3 +298,38 @@ struct AddToCallSheet: View {
         .presentationBackground(c.surface)
     }
 }
+
+/// Convite para um grupo (1.2.0), no topo da lista de conversas: quem saiu e voltaram a pôr, ou um
+/// grupo com uma lista diferente da que tenho. So entra quem aceitar.
+struct GroupInviteCard: View {
+    let ui: UiState
+    let invite: GroupInvite
+    let onAccept: () -> Void
+    let onDecline: () -> Void
+    @Environment(\.chat) private var c
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(s("group_invite_title", invite.name)).font(Jakarta.font(16, .semibold)).lineLimit(2)
+            Text(s("group_invite_from", ui.memberName(invite.fromContact))).font(.sBodyMedium)
+            Text(s("group_invite_members", invite.members.map { ui.memberName($0.contactId) }.joined(separator: ", ")))
+                .font(.sBodySmall).foregroundStyle(c.onSurfaceVariant)
+            if invite.replacesCurrent {
+                Text(s("group_invite_replaces")).font(.sBodySmall).foregroundStyle(c.error)
+            }
+            HStack(spacing: 20) {
+                Button(s("t_aceitar"), action: onAccept).foregroundStyle(c.primary)
+                Button(s("t_recusar"), action: onDecline).foregroundStyle(c.onSurfaceVariant)
+            }
+            .font(Jakarta.font(15, .semibold))
+            .buttonStyle(.plain)
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(RoundedRectangle(cornerRadius: 16).fill(c.surface))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(c.outlineVariant, lineWidth: 1))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+    }
+}

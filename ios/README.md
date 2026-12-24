@@ -1,9 +1,9 @@
-# SEALER para iPhone (1.1.2)
+# SEALER para iPhone (1.2.0)
 
 **Testada a 0.9.15** (20/10/2026) com a app Android 0.9.16, sem erros: contactos, QR, partilha do
 ID, menus, mensagens de texto e voz, GIFs, ficheiros, bloquear, apagar conversas e chamadas
-(iPhone com iPhone e com Android). Ver `docs/field-tests.md`. A 1.1.2 do iPhone ainda não foi
-testada num telemóvel real: o teste da 1.1.2 foi no Android.
+(iPhone com iPhone e com Android). Ver `docs/field-tests.md`. A 1.2.0 ainda não foi testada
+num iPhone real.
 
 O projeto Xcode continua a chamar-se `SealerMessenger` por dentro (pastas, alvo e ficheiro
 `.xcodeproj`); o nome que aparece no iPhone é **SEALER**. Identificador: **`sealer.app`**, o mesmo da
@@ -34,14 +34,14 @@ falam entre si pelo mesmo relay.
 | `Profile.kt`                  | `Views/MediaSupport.swift` (`ProfilePhoto`) e `Views/CallScreen.swift` (`ProfilePhotoSheet`) |
 | `Lang.kt` + `res/values*/strings.xml` | `App/Lang.swift` + `Resources/*.lproj` (gerados)   |
 | `RelayLink.kt`                | `Network/RelayLink.swift`                                  |
-| `NetworkWatch.kt`             | `Network/NetworkWatch.swift`: religar quando a rede muda   |
+| `NetworkWatch.kt`             | `Network/NetworkWatch.swift`: religar quando a rede muda (também entre duas redes Wi-Fi) |
 | `Qr.kt` (ZXing)               | `Views/QrViews.swift` (câmara do sistema, sem bibliotecas) |
 | `BuildConfig` (gradle)        | `Configs/*.xcconfig` → `Info.plist` → `App/Config.swift`   |
 
 ## O que precisas
 
 * Um **Mac** com **Xcode 15 ou mais recente** (o SDK do iOS só existe no macOS).
-* **Rust 1.88+**, **XcodeGen** e **cmake** (o libopus das chamadas): o `compilar-iphone.sh` instala
+* **Rust 1.89+**, **XcodeGen** e **cmake** (o libopus das chamadas): o `compilar-iphone.sh` instala
   o que faltar (o XcodeGen e o cmake pelo Homebrew).
 * Um iPhone com **iOS 17+** e o cabo.
 * Conta Apple:
@@ -145,8 +145,9 @@ está em **Definições do iPhone → SEALER → Idioma** (o botão "Idioma" da 
 * Recibos "entregue" com a app fechada: no Android a app decifra em segundo plano; no iPhone só
   quando a abres (fazê-lo exigia uma segunda app dentro da app, a extensão de notificações, a abrir a
   mesma base de dados).
-* Com o bloqueio da app ativo, se quem liga desistir, o iPhone toca até ao fim (45 s): o iOS não
-  deixa um push VoIP que não mostre uma chamada nova.
+* Com o bloqueio da app ativo, se quem liga desistir, o iPhone toca até ao fim (45 s) ou até se
+  escrever o código: o iOS não deixa um push VoIP que não mostre uma chamada nova.
+* HTML, SVG e webarchive só se guardam: o Quick Look abria-os dentro da app como páginas web.
 * CallKit: a Apple não aceita apps com CallKit na App Store da China continental (escolher os países
   na App Store Connect).
 

@@ -445,4 +445,11 @@
     <string name="gcall_me">Eu</string>
     <string name="gcall_name_title">O teu nome nesta chamada</string>
     <string name="gcall_name_text">Quem não te tem nos contactos vê este nome.</string>
+    <!-- 1.2.0 -->
+    <string name="group_invite_title">Convite para o grupo \"%1$s\"</string>
+    <string name="group_invite_from">Enviado por %1$s</string>
+    <string name="group_invite_members">Membros: %1$s</string>
+    <string name="group_invite_replaces">Já tens este grupo. Se aceitares, a lista de membros passa a ser a deste convite.</string>
+    <string name="gcall_not_contact">Não está nos teus contactos</string>
+    <string name="photo_community_note">Como tens uma medalha, a tua foto também aparece na Comunidade, onde a vê quem não é teu contacto.</string>
 </resources>

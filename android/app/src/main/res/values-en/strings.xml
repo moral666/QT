@@ -440,4 +440,11 @@
     <string name="gcall_me">Me</string>
     <string name="gcall_name_title">Your name in this call</string>
     <string name="gcall_name_text">People who don’t have you in their contacts will see this name.</string>
+    <!-- 1.2.0 -->
+    <string name="group_invite_title">Invitation to the group \"%1$s\"</string>
+    <string name="group_invite_from">Sent by %1$s</string>
+    <string name="group_invite_members">Members: %1$s</string>
+    <string name="group_invite_replaces">You already have this group. If you accept, its member list is replaced by the one in this invitation.</string>
+    <string name="gcall_not_contact">Not in your contacts</string>
+    <string name="photo_community_note">Because you have a badge, your photo also appears in the Community, where people who are not your contacts can see it.</string>
 </resources>

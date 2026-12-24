@@ -438,4 +438,11 @@
     <string name="gcall_me">मैं</string>
     <string name="gcall_name_title">इस कॉल में आपका नाम</string>
     <string name="gcall_name_text">जिनके संपर्कों में आप नहीं हैं, उन्हें यह नाम दिखेगा।</string>
+    <!-- 1.2.0 -->
+    <string name="group_invite_title">ग्रुप \"%1$s\" का निमंत्रण</string>
+    <string name="group_invite_from">%1$s ने भेजा</string>
+    <string name="group_invite_members">सदस्य: %1$s</string>
+    <string name="group_invite_replaces">यह ग्रुप आपके पास पहले से है। स्वीकार करने पर सदस्यों की सूची इस निमंत्रण वाली सूची से बदल जाएगी।</string>
+    <string name="gcall_not_contact">आपके संपर्कों में नहीं है</string>
+    <string name="photo_community_note">आपके पास बैज है, इसलिए आपकी फ़ोटो कम्युनिटी में भी दिखती है, जहाँ इसे वे लोग भी देख सकते हैं जो आपके संपर्क नहीं हैं।</string>
 </resources>

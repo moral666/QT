@@ -36,6 +36,12 @@ extension GroupMember: @unchecked Sendable {}
 extension GroupMemberInput: @unchecked Sendable {}
 extension Reaction: @unchecked Sendable {}
 
+extension GroupInvite: @unchecked Sendable {}
+
+extension GroupInvite: Identifiable {
+    public var id: String { fromContact + "/" + groupId }
+}
+
 extension GroupInfo: Identifiable {
     public var id: String { groupId }
 }
@@ -58,6 +64,8 @@ func background<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
 actor AsyncLock {
     private var locked = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    var busy: Bool { locked }
 
     func lock() async {
         if !locked { locked = true; return }
@@ -92,6 +100,8 @@ extension RelayResponse {
         case .communityIndex: return "CommunityIndex"
         case .communityNone: return "CommunityNone"
         case .communityPhotos: return "CommunityPhotos"
+        case .badgeRevokedList: return "BadgeRevokedList"
+        case .badgeRevokedNone: return "BadgeRevokedNone"
         }
     }
 }

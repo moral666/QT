@@ -43,9 +43,11 @@
 
     <!-- allowBackup=false + dataExtractionRules: o ficheiro SQLCipher so abre com a chave
          do Keystore deste aparelho; nem backup na nuvem nem copia entre aparelhos
-         (Android 12+ ignora allowBackup na copia direta, dai as regras). -->
+         (Android 12+ ignora allowBackup na copia direta, dai as regras).
+         taskAffinity vazio: nenhuma outra app pode meter um ecra seu na tarefa desta (Android 7 a 10). -->
     <application
         android:name=".SealerApp"
+        android:taskAffinity=""
         android:localeConfig="@xml/locales_config"
         android:supportsRtl="true"
         android:allowBackup="false"

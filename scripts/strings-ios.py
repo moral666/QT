@@ -41,6 +41,14 @@ EXTRA = {
         "En el teclado de GIF, toca un GIF para copiarlo y luego elige Pegar imagen o GIF.",
         "Tippe in der GIF-Tastatur auf ein GIF, um es zu kopieren, und wähle dann Bild oder GIF einfügen.",
         "Nella tastiera GIF, tocca una GIF per copiarla e poi scegli Incolla immagine o GIF."),
+    # Ficheiros que nao se abrem na app (HTML, SVG, webarchive), 1.2.0.
+    "ios_no_preview": (
+        "Este tipo de ficheiro não se abre dentro da app. Podes guardá-lo.",
+        "This type of file does not open inside the app. You can save it.",
+        "Ce type de fichier ne s'ouvre pas dans l'app. Vous pouvez l'enregistrer.",
+        "Este tipo de archivo no se abre dentro de la app. Puedes guardarlo.",
+        "Dieser Dateityp wird nicht in der App geöffnet. Du kannst die Datei sichern.",
+        "Questo tipo di file non si apre nell'app. Puoi salvarlo."),
     "ios_record_voice": ("Gravar mensagem de voz", "Record voice message", "Enregistrer un message vocal",
                          "Grabar mensaje de voz", "Sprachnachricht aufnehmen", "Registra messaggio vocale"),
     "ios_quick_unlock": ("Face ID, Touch ID ou código do iPhone", "Face ID, Touch ID or iPhone passcode",
@@ -133,6 +141,10 @@ EXTRA_JA_ZH_HI = {
         "GIFキーボードでGIFをタップしてコピーし、「画像またはGIFをペースト」を選んでください。",
         "在GIF键盘中点击GIF进行复制，然后选择“粘贴图片或GIF”。",
         "GIF कीबोर्ड में किसी GIF पर टैप करके उसे कॉपी करें, फिर \"इमेज या GIF पेस्ट करें\" चुनें।"),
+    "ios_no_preview": (
+        "この種類のファイルはアプリ内では開けません。保存することはできます。",
+        "此类文件无法在应用内打开，但可以保存。",
+        "इस तरह की फ़ाइल ऐप के अंदर नहीं खुलती। आप इसे सेव कर सकते हैं।"),
     "ios_record_voice": ("ボイスメッセージを録音", "录制语音消息", "वॉइस मैसेज रिकॉर्ड करें"),
     "ios_quick_unlock": ("Face ID、Touch ID、またはiPhoneのパスコード", "面容 ID、触控 ID或iPhone密码",
                          "Face ID, Touch ID या iPhone पासकोड"),
@@ -189,6 +201,7 @@ EXTRA_AR = {
     "ios_paste_image": "لصق صورة أو GIF",
     "ios_no_image_to_paste": "لا توجد صورة منسوخة.",
     "ios_no_image_to_paste_hint": "في لوحة مفاتيح GIF، يمكنك النقر على صورة GIF لنسخها، ثم اختيار «لصق صورة أو GIF».",
+    "ios_no_preview": "لا يُفتح هذا النوع من الملفات داخل التطبيق. يمكنك حفظه.",
     "ios_record_voice": "تسجيل رسالة صوتية",
     "ios_quick_unlock": "بصمة الوجه أو بصمة الإصبع أو رمز دخول iPhone",
     "ios_quick_unlock_hint": "لفتح القفل دون كتابة رمز مرور التطبيق.",

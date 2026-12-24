@@ -204,6 +204,12 @@ object SealerCore {
             internal set
     }
 
+    /**
+     * Acabou um toque sem o ecra (recusado, perdido ou cancelado) com a base de dados aberta: o ecra
+     * bloqueia a app, se o bloqueio estiver ativo (1.2.0).
+     */
+    @Volatile var onRingEnded: (() -> Unit)? = null
+
     private val ringLock = Any()
     @Volatile var ringing: Ringing? = null
         private set
@@ -251,8 +257,8 @@ object SealerCore {
         }
     }
 
-    /** Para de tocar se `r` ainda for a chamada a tocar. */
-    private fun stopRinging(ctx: Context, r: Ringing, missed: Boolean) {
+    /** Para de tocar se `r` ainda for a chamada a tocar. `replaced`: comeca ja a tocar outra. */
+    private fun stopRinging(ctx: Context, r: Ringing, missed: Boolean, replaced: Boolean = false) {
         synchronized(ringLock) {
             if (ringing !== r) return
             ringing = null
@@ -262,6 +268,7 @@ object SealerCore {
         CallNotify.clear(ctx)
         SystemCalls.end(r.sysKey, CallEnd.MISSED)
         if (missed) CallNotify.missed(ctx, r.name)
+        if (!replaced) onRingEnded?.invoke()
     }
 
     /** O ecra voltou: fica com a chamada a tocar (e para o toque do segundo plano). */
@@ -303,6 +310,7 @@ object SealerCore {
                 Log.w(TAG, "recusar: ${e.javaClass.simpleName}")
             }
         }
+        onRingEnded?.invoke()   // so depois de a recusa sair: bloquear fecha a base de dados
     }
 
     /**
@@ -518,13 +526,20 @@ object SealerCore {
     private suspend fun flush(ctx: Context, c: QtClient, l: RelayLink) = flushLock.withLock {
         val contacts = loadContacts(ctx)
         val members by lazy { c.groups().flatMap { it.members }.associate { it.contactId to it.publicId } }
+        PublicIds.confirmWaiting(c, l, contacts)
         for (item in c.outbox()) {
             val relayId = item.relayId
                 ?: contacts.firstOrNull { it.contactId == item.contactId }?.relayId
                 ?: members[item.contactId]?.let { runCatching { relayIdOfPublicId(it) }.getOrNull() }
                 ?: continue
+            val req = try {
+                c.relayRequestSendItem(relayId, item)
+            } catch (e: QtException) {
+                if (PublicIds.isUnconfirmed(e)) continue   // esta espera; as outras seguem
+                throw e
+            }
             val r = try {
-                l.request(c.relayRequestSendItem(relayId, item))
+                l.request(req)
             } catch (e: Exception) {
                 break   // sem rede: fica para depois, pela mesma ordem
             }
@@ -547,7 +562,7 @@ object SealerCore {
         for (ev in events) {
             when (ev) {
                 is GroupCallEvent.Incoming -> {
-                    ringing?.let { stopRinging(ctx, it, missed = false) }
+                    ringing?.let { stopRinging(ctx, it, missed = false, replaced = true) }
                     val name = if (locked) null else contacts.firstOrNull { it.contactId == ev.from }?.nickname
                     startRinging(ctx, Ringing(ev.callId, ev.from, name, ev.video, group = true))
                 }
@@ -588,7 +603,7 @@ object SealerCore {
                         runCatching { c.callHangup(ev.callId)?.let { c.outboxSent(it.outboxId) } }
                     } else {
                         // O Rust ja responde "ocupado" durante uma chamada: um toque antigo e lixo.
-                        ringing?.let { stopRinging(ctx, it, missed = false) }
+                        ringing?.let { stopRinging(ctx, it, missed = false, replaced = true) }
                         // A op "videochamada" chega com a oferta: ja foi tratada neste lote.
                         val video = runCatching { c.callIsVideo(ev.callId) }.getOrDefault(false)
                         startRinging(ctx, Ringing(ev.callId, ev.contactId, if (locked) null else contact.nickname, video))

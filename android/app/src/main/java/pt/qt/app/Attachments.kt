@@ -56,6 +56,8 @@ import coil.request.ImageRequest
 import uniffi.qt_ffi.AttachmentInfo
 import uniffi.qt_ffi.AttachmentState
 import uniffi.qt_ffi.ChatMessage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import kotlin.math.max
@@ -211,6 +213,16 @@ object ImagePrep {
         for (dir in listOf("envio", "voz")) {
             File(ctx.cacheDir, dir).listFiles()?.forEach { it.delete() }
         }
+        cleanAnimated(ctx.cacheDir)
+    }
+
+    /**
+     * Copias temporarias das imagens animadas: no Android 9 e 10, a biblioteca que as mostra (Coil)
+     * escreve-as na cache enquanto as abre e, se a app morrer a meio, ficam la. Chamado no arranque
+     * e ao bloquear a app (1.2.0).
+     */
+    fun cleanAnimated(cacheDir: File) {
+        cacheDir.listFiles()?.forEach { if (it.isFile && it.name.startsWith("tmp") && it.name.endsWith(".tmp")) it.delete() }
     }
 
     private fun copyLimited(ctx: Context, uri: Uri, out: File) {
@@ -383,11 +395,41 @@ fun rememberAttachmentBytes(m: ChatMessage, ready: Boolean, load: suspend (Strin
     return bytes
 }
 
+/**
+ * Dimensoes de uma imagem recebida, vistas antes de a abrir (1.2.0): uma com poucos KB pode ter
+ * dezenas de milhares de pixeis de lado e gastar centenas de MB. As normais seguem como estao; as
+ * extremas abrem ja reduzidas para [MAX_SIDE] (e, se forem animadas, paradas).
+ */
+object ImageLimits {
+    const val MAX_SIDE = 4096
+
+    /** De quantos em quantos pixeis ler (potencia de 2); 1 = a imagem inteira. */
+    fun sample(width: Int, height: Int): Int {
+        var s = 1
+        while (max(width, height) / s > MAX_SIDE) s *= 2
+        return s
+    }
+
+    /** O que mostrar: os bytes, a imagem ja reduzida, ou `null` se nao for uma imagem. */
+    fun safe(bytes: ByteArray): Any? {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+        if (o.outWidth <= 0 || o.outHeight <= 0) return null
+        val s = sample(o.outWidth, o.outHeight)
+        if (s == 1) return bytes
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = s })
+    }
+}
+
 @Composable
 fun AttachmentImage(bytes: ByteArray, key: String, modifier: Modifier, contentScale: ContentScale) {
     val ctx = LocalContext.current
-    val request = remember(key, bytes) {
-        ImageRequest.Builder(ctx).data(bytes).memoryCacheKey("att:$key").build()
+    val data by produceState<Any?>(null, key, bytes) {
+        value = withContext(Dispatchers.Default) { runCatching { ImageLimits.safe(bytes) }.getOrNull() }
+    }
+    val shown = data ?: return
+    val request = remember(key, shown) {
+        ImageRequest.Builder(ctx).data(shown).memoryCacheKey("att:$key").build()
     }
     AsyncImage(
         model = request,

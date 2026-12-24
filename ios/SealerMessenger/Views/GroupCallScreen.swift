@@ -165,7 +165,7 @@ struct GroupCallScreen: View {
                 Avatar(name: t.name, seed: t.contactId, size: 64).opacity(t.connected ? 1 : 0.5)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            label(t.name, camera: t.camera, muted: false)
+            label(t.name, camera: t.camera, muted: false, stranger: !t.known)
         }
         .clipShape(RoundedRectangle(cornerRadius: 18))
         .overlay(tileBorder(speaking))
@@ -185,10 +185,16 @@ struct GroupCallScreen: View {
         .overlay(tileBorder(g.meSpeaking))
     }
 
-    private func label(_ name: String, camera: Bool, muted: Bool) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: camera ? "video.fill" : (muted ? "mic.slash.fill" : "mic.fill")).font(.system(size: 13))
-            Text(name.uppercased()).font(.sLabelLarge).lineLimit(1)
+    private func label(_ name: String, camera: Bool, muted: Bool, stranger: Bool = false) -> some View {
+        VStack(spacing: 2) {
+            HStack(spacing: 6) {
+                Image(systemName: camera ? "video.fill" : (muted ? "mic.slash.fill" : "mic.fill")).font(.system(size: 13))
+                Text(name.uppercased()).font(.sLabelLarge).lineLimit(1)
+            }
+            // Nao esta nos meus contactos: o nome foi ele que o escolheu para a chamada (1.2.0).
+            if stranger {
+                Text(s("gcall_not_contact")).font(.sLabelSmall).foregroundStyle(Color(hex: 0xFFD28A)).lineLimit(1)
+            }
         }
         .foregroundStyle(.white)
         .frame(maxWidth: .infinity)

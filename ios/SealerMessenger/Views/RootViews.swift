@@ -30,6 +30,9 @@ struct AppRoot: View {
 
     var body: some View {
         let ui = model.ui
+        // Com o bloqueio da app ativo, durante uma chamada so se veem os controlos dela (1.2.0):
+        // nada do que estava aberto por cima das conversas.
+        let hidden = ui.locked || callOnly(ui)
         ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
                 if let call = ui.call, showCallBar(ui) {
@@ -51,6 +54,7 @@ struct AppRoot: View {
         .onChange(of: ui.openChatId) { _, _ in showGroupInfo = false }
         // Cada chamada nova comeca em ecra inteiro.
         .onChange(of: ui.call?.callId) { _, _ in callMinimized = false }
+        .onChange(of: callOnly(ui)) { _, only in if only { addingToCall = false } }
         .onChange(of: ready(ui)) { _, ok in
             // Notificacoes: pede a permissao uma vez, quando a app ja esta pronta a usar.
             if ok && ui.pushOn && !ui.pushAsked {
@@ -58,21 +62,21 @@ struct AppRoot: View {
                 PushTokens.shared.askPermission()
             }
         }
-        .sheet(isPresented: Binding(get: { showMyId && !ui.locked }, set: { showMyId = $0 })) { MyIdSheet(publicId: ui.publicId) }
-        .sheet(isPresented: Binding(get: { model.ui.safetyNumber != nil }, set: { if !$0 { model.dismissSafetyNumber() } })) {
+        .sheet(isPresented: Binding(get: { showMyId && !hidden }, set: { showMyId = $0 })) { MyIdSheet(publicId: ui.publicId) }
+        .sheet(isPresented: Binding(get: { model.ui.safetyNumber != nil && !hidden }, set: { if !$0 { model.dismissSafetyNumber() } })) {
             SafetyNumberSheet(text: ui.safetyNumber ?? "", onClose: model.dismissSafetyNumber)
         }
-        .sheet(isPresented: Binding(get: { showPhoto && !ui.locked }, set: { if !$0 { model.cancelProfilePhoto(); showPhoto = false } })) {
+        .sheet(isPresented: Binding(get: { showPhoto && !hidden }, set: { if !$0 { model.cancelProfilePhoto(); showPhoto = false } })) {
             ProfilePhotoSheet(model: model)
         }
-        .sheet(isPresented: Binding(get: { addingToCall && !ui.locked }, set: { addingToCall = $0 })) {
+        .sheet(isPresented: Binding(get: { addingToCall && !hidden }, set: { addingToCall = $0 })) {
             let inCall: Set<String> = model.groupCalls.ui.map { Set($0.tiles.map(\.contactId)) } ?? Set([ui.call?.contactId].compactMap { $0 })
             AddToCallSheet(ui: ui, inCall: inCall, room: callMaxPeople - 1 - inCall.count) { chosen in
                 addingToCall = false
                 withGroupNotice { model.addToCall(chosen) }
             }
         }
-        .sheet(isPresented: Binding(get: { model.ui.wipeServerFailed != nil }, set: { if !$0 { model.dismissWipeServerFailed() } })) {
+        .sheet(isPresented: Binding(get: { model.ui.wipeServerFailed != nil && !hidden }, set: { if !$0 { model.dismissWipeServerFailed() } })) {
             WipeServerFailedSheet(reason: ui.wipeServerFailed ?? "", onRetry: { model.wipeAllData() },
                                   onLocalOnly: { model.wipeAllData(localOnly: true) }, onDismiss: model.dismissWipeServerFailed)
         }
@@ -80,7 +84,7 @@ struct AppRoot: View {
                actions: { Button("OK", action: model.dismissError) }, message: { Text(ui.error ?? "") })
         // A lista de contactos guardada nao abriu (0.9.23): nada e gravado por cima.
         .alert(s("contacts_unreadable_title"),
-               isPresented: Binding(get: { model.ui.contactsUnreadable && !model.ui.locked }, set: { if !$0 { model.dismissContactsUnreadable() } }),
+               isPresented: Binding(get: { model.ui.contactsUnreadable && !hidden }, set: { if !$0 { model.dismissContactsUnreadable() } }),
                actions: {
                    Button(s("contacts_unreadable_new"), role: .destructive, action: model.startNewContactList)
                    Button(s("t_fechar"), role: .cancel, action: model.dismissContactsUnreadable)
@@ -120,11 +124,17 @@ struct AppRoot: View {
         }
     }
 
+    /// So os controlos da chamada (bloqueio da app ativo e uma chamada em curso, ver `CallLock`).
+    private func callOnly(_ ui: UiState) -> Bool {
+        CallLock.onlyControls(lockEnabled: ui.lockEnabled && !ui.locked,
+                              inCall: ui.call != nil || model.groupCalls.ui != nil || ui.callWaiting)
+    }
+
     /// A chamada a chegar nunca fica escondida; minimizar so a chamar, a tocar ou atendida.
-    private func canMinimize(_ call: CallUi) -> Bool { call.phase != .incoming && call.phase != .ended }
+    private func canMinimize(_ call: CallUi) -> Bool { call.phase != .incoming && call.phase != .ended && !callOnly(model.ui) }
     private func showCallBar(_ ui: UiState) -> Bool {
         guard let call = ui.call else { return false }
-        return callMinimized && call.phase != .incoming && !ui.locked && !ui.loading
+        return callMinimized && call.phase != .incoming && !ui.locked && !ui.loading && !callOnly(ui)
     }
 
     private func ready(_ ui: UiState) -> Bool { !ui.loading && ui.hasIdentity && !ui.locked && ui.termsAccepted }
@@ -179,7 +189,7 @@ struct AppRoot: View {
                 selfSession: model.groupCalls.selfSession,
                 remoteLayer: model.groupCalls.layer(for:),
                 diagnostic: model.groupCalls.diagnostic,
-                onAdd: g.joined && g.tiles.count < callMaxPeople - 1 ? { addingToCall = true } : nil
+                onAdd: !callOnly(ui) && g.joined && g.tiles.count < callMaxPeople - 1 ? { addingToCall = true } : nil
             )
         } else if let call = ui.call, !ui.locked, !showCallBar(ui) {
             CallScreen(call: call, onAccept: { withMic { model.acceptCall() } }, onHangup: model.hangupCall,
@@ -190,7 +200,10 @@ struct AppRoot: View {
                        onVideoRespond: { r in if r == .viewAndCamera { withCamera { model.respondVideo(r) } } else { model.respondVideo(r) } },
                        selfSession: model.selfVideoSession, remoteLayer: model.remoteVideoLayer,
                        diagnostic: model.callDiagnostic,
-                       onAddToCall: { addingToCall = true })
+                       onAddToCall: callOnly(ui) ? nil : { addingToCall = true })
+        } else if ui.callWaiting, !ui.locked {
+            // A chamada esta a chegar ao ecra, ou acabou e a app vai bloquear.
+            CallWaitingScreen()
         } else if ui.locked {
             LockScreen(ui: ui, onCode: model.unlockWithCode, onBio: model.requestBioUnlock, onWipe: model.wipeLockedData)
         } else if !ui.termsAccepted {
@@ -254,8 +267,19 @@ struct AppRoot: View {
             HomeScreen(ui: ui, onOpen: model.openChat, onMyId: { showMyId = true }, onSettings: { showSettings = true },
                        onAdd: { showAddContact = true },
                        onDeleteConversation: model.deleteConversation, onDeleteContact: model.deleteContact,
-                       onDeleteGroup: model.deleteGroup)
+                       onDeleteGroup: model.deleteGroup,
+                       onAcceptGroupInvite: model.acceptGroupInvite, onDeclineGroupInvite: model.declineGroupInvite)
         }
+    }
+}
+
+/// Entre a chamada e o bloqueio (ou a chamada seguinte): so o logotipo, nada das conversas.
+struct CallWaitingScreen: View {
+    @Environment(\.chat) private var c
+    var body: some View {
+        BrandLogo(size: 72)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(c.background.ignoresSafeArea())
     }
 }
 

@@ -165,14 +165,53 @@ enum ImagePrep {
 
 // ========================================================================== mostrar
 
+/// As contas das imagens recebidas, antes de as abrir (1.2.0). Um ficheiro com poucos KB pode ter
+/// dezenas de milhares de pixeis de lado, ou muitas imagens grandes la dentro.
+enum ImageLimits {
+    /// Memoria maxima para os fotogramas de uma animacao, ja reduzidos.
+    static let maxAnimationBytes = 48 * 1024 * 1024
+    /// Pixeis de cada imagem do ficheiro (as que as apps enviam tem no maximo 4096 x 4096).
+    static let maxSourcePixels = 64_000_000
+    /// So estes formatos (o tipo que o iOS encontrou no ficheiro, nao o que quem enviou diz).
+    static let types: Set<String> = ["public.jpeg", "public.png", "com.compuserve.gif", "org.webmproject.webp",
+                                     "public.heic", "public.heif"]
+
+    /// Uma imagem do ficheiro com estas dimensoes pode abrir-se?
+    static func allowed(width: Int, height: Int) -> Bool {
+        guard width > 0, height > 0 else { return false }
+        let (pixels, overflow) = width.multipliedReportingOverflow(by: height)
+        return !overflow && pixels <= maxSourcePixels
+    }
+
+    /// Bytes em memoria depois de reduzida a `maxPixel` no lado maior.
+    static func shownBytes(width: Int, height: Int, maxPixel: Int) -> Int {
+        let k = min(1, Double(maxPixel) / Double(max(width, height, 1)))
+        return max(1, Int((Double(width) * k).rounded(.up))) * max(1, Int((Double(height) * k).rounded(.up))) * 4
+    }
+
+    /// De quantos em quantos fotogramas mostrar, somando o tamanho de cada um (podem ser diferentes).
+    static func step(frameBytes: [Int]) -> Int {
+        let total = frameBytes.reduce(0.0) { $0 + Double($1) }
+        return max(1, Int((total / Double(maxAnimationBytes)).rounded(.up)))
+    }
+}
+
 /// Descodifica para o ecra, reduzida a `maxPixel` (e animada, se for um GIF).
 /// As imagens em claro so existem em memoria.
 enum ImageDecode {
-    /// Memoria maxima para os fotogramas de um GIF (os restantes sao saltados).
-    private static let maxAnimationBytes = 48 * 1024 * 1024
-
-    static func image(_ data: Data, maxPixel: Int) -> UIImage? {
-        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+    /// So os formatos conhecidos, com o tamanho de cada imagem visto antes de a abrir (1.2.0).
+    /// `mine`: escolhida neste iPhone (as fotos das camaras atuais podem passar do limite).
+    static func image(_ data: Data, maxPixel: Int, mine: Bool = false) -> UIImage? {
+        guard ImagePrep.sniffMime(data) != nil, let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let type = CGImageSourceGetType(src) as String?, ImageLimits.types.contains(type) else { return nil }
+        /// Memoria do fotograma `i` ja reduzido; `nil` se nao se puder abrir.
+        func shownBytes(_ i: Int) -> Int? {
+            guard let p = CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any],
+                  let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int,
+                  mine || ImageLimits.allowed(width: w, height: h) else { return nil }
+            return ImageLimits.shownBytes(width: w, height: h, maxPixel: maxPixel)
+        }
+        guard shownBytes(0) != nil else { return nil }
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -184,14 +223,17 @@ enum ImageDecode {
             guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
             return UIImage(cgImage: cg)
         }
-        guard let first = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
-        let frameBytes = max(first.width * first.height * 4, 1)
-        let step = max(1, Int((Double(count * frameBytes) / Double(maxAnimationBytes)).rounded(.up)))
+        // O tamanho de cada fotograma, e nao so o do primeiro (0 = nao se abre).
+        let sizes = (0..<count).map { shownBytes($0) ?? 0 }
+        let step = ImageLimits.step(frameBytes: sizes)
         var frames: [UIImage] = []
+        var used = 0
         var duration = 0.0
         var i = 0
         while i < count {
-            if let cg = i == 0 ? first : CGImageSourceCreateThumbnailAtIndex(src, i, opts as CFDictionary) {
+            if sizes[i] > 0, used + sizes[i] <= ImageLimits.maxAnimationBytes,
+               let cg = CGImageSourceCreateThumbnailAtIndex(src, i, opts as CFDictionary) {
+                used += cg.bytesPerRow * cg.height   // o que gasta mesmo
                 frames.append(UIImage(cgImage: cg))
             }
             for j in i..<min(i + step, count) { duration += frameDelay(src, j) }
@@ -216,8 +258,8 @@ enum ImageDecode {
     /// UIImage e imutavel; o involucro so serve para atravessar a tarefa em segundo plano.
     private struct Decoded: @unchecked Sendable { let image: UIImage? }
 
-    static func decode(_ data: Data, maxPixel: Int) async -> UIImage? {
-        await Task.detached(priority: .userInitiated) { Decoded(image: image(data, maxPixel: maxPixel)) }.value.image
+    static func decode(_ data: Data, maxPixel: Int, mine: Bool = false) async -> UIImage? {
+        await Task.detached(priority: .userInitiated) { Decoded(image: image(data, maxPixel: maxPixel, mine: mine)) }.value.image
     }
 }
 
@@ -388,7 +430,7 @@ struct SendImageSheet: View {
         .padding(24)
         .presentationDetents([.large])
         .presentationBackground(c.surface)
-        .task { preview = await ImageDecode.decode(picked.data, maxPixel: 1200) }
+        .task { preview = await ImageDecode.decode(picked.data, maxPixel: 1200, mine: true) }
     }
 }
 
@@ -447,11 +489,13 @@ struct FileContent: View {
 }
 
 /// Opcoes de um ficheiro: ver dentro da app (Quick Look) ou guardar onde o utilizador escolher.
+/// As paginas web, SVG e webarchive so se guardam (`FilePreview.canShow`).
 struct FileActionsView: View {
     let m: ChatMessage
     let load: (ChatMessage) async -> Data?
     @State private var url: URL?
     @State private var failed = false
+    @State private var canShow = true
     @State private var exporting = false
     @State private var saved: Bool?
     @Environment(\.dismiss) private var dismiss
@@ -461,8 +505,10 @@ struct FileActionsView: View {
         let name = m.attachment?.fileName ?? "ficheiro"
         NavigationStack {
             Group {
-                if let url {
+                if let url, canShow {
                     QuickLookView(url: url).ignoresSafeArea(edges: .bottom)
+                } else if url != nil {
+                    Text(s("ios_no_preview")).font(.sBodyMedium).multilineTextAlignment(.center).padding()
                 } else if failed {
                     Text(s("t_nao_foi_possivel_abrir_o_ficheiro")).font(.sBodyMedium).padding()
                 } else {
@@ -485,6 +531,7 @@ struct FileActionsView: View {
         }
         .task {
             guard url == nil, let data = await load(m) else { failed = url == nil; return }
+            canShow = FilePreview.canShow(data, name: name)
             do { url = try FilePreview.write(data, name: name) } catch { failed = true }
         }
         .onDisappear { if let u = url { FilePreview.remove(u) } }

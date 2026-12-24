@@ -45,10 +45,15 @@
 "gcall_me" = "Eu";
 "gcall_name_text" = "Quem não te tem nos contactos vê este nome.";
 "gcall_name_title" = "O teu nome nesta chamada";
+"gcall_not_contact" = "Não está nos teus contactos";
 "gcall_notice" = "Nas chamadas de grupo, o teu endereço de rede fica visível aos outros participantes.";
 "gcall_title" = "Chamada de grupo";
 "gcall_video_title" = "Videochamada de grupo";
 "gcall_waiting" = "À espera de quem entra…";
+"group_invite_from" = "Enviado por %1$@";
+"group_invite_members" = "Membros: %1$@";
+"group_invite_replaces" = "Já tens este grupo. Se aceitares, a lista de membros passa a ser a deste convite.";
+"group_invite_title" = "Convite para o grupo \"%1$@\"";
 "ios_bio_changed" = "O Face ID, o Touch ID ou o código do iPhone mudaram. Usa o código da app e volta a ativar o desbloqueio rápido.";
 "ios_bio_confirm" = "Confirma com o teu código. A seguir, o iPhone pede o Face ID, o Touch ID ou o código do iPhone.";
 "ios_bio_unavailable" = "Indisponível: este iPhone não tem código de bloqueio.";
@@ -56,6 +61,7 @@
 "ios_mic_denied_call" = "Sem acesso ao microfone não é possível fazer chamadas. Podes ativá-lo nas Definições do iPhone.";
 "ios_no_image_to_paste" = "Não há nenhuma imagem copiada.";
 "ios_no_image_to_paste_hint" = "No teclado de GIFs, toca no GIF para o copiar e depois escolhe Colar imagem ou GIF.";
+"ios_no_preview" = "Este tipo de ficheiro não se abre dentro da app. Podes guardá-lo.";
 "ios_open_settings" = "Abrir Definições";
 "ios_paste_image" = "Colar imagem ou GIF";
 "ios_quick_unlock" = "Face ID, Touch ID ou código do iPhone";
@@ -74,6 +80,7 @@
 "msg_copied" = "Copiado";
 "msg_copy" = "Copiar mensagem";
 "msg_copy_link" = "Copiar link";
+"photo_community_note" = "Como tens uma medalha, a tua foto também aparece na Comunidade, onde a vê quem não é teu contacto.";
 "photo_invalid" = "Essa imagem não serve como foto de perfil.";
 "photo_preview_note" = "Depois de aplicar, só podes voltar a mudar a foto daqui a 72 horas.";
 "photo_updated" = "Foto atualizada";

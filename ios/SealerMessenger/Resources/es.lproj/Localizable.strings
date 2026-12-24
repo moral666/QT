@@ -45,10 +45,15 @@
 "gcall_me" = "Yo";
 "gcall_name_text" = "Quien no te tenga en sus contactos verá este nombre.";
 "gcall_name_title" = "Tu nombre en esta llamada";
+"gcall_not_contact" = "No está en tus contactos";
 "gcall_notice" = "En las llamadas de grupo, tu dirección de red es visible para los demás participantes.";
 "gcall_title" = "Llamada de grupo";
 "gcall_video_title" = "Videollamada de grupo";
 "gcall_waiting" = "Esperando a que entren los demás…";
+"group_invite_from" = "Enviada por %1$@";
+"group_invite_members" = "Miembros: %1$@";
+"group_invite_replaces" = "Ya tienes este grupo. Si aceptas, la lista de miembros se cambia por la de esta invitación.";
+"group_invite_title" = "Invitación al grupo «%1$@»";
 "ios_bio_changed" = "Face ID, Touch ID o el código del iPhone han cambiado. Usa el código de la app y vuelve a activar el desbloqueo rápido.";
 "ios_bio_confirm" = "Confirma con tu código. Después, el iPhone pide Face ID, Touch ID o el código del iPhone.";
 "ios_bio_unavailable" = "No disponible: este iPhone no tiene código.";
@@ -56,6 +61,7 @@
 "ios_mic_denied_call" = "Sin acceso al micrófono no se pueden hacer llamadas. Puedes activarlo en los Ajustes del iPhone.";
 "ios_no_image_to_paste" = "No hay ninguna imagen copiada.";
 "ios_no_image_to_paste_hint" = "En el teclado de GIF, toca un GIF para copiarlo y luego elige Pegar imagen o GIF.";
+"ios_no_preview" = "Este tipo de archivo no se abre dentro de la app. Puedes guardarlo.";
 "ios_open_settings" = "Abrir Ajustes";
 "ios_paste_image" = "Pegar imagen o GIF";
 "ios_quick_unlock" = "Face ID, Touch ID o código del iPhone";
@@ -74,6 +80,7 @@
 "msg_copied" = "Copiado";
 "msg_copy" = "Copiar mensaje";
 "msg_copy_link" = "Copiar enlace";
+"photo_community_note" = "Como tienes una insignia, tu foto también aparece en la Comunidad, donde la ven personas que no son tus contactos.";
 "photo_invalid" = "Esa imagen no sirve como foto de perfil.";
 "photo_preview_note" = "Después de aplicarla, solo podrás volver a cambiar la foto dentro de 72 horas.";
 "photo_updated" = "Foto actualizada";

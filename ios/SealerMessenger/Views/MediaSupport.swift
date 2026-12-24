@@ -187,6 +187,29 @@ enum FilePreview {
         return url
     }
 
+    /// Extensoes que o Quick Look abre como pagina web, que pode ir buscar coisas a internet.
+    private static let webExtensions: Set<String> = ["html", "htm", "xhtml", "xht", "xhtm", "shtml", "shtm", "mht", "mhtml",
+                                                      "svg", "svgz", "webarchive"]
+
+    /// Mostrar dentro da app? HTML, SVG e webarchive nao (1.2.0): abrir um podia ligar-se a um site e
+    /// dizer-lhe o endereco de rede deste iPhone. Podem guardar-se na mesma.
+    static func canShow(_ data: Data, name: String) -> Bool {
+        let ext = (FilePrep.cleanName(name) as NSString).pathExtension.lowercased()
+        if webExtensions.contains(ext) { return false }
+        let type = ext.isEmpty ? nil : UTType(filenameExtension: ext)
+        if let type, [UTType.html, .svg, .webArchive].contains(where: { type.conforms(to: $0) }) { return false }
+        // Extensao conhecida: o iOS abre-o por ela. Sem ela, conta o conteudo.
+        if let type, !type.isDynamic { return true }
+        return !looksLikeWeb(data)
+    }
+
+    /// Pelo conteudo: HTML ou SVG no inicio, ou um webarchive (lista de propriedades com paginas).
+    static func looksLikeWeb(_ data: Data) -> Bool {
+        let head = String(decoding: data.prefix(4096).filter { $0 != 0 }, as: UTF8.self).lowercased()
+        if ["<html", "<!doctype html", "<svg", "<head", "<body", "<script"].contains(where: { head.contains($0) }) { return true }
+        return (head.hasPrefix("bplist") || head.contains("<plist")) && data.range(of: Data("WebMainResource".utf8)) != nil
+    }
+
     static func remove(_ url: URL) {
         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
     }

@@ -82,6 +82,9 @@ object Badges {
     /** Ha alguma coisa a desenhar (aro + medalha, ou o escudo). */
     fun shows(badge: Int): Boolean = colors(badge) != null || badge == LEGACY
 
+    /** Quem a tem aparece na Comunidade (todas menos a 10; a regra e a do nucleo). */
+    fun inCommunity(badge: Int): Boolean = badge != QF && shows(badge)
+
     /**
      * Escudo: lado do desenho em relacao ao avatar (passa um pouco para fora, sobretudo em
      * baixo, para a foto nao ficar muito mais pequena do que com o aro).

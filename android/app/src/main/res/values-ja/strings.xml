@@ -438,4 +438,11 @@
     <string name="gcall_me">自分</string>
     <string name="gcall_name_title">この通話での名前</string>
     <string name="gcall_name_text">あなたを連絡先に登録していない人にはこの名前が表示されます。</string>
+    <!-- 1.2.0 -->
+    <string name="group_invite_title">グループ「%1$s」への招待</string>
+    <string name="group_invite_from">送信者：%1$s</string>
+    <string name="group_invite_members">メンバー：%1$s</string>
+    <string name="group_invite_replaces">このグループにはすでに参加しています。承認すると、メンバーリストがこの招待のものに置き換わります。</string>
+    <string name="gcall_not_contact">連絡先に登録されていません</string>
+    <string name="photo_community_note">バッジを持っているため、あなたの写真はコミュニティにも表示され、連絡先以外の人にも見えます。</string>
 </resources>

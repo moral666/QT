@@ -6,6 +6,29 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 24 de dezembro de 2026: apps 1.2.0 para Android e iPhone
+
+- **Núcleo novo nas duas apps:** passam a usar as proteções descritas nas duas entradas a seguir. Quem
+  atualiza da 1.1.2 mantém a conta, as conversas, os grupos e as definições.
+- **Grupos:** quem saiu de um grupo e volta a ser convidado vê o convite no topo das conversas, com
+  Aceitar e Recusar. Se já estiver no grupo, a app avisa que aceitar troca a lista de membros.
+- **Mensagens:** antes de enviar ou denunciar, a app confirma o ID da pessoa com o relay. Se não der
+  para confirmar uma, as mensagens para as outras seguem na mesma. Ao aceitar um convite, as imagens
+  que vinham com ele descarregam logo.
+- **Bloqueio da app nas chamadas:** com o bloqueio ativo, durante uma chamada só se veem os controlos
+  dela, e a app bloqueia no fim de qualquer chamada, a dois ou de grupo, atendida ou não. O ecrã
+  bloqueado também não mostra nomes nas chamadas de grupo.
+- **Toque:** para assim que se saiba que não há uma chamada válida.
+- **Chamadas de grupo:** quem não está nos teus contactos aparece assinalado.
+- **Medalhas:** as retiradas deixam de aparecer. Quem tem medalha vê, junto à foto de perfil, que a foto
+  também aparece na Comunidade.
+- **Imagens:** as de dimensões extremas são verificadas antes de abrir.
+- **Android:** a cache das imagens animadas é limpa ao abrir e ao bloquear a app, a chave do bloqueio
+  da app deixa de depender do bloqueio do telemóvel até ao Android 14, e as ligações mantêm-se durante as
+  chamadas de grupo em segundo plano.
+- **iPhone:** a app religa também ao mudar de uma rede Wi-Fi para outra, e as páginas web, SVG e
+  webarchive recebidas só se guardam.
+
 ### 24 de dezembro de 2026: ordens assinadas entre relays e medalhas retiradas
 
 - **Relays (operador):** as ordens do operador que passam de um relay para outro vão assinadas no

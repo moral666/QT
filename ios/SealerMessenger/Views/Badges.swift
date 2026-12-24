@@ -31,6 +31,9 @@ enum Badges {
     /// Ha alguma coisa a desenhar (aro + medalha, ou o escudo).
     static func shows(_ badge: Int) -> Bool { colors(badge) != nil || badge == legacy }
 
+    /// Quem a tem aparece na Comunidade (todas menos a 10; a regra e a do nucleo).
+    static func inCommunity(_ badge: Int) -> Bool { badge != qf && shows(badge) }
+
     /// (sombra, brilho) em RGB 0...255; nil = sem aro.
     static func colors(_ badge: Int) -> (UInt32, UInt32)? {
         switch badge {
