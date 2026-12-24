@@ -36,6 +36,8 @@ pub enum ClientMessage {
     ///
     /// - `pow`: prova de trabalho da conta (`qt_core::pow`). Obrigatoria quando o
     ///   relay ainda nao tem bundle desta conta (conta nova ou expirada).
+    /// - `pow_light`: prova leve de `pow` (`qt_core::pow`), que o relay confere primeiro. As apps
+    ///   ate a 1.1.x nao a enviam e entram por uma quota propria, mais pequena.
     /// - `one_time_pre_keys`: se vier, SUBSTITUI as one-time prekeys guardadas
     ///   (`[4 numero BE][32 publica]` cada, ate `MAX_OTPKS`). O relay entrega uma
     ///   por cada `FetchPreKeyBundle` e apaga-a.
@@ -44,6 +46,8 @@ pub enum ClientMessage {
         bundle_bytes: Vec<u8>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pow: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pow_light: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         one_time_pre_keys: Option<Vec<Vec<u8>>>,
     },

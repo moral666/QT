@@ -42,10 +42,18 @@ const MONTH: u64 = 30 * DAY;
 const MAX_WRONG_POW: u8 = 3;
 /// Verificacoes de prova de trabalho ao mesmo tempo, em todo o relay.
 const POW_AT_ONCE: usize = 2;
+/// Quanto espera pela vaga a prova de uma app antiga.
+const OLD_POW_WAIT: Duration = Duration::from_secs(2);
 
 fn pow_slots() -> &'static tokio::sync::Semaphore {
     static SLOTS: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
     SLOTS.get_or_init(|| tokio::sync::Semaphore::new(POW_AT_ONCE))
+}
+
+/// O mesmo para as provas das apps antigas: uma de cada vez, fora das vagas das novas.
+fn old_pow_slots() -> &'static tokio::sync::Semaphore {
+    static SLOTS: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    SLOTS.get_or_init(|| tokio::sync::Semaphore::new(1))
 }
 
 const MB: u64 = 1024 * 1024;
@@ -82,6 +90,8 @@ pub struct ServerConfig {
     pub register_rate: crate::limits::Rate,
     /// Provas de trabalho verificadas em todo o relay.
     pub pow_rate: crate::limits::Rate,
+    /// O mesmo para as apps antigas (sem prova leve): quota a parte, mais pequena.
+    pub pow_rate_old: crate::limits::Rate,
     /// Contas novas em todo o relay.
     pub new_accounts: crate::limits::Rate,
     /// Ligacoes autenticadas sem conta neste relay, no total (0 = sem limites para elas).
@@ -141,6 +151,7 @@ impl Default for ServerConfig {
             fetch_rate: crate::limits::Rate { burst: 120, per_minute: 240 },
             register_rate: crate::limits::Rate { burst: 20, per_minute: 10 },
             pow_rate: crate::limits::Rate { burst: 120, per_minute: 600 },
+            pow_rate_old: crate::limits::Rate { burst: 30, per_minute: 150 },
             new_accounts: crate::limits::Rate { burst: 300, per_minute: 30 },
             max_unregistered: 2000,
             unregistered_idle: Duration::from_secs(30),
@@ -686,7 +697,7 @@ async fn handle_client_message(
     let young = session.slot.younger_than(DAY);
     match msg {
         ClientMessage::Authenticate { .. } => err("ja autenticado"),
-        ClientMessage::RegisterPreKeyBundle { user_id, bundle_bytes, pow, one_time_pre_keys } => {
+        ClientMessage::RegisterPreKeyBundle { user_id, bundle_bytes, pow, pow_light, one_time_pre_keys } => {
             if user_id != me {
                 return err("so podes registar o teu proprio bundle");
             }
@@ -723,7 +734,7 @@ async fn handle_client_message(
                 Err(e) => return internal(e),
             };
             if nova && cfg.require_pow {
-                match check_pow(signing, pow, cfg).await {
+                match check_pow(signing, pow, pow_light, cfg).await {
                     PowCheck::Valid => {}
                     PowCheck::Busy => {
                         stats::inc(&STATS.pow_limited);
@@ -1514,17 +1525,63 @@ enum PowCheck {
     Busy,
 }
 
-/// Verifica a prova de trabalho fora das threads do relay, poucas de cada vez.
-async fn check_pow(signing: [u8; 32], pow: Option<u64>, cfg: &ServerConfig) -> PowCheck {
+/// Provas leves certas cuja prova principal estava errada (parte do hash delas): repetidas, ja
+/// nao gastam nada. So em memoria; enche e recomeca.
+const MAX_FAILED_POW: usize = 4096;
+
+fn failed_pow() -> std::sync::MutexGuard<'static, std::collections::HashSet<[u8; 16]>> {
+    static FAILED: OnceLock<std::sync::Mutex<std::collections::HashSet<[u8; 16]>>> = OnceLock::new();
+    FAILED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Verifica a prova de trabalho fora das threads do relay, poucas de cada vez. Primeiro a prova
+/// leve (um SHA-256): errada, acaba aqui sem gastar a quota. Sem ela (apps antigas), uma quota e
+/// uma vaga so delas.
+async fn check_pow(signing: [u8; 32], pow: Option<u64>, light: Option<u64>, cfg: &ServerConfig) -> PowCheck {
+    use crate::limits::{allow, Limited};
     let Some(nonce) = pow else { return PowCheck::Wrong };
-    if !crate::limits::allow(crate::limits::Limited::Pow, "*", cfg.pow_rate) {
+    let mut light_id = None;
+    let slot = match light {
+        Some(light) => {
+            let Some(h) = qt_core::pow::pow_light_verify(&signing, nonce, light, qt_core::pow::POW_LIGHT_BITS) else {
+                return PowCheck::Wrong;
+            };
+            let mut id = [0u8; 16];
+            id.copy_from_slice(&h[16..]);
+            if failed_pow().contains(&id) {
+                return PowCheck::Wrong;
+            }
+            light_id = Some(id);
+            if !allow(Limited::Pow, "*", cfg.pow_rate) {
+                return PowCheck::Busy;
+            }
+            pow_slots().try_acquire().ok()
+        }
+        None => {
+            if !allow(Limited::PowOld, "*", cfg.pow_rate_old) {
+                return PowCheck::Busy;
+            }
+            // Ha uma so vaga: espera um pouco por ela (a quota ja diz quantas podem esperar).
+            tokio::time::timeout(OLD_POW_WAIT, old_pow_slots().acquire()).await.ok().and_then(Result::ok)
+        }
+    };
+    if slot.is_none() {
         return PowCheck::Busy;
     }
-    let Ok(_slot) = pow_slots().try_acquire() else { return PowCheck::Busy };
     let check = tokio::task::spawn_blocking(move || qt_core::pow::pow_verify(&signing, nonce, qt_core::pow::POW_BITS));
     match check.await {
         Ok(true) => PowCheck::Valid,
-        _ => PowCheck::Wrong,
+        Ok(false) => {
+            if let Some(id) = light_id {
+                let mut failed = failed_pow();
+                if failed.len() >= MAX_FAILED_POW {
+                    failed.clear();
+                }
+                failed.insert(id);
+            }
+            PowCheck::Wrong
+        }
+        Err(_) => PowCheck::Wrong,
     }
 }
 

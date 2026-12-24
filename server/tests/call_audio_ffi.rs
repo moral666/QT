@@ -84,6 +84,10 @@ async fn chamada_como_na_app() {
         b.c.send_text(a.cid(), "olá!".into()).unwrap();
         deliver(&b, &a);
         deliver(&a, &b);
+        b.c.call_contacts_sync(vec![a.cid()]).unwrap();
+        a.c.call_contacts_sync(vec![b.cid()]).unwrap();
+        deliver(&b, &a);
+        deliver(&a, &b);
 
         // A Alice liga e arranca logo o audio (entra na sala enquanto toca).
         let call = a.c.call_start(b.cid()).unwrap().call_id;

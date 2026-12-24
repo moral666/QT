@@ -97,6 +97,11 @@ fn fatal(msg: &str) -> ! {
     std::process::exit(1)
 }
 
+fn from_hex(h: &str) -> Option<Vec<u8>> {
+    let ok = h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit());
+    ok.then(|| (0..32).filter_map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).ok()).collect())
+}
+
 fn s<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
@@ -160,7 +165,10 @@ impl Relay {
     async fn connect(qt: &Arc<QtClient>, url: &str, pin: &Option<String>) -> Result<Relay, String> {
         qt_transport::ws_transport::check_url_policy(url)
             .map_err(|_| "o relay tem de usar wss:// (ws:// so em builds de debug para localhost)".to_string())?;
-        let noise = qt.relay_noise_session().map_err(s)?;
+        let noise = match pin {
+            Some(p) => qt.relay_noise_session(from_hex(p.trim()).ok_or("--pin invalido (esperado 64 caracteres hex)")?).map_err(s)?,
+            None => qt.relay_noise_session_unverified().map_err(s)?,
+        };
         let (mut ws, _) = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async(url))
             .await
             .map_err(|_| "tempo esgotado a ligar ao relay".to_string())?
@@ -168,13 +176,12 @@ impl Relay {
         while !noise.is_finished() {
             ws.send(Message::Binary(noise.write_step().map_err(s)?)).await.map_err(s)?;
             if !noise.is_finished() {
-                noise.read_step(next_binary(&mut ws).await?).map_err(s)?;
-            }
-        }
-        if let Some(p) = pin {
-            let got: String = noise.remote_static_public_key().map_err(s)?.iter().map(|b| format!("{b:02x}")).collect();
-            if !got.eq_ignore_ascii_case(p.trim()) {
-                return Err("a chave do relay e diferente da esperada (--pin): possivel intermediario, ligacao recusada".into());
+                let answer = next_binary(&mut ws).await?;
+                // Com --pin, outra chave do relay da erro aqui, antes de enviarmos a nossa.
+                noise.read_step(answer).map_err(|e| match pin {
+                    Some(_) => format!("a chave do relay nao e a esperada (--pin), possivel intermediario, ligacao recusada: {e}"),
+                    None => s(e),
+                })?;
             }
         }
         let mut r = Relay { ws, noise };

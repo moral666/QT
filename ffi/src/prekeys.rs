@@ -28,6 +28,7 @@ const KV_OPK_UPLOAD: &str = "opk_upload_ts";
 const KV_OPK_BATCHES: &str = "opk_batches";
 pub(crate) const KV_OPK_NEXT: &str = "opk_next";
 const KV_POW: &str = "pow_nonce";
+const KV_POW_LIGHT: &str = "pow_light";
 
 /// Numero da signed pre-key e da prekey PQ antes da rotacao existir (apps ate a 0.9.2).
 pub(crate) const FIRST_ID: u32 = 1;
@@ -128,6 +129,7 @@ pub(crate) fn rotate_if_due(c: &st::rusqlite::Connection, ident: &mut st::Stored
                 st::delete_pq_prekey(c, gone)?;
             }
         }
+        crate::old_sessions::prune(c, spk_id, pq_id)?;
     }
     Ok((spk_id, created, pq_id))
 }
@@ -192,13 +194,15 @@ pub(crate) fn one_time_prekeys_to_upload(c: &st::rusqlite::Connection) -> Result
     ))
 }
 
-/// `nonce` da prova de trabalho guardado (se ja foi calculado).
-pub(crate) fn stored_pow(c: &st::rusqlite::Connection) -> Result<Option<u64>, QtError> {
-    get_u64(c, KV_POW)
+/// `nonce` da prova de trabalho guardado (se ja foi calculado) e a prova leve dele.
+pub(crate) fn stored_pow(c: &st::rusqlite::Connection) -> Result<Option<(u64, Option<u64>)>, QtError> {
+    let Some(n) = get_u64(c, KV_POW)? else { return Ok(None) };
+    Ok(Some((n, get_u64(c, KV_POW_LIGHT)?)))
 }
 
-pub(crate) fn save_pow(c: &st::rusqlite::Connection, nonce: u64) -> Result<(), QtError> {
+pub(crate) fn save_pow(c: &st::rusqlite::Connection, nonce: u64, light: u64) -> Result<(), QtError> {
     st::kv_set(c, KV_POW, &nonce.to_be_bytes())?;
+    st::kv_set(c, KV_POW_LIGHT, &light.to_be_bytes())?;
     Ok(())
 }
 
@@ -275,6 +279,8 @@ mod tests {
         let pow = body["pow"].as_u64().unwrap();
         let signing: [u8; 32] = c.export_public_identity().unwrap().signing_public.try_into().unwrap();
         assert!(qt_core::pow::pow_verify(&signing, pow, qt_core::pow::POW_BITS));
+        let light = body["pow_light"].as_u64().unwrap();
+        assert!(qt_core::pow::pow_light_verify(&signing, pow, light, qt_core::pow::POW_LIGHT_BITS).is_some());
         let keys = body["one_time_pre_keys"].as_array().unwrap();
         assert_eq!(keys.len(), OPK_BATCH as usize);
         assert!(keys.iter().all(|k| k.as_array().unwrap().len() == 36));
@@ -282,6 +288,12 @@ mod tests {
         let r2 = json(&c.relay_request_register_bundle(bundle).unwrap());
         assert_eq!(r2["RegisterPreKeyBundle"]["pow"].as_u64(), Some(pow));
         assert!(r2["RegisterPreKeyBundle"].get("one_time_pre_keys").is_none());
+        assert_eq!(r2["RegisterPreKeyBundle"]["pow_light"].as_u64(), Some(light));
+        // Base de uma app antiga (so com o `nonce`): fica o mesmo e junta-se a prova leve.
+        st::kv_delete(&c.lock().unwrap(), KV_POW_LIGHT).unwrap();
+        let r3 = json(&c.relay_request_register_bundle(vec![]).unwrap());
+        assert_eq!(r3["RegisterPreKeyBundle"]["pow"].as_u64(), Some(pow));
+        assert_eq!(r3["RegisterPreKeyBundle"]["pow_light"].as_u64(), Some(light));
     }
 
     #[test]

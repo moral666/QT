@@ -116,7 +116,7 @@ fn uid(s: &SigningKeyPair) -> String {
 async fn registar_em(url: &str, s: &SigningKeyPair) -> ServerMessage {
     let mut c = ligar(url, s).await;
     let pow = qt_core::pow::pow_solve(&s.verifying_key.to_bytes(), qt_core::pow::POW_BITS);
-    c.request(ClientMessage::RegisterPreKeyBundle { user_id: uid(s), bundle_bytes: valid_bundle(s, 1), pow, one_time_pre_keys: None })
+    c.request(ClientMessage::RegisterPreKeyBundle { user_id: uid(s), bundle_bytes: valid_bundle(s, 1), pow, pow_light: None, one_time_pre_keys: None })
         .await
         .unwrap()
 }
@@ -307,6 +307,7 @@ async fn conta(url: &str) -> (SigningKeyPair, RelayClient) {
             user_id: uid(&s),
             bundle_bytes: valid_bundle(&s, 1),
             pow,
+            pow_light: None,
             one_time_pre_keys: Some(otpks),
         })
         .await

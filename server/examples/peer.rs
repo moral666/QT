@@ -41,7 +41,7 @@ async fn exchange(ws: &mut Ws, noise: &Arc<NoiseSession>, req: Vec<u8>) -> Resul
 
 /// Uma ligacao nova por pedido (simples; a app Android mantem a ligacao e faz reconnect).
 async fn rpc(qt: &Arc<QtClient>, url: &str, pin: &Option<String>, req: Vec<u8>) -> Result<RelayResponse, String> {
-    let noise = qt.relay_noise_session().map_err(s)?;
+    let noise = qt.relay_noise_session_unverified().map_err(s)?;
     let (mut ws, _) = tokio_tungstenite::connect_async(url).await.map_err(s)?;
     while !noise.is_finished() {
         ws.send(Message::Binary(noise.write_step().map_err(s)?)).await.map_err(s)?;

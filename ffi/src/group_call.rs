@@ -174,8 +174,11 @@ struct Leg {
     /// Chaves do audio (com a resposta), ate o motor existir.
     media: Option<MediaSession>,
     answered: bool,
-    addrs_sent: bool,
+    /// Os meus enderecos ja enviados nesta perna (outra vez se a rede mudar a meio).
+    addrs: crate::call::SentAddrs,
     peer_addrs: Option<Vec<SocketAddr>>,
+    /// Listas que ele ja enviou.
+    peer_lists: u8,
     peer_camera: bool,
     peer_name: Option<String>,
     #[cfg(feature = "calls")]
@@ -237,6 +240,11 @@ pub(crate) struct GroupCalls {
 }
 
 impl GroupCalls {
+    /// Public IDs de quem esta nas chamadas que conheco.
+    pub(crate) fn roster(&self) -> Vec<String> {
+        self.cur.iter().map(|g| &g.roster).chain(self.known.values().map(|k| &k.roster)).flat_map(|r| r.values().cloned()).collect()
+    }
+
     pub(crate) fn in_call(&self) -> bool {
         self.cur.as_ref().is_some_and(|g| g.state == State::Joined)
     }
@@ -248,6 +256,53 @@ impl GroupCalls {
     pub(crate) fn cur_any(&mut self) -> bool {
         expire(self);
         self.cur.is_some()
+    }
+
+    /// Bloqueei `cid`: sai ja da chamada de grupo deste lado (a perna com ele para, sem o avisar)
+    /// e da lista, para nao voltar a entrar nela.
+    pub(crate) fn remove_blocked(&mut self, cid: &str) {
+        let mut left = Vec::new();
+        self.known.retain(|id, k| {
+            let was = k.roster.remove(cid).is_some();
+            k.present.remove(cid);
+            if (was && k.present.is_empty()) || k.from == cid {
+                left.push((*id, k.from.clone()));
+                return false;
+            }
+            true
+        });
+        for (id, from) in left {
+            self.remember_ended(id);
+            self.changed_known(&from);
+        }
+        let Some(g) = self.cur.as_mut() else { return };
+        g.early.remove(cid);
+        g.waiting.remove(cid);
+        if g.roster.remove(cid).is_none() {
+            return;
+        }
+        g.present.remove(cid);
+        if let Some(leg) = g.legs.remove(cid) {
+            #[cfg(feature = "calls")]
+            leg.stop();
+            #[cfg(not(feature = "calls"))]
+            drop(leg);
+        }
+        // Convite dele por atender, ou ja ninguem la dentro: para de tocar.
+        let ringing_for_nobody = g.state == State::Ringing && (g.from == cid || g.present.is_empty());
+        #[cfg(feature = "calls")]
+        if let Some(a) = &self.audio {
+            a.remove_leg(cid);
+        }
+        if ringing_for_nobody {
+            // Nao fica como "a decorrer" na conversa de quem bloqueei.
+            if g.from == cid {
+                g.present.clear();
+            }
+            self.end(GroupCallEndReason::Missed);
+        } else {
+            self.changed();
+        }
     }
 
     /// O nucleo vai fechar: o audio e o video do grupo param (ver `Drop for QtClient`).
@@ -499,8 +554,9 @@ impl Leg {
             relay,
             media: None,
             answered: false,
-            addrs_sent: false,
+            addrs: Default::default(),
             peer_addrs: None,
+            peer_lists: 0,
             peer_camera: false,
             peer_name: None,
             #[cfg(feature = "calls")]
@@ -880,9 +936,10 @@ pub(crate) fn on_group_call(client: &QtClient, c: &st::rusqlite::Connection, cid
             let Some(addrs) = decode_addrs(&rest[16..]) else { return Ok(no_change) };
             let Some(g) = gc.cur.as_mut() else { return Ok(no_change) };
             let Some(leg) = g.legs.get_mut(cid) else { return Ok(no_change) };
-            if leg.id[..] != rest[..16] || !leg.answered {
+            if leg.id[..] != rest[..16] || !leg.answered || leg.peer_lists >= crate::call::MAX_ADDR_LISTS {
                 return Ok(no_change);
             }
+            leg.peer_lists += 1;
             #[cfg(feature = "calls")]
             if let Some(a) = &leg.audio {
                 a.p2p_set_peer(addrs.clone());
@@ -936,7 +993,7 @@ fn start_leg_engine(gc: &mut GroupCalls, audio: &Arc<GroupAudio>, peer: &str) {
     }
     let Some((url, key)) = audio.relay_for(leg.relay.as_deref()) else { return };
     let Ok(cfg) = crate::call_audio::engine_config(&url) else { return };
-    let Ok(join) = qt_call::engine::join_packet(&key, leg.role, &leg.room) else { return };
+    let Ok(join) = qt_call::engine::JoinTicket::new(&key, leg.role, &leg.room) else { return };
     let Ok(engine) = qt_call::engine::CallEngine::start_pending(cfg, leg.room.clone(), join) else { return };
     let a = crate::call_audio::CallAudio::new(engine);
     if let Some(m) = leg.media.take() {
@@ -1355,12 +1412,11 @@ impl QtClient {
         if let Some(g) = gc.cur.as_mut() {
             let tx = c.unchecked_transaction()?;
             for (peer, leg) in g.legs.iter_mut() {
-                if !leg.answered || leg.addrs_sent {
+                if !leg.answered {
                     continue;
                 }
                 let Some(local) = leg.audio.as_ref().and_then(|a| a.p2p_local_candidates()) else { continue };
-                leg.addrs_sent = true;
-                if !local.is_empty() {
+                if leg.addrs.changed(&local) {
                     let mut extra = leg.id.to_vec();
                     extra.extend_from_slice(&encode_addrs(&local));
                     queue(self, &tx, &g.roster, peer, &encode(OP_ADDRS, &g.id, &extra), None)?;
@@ -2217,6 +2273,48 @@ mod mesh_tests {
         for p in &peers[..2] {
             p.c.group_call_leave(start.call_id.clone()).unwrap();
         }
+    }
+
+    /// Bloquear quem esta comigo na chamada de grupo: a perna com ele acaba ja, os outros ficam.
+    #[test]
+    fn bloquear_tira_da_chamada_de_grupo_em_curso() {
+        let (peers, gid) = group(3);
+        let all: Vec<&Peer> = peers.iter().collect();
+        let id = peers[0].c.group_call_add(gid.clone(), false).unwrap().call_id;
+        let mut auds = vec![audio(&peers[0], &id)];
+        flush_all(&all);
+        for p in &peers[1..] {
+            incoming(p).unwrap();
+            p.c.group_call_join(id.clone()).unwrap();
+            auds.push(audio(p, &id));
+            flush_all(&all);
+        }
+        let (blocked, other) = (peers[1].cid(), peers[2].cid());
+        let here = |p: &Peer| -> Vec<String> { p.c.group_call_participants(id.clone()).unwrap().into_iter().map(|x| x.contact_id).collect() };
+        assert!(run(&all, 20, || auds[0].direct(blocked.clone()) && auds[0].direct(other.clone())));
+
+        peers[0].c.block_contact(blocked.clone()).unwrap();
+        assert_eq!(here(&peers[0]), std::slice::from_ref(&other), "sai logo, sem esperar por nada");
+        assert!(auds[0].leg(&blocked).is_none(), "o audio dele parou");
+        assert!(peers[0].c.group_call_events().unwrap().iter().any(|e| matches!(e, GroupCallEvent::Changed { .. })));
+        // Continua com o outro, e o bloqueado nao volta a entrar.
+        run(&all, 3, || false);
+        assert_eq!(here(&peers[0]), std::slice::from_ref(&other));
+        assert!(auds[0].direct(other.clone()));
+        // Os outros dois continuam a falar um com o outro.
+        assert!(here(&peers[2]).contains(&blocked));
+
+        // A tocar com um convite dele: para de tocar.
+        for p in &peers {
+            p.c.group_call_leave(id.clone()).unwrap();
+        }
+        flush_all(&all);
+        peers[1].c.group_call_add(vec![gid[2].clone()], false).unwrap();
+        flush_all(&all);
+        incoming(&peers[2]).expect("toca");
+        peers[2].c.block_contact(blocked).unwrap();
+        assert_eq!(peers[2].c.group_call_current().unwrap(), None);
+        assert!(!peers[2].c.group_call_events().unwrap().iter().any(|e| matches!(e, GroupCallEvent::Ongoing { .. })));
     }
 
     #[test]

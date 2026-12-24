@@ -312,13 +312,24 @@ pub fn attachments_matching(
     conn: &Connection,
     outgoing: bool,
     body_fragment: &str,
+    mut wanted: impl FnMut(&str) -> bool,
 ) -> Result<Vec<(String, Vec<u8>)>, StorageError> {
     let pattern = format!("%{}%", body_fragment.replace(['%', '_'], ""));
     let mut stmt = conn.prepare(
-        "SELECT contact_id, msg_id FROM messages WHERE kind = ?1 AND outgoing = ?2 AND body LIKE ?3 ORDER BY seq LIMIT 200",
+        "SELECT contact_id, msg_id FROM messages WHERE kind = ?1 AND outgoing = ?2 AND body LIKE ?3 ORDER BY seq",
     )?;
-    let rows = stmt.query_map(params![KIND_ATTACHMENT, outgoing as i64, pattern], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    let mut rows = stmt.query(params![KIND_ATTACHMENT, outgoing as i64, pattern])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        let conv: String = r.get(0)?;
+        if wanted(&conv) {
+            out.push((conv, r.get(1)?));
+            if out.len() == 200 {
+                break;
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// `msg_id` de todos os anexos de um contacto (para apagar os ficheiros).

@@ -48,7 +48,8 @@ pub const MAX_WS_MESSAGE: usize = 65_535 + 64;
 pub struct ClientOptions {
     /// Timeout para ligar + handshake Noise.
     pub connect_timeout: std::time::Duration,
-    /// Se definido, o handshake falha se a chave estatica do servidor for diferente.
+    /// Se definido, o handshake para logo que o servidor mostre outra chave estatica, antes de
+    /// eu enviar a minha.
     pub expected_server_static: Option<Vec<u8>>,
 }
 
@@ -151,7 +152,10 @@ async fn client_connect_inner(
             .await
             .map_err(Box::new)?;
 
-    let mut handshake = NoiseHandshake::new_initiator(local_static_private)?;
+    let mut handshake = match &opts.expected_server_static {
+        Some(key) => NoiseHandshake::new_initiator_to(local_static_private, key).map_err(|_| TransportError::ServerKeyMismatch)?,
+        None => NoiseHandshake::new_initiator(local_static_private)?,
+    };
 
     // Padrao Noise_XX: iniciador escreve primeiro.
     while !handshake.is_finished() {
@@ -165,18 +169,18 @@ async fn client_connect_inner(
                 .ok_or(TransportError::ConnectionClosedDuringHandshake)?
             .map_err(Box::new)?;
             let bytes = expect_binary(msg)?;
-            handshake.read_step(&bytes)?;
+            // Outra chave: acaba aqui, sem enviar a terceira mensagem.
+            if let Err(e) = handshake.read_step(&bytes) {
+                let _ = ws_stream.close(None).await;
+                return Err(match e {
+                    NoiseError::RemoteKeyMismatch => TransportError::ServerKeyMismatch,
+                    e => e.into(),
+                });
+            }
         }
     }
 
-    let transport = handshake.into_transport()?;
-    if let Some(expected) = &opts.expected_server_static {
-        if transport.remote_static_public_key() != Some(expected.as_slice()) {
-            let _ = ws_stream.close(None).await;
-            return Err(TransportError::ServerKeyMismatch);
-        }
-    }
-    Ok((ws_stream, transport))
+    Ok((ws_stream, handshake.into_transport()?))
 }
 
 /// Lado SERVIDOR: aceita uma ligacao TCP ja promovida a WebSocket (feito

@@ -53,6 +53,8 @@ fn pair() -> (Peer, Peer) {
     a.c.send_text(b.cid(), "olá".into()).unwrap();
     deliver(&a, &b);
     b.c.send_text(a.cid(), "olá!".into()).unwrap();
+    a.c.call_contacts_sync(vec![b.cid()]).unwrap();
+    b.c.call_contacts_sync(vec![a.cid()]).unwrap();
     deliver(&b, &a);
     deliver(&a, &b);
     (a, b)

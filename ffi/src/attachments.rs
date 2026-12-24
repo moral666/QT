@@ -576,21 +576,33 @@ impl QtClient {
     }
 }
 
+/// Aceitei esta conversa: contacto guardado e nao bloqueado, ou grupo de que faco parte.
+fn accepted_conversation(c: &st::rusqlite::Connection, conv: &str) -> Result<bool, QtError> {
+    if crate::groups::is_group_conv(conv) {
+        return Ok(crate::groups::check_conversation(c, conv).is_ok());
+    }
+    Ok(crate::call::is_contact(c, conv)? && !crate::history::is_blocked_in(c, conv)?)
+}
+
 #[uniffi::export]
 impl QtClient {
     /// Anexos meus ainda por enviar ao relay (retomar depois de falhas/reinicios).
     pub fn attachments_pending_upload(&self) -> Result<Vec<AttachmentRef>, QtError> {
         let c = self.lock()?;
-        Ok(hm::attachments_matching(&c, true, &format!("\"st\":{ST_UPLOADING}"))?
+        Ok(hm::attachments_matching(&c, true, &format!("\"st\":{ST_UPLOADING}"), |_| true)?
             .into_iter()
             .map(|(contact_id, id)| AttachmentRef { contact_id, message_id: hex(&id) })
             .collect())
     }
 
-    /// Anexos recebidos ainda por descarregar.
+    /// Anexos recebidos ainda por descarregar, so de quem ja aceitei: contactos guardados
+    /// (`call_contacts_sync`) e grupos em que estou. Os de um convite por aceitar ficam na conversa
+    /// e entram aqui quando ele for aceite.
     pub fn attachments_pending_download(&self) -> Result<Vec<AttachmentRef>, QtError> {
         let c = self.lock()?;
-        Ok(hm::attachments_matching(&c, false, &format!("\"st\":{ST_DOWNLOADING}"))?
+        let mut accepted = std::collections::HashMap::new();
+        let wanted = |conv: &str| *accepted.entry(conv.to_string()).or_insert_with(|| accepted_conversation(&c, conv).unwrap_or(false));
+        Ok(hm::attachments_matching(&c, false, &format!("\"st\":{ST_DOWNLOADING}"), wanted)?
             .into_iter()
             .map(|(contact_id, id)| AttachmentRef { contact_id, message_id: hex(&id) })
             .collect())

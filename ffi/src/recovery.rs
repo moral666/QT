@@ -191,8 +191,7 @@ impl QtClient {
         let c = self.lock()?;
         let Some(e) = st::kv_get(&c, KV_ENTROPY)? else { return Ok(None) };
         let e = Zeroizing::new(e);
-        let arr: [u8; 16] = e.as_slice().try_into().map_err(|_| QtError::Storage)?;
-        let arr = Zeroizing::new(arr);
+        let arr = Zeroizing::new(<[u8; 16]>::try_from(e.as_slice()).map_err(|_| QtError::Storage)?);
         Ok(Some(qr::words_of(&arr)))
     }
 
@@ -299,6 +298,8 @@ impl QtClient {
     /// Telemovel novo: confere as palavras e deriva a chave da copia (Argon2, ~1 s; chamar
     /// fora da thread principal). Palavras erradas: `InvalidInput { field: "palavras" }`.
     pub fn recovery_prepare(&self, words: Vec<String>) -> Result<(), QtError> {
+        // As palavras que a app passou sao limpas da memoria mal deixam de ser precisas.
+        let words = Zeroizing::new(words);
         let entropy = qr::entropy_of(&words).map_err(words_err)?;
         let keys = derive(&entropy)?;
         *relock(&self.pending_recovery) = Some(PendingRecovery { entropy, keys });

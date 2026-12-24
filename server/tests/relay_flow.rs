@@ -226,6 +226,7 @@ async fn registo_e_consulta_de_prekey_bundle() {
             user_id: uid(&alice_signing),
             bundle_bytes: bundle_falso.clone(),
             pow: qt_core::pow::pow_solve(&alice_signing.verifying_key.to_bytes(), qt_core::pow::POW_BITS),
+            pow_light: None,
             one_time_pre_keys: None,
         },
     )

@@ -199,9 +199,11 @@ impl RelayClient {
     pub async fn register_bundle(&mut self, bundle_bytes: Vec<u8>) -> Result<(), RelayError> {
         let uid = self.user_id.clone();
         // Prova de trabalho (exigida a contas novas): calculada aqui, com a chave da conta.
-        let pow = qt_core::pow::pow_solve(&self.signing.verifying_key.to_bytes(), qt_core::pow::POW_BITS);
+        let key = self.signing.verifying_key.to_bytes();
+        let pow = qt_core::pow::pow_solve(&key, qt_core::pow::POW_BITS);
+        let pow_light = pow.and_then(|n| qt_core::pow::pow_light_solve(&key, n, qt_core::pow::POW_LIGHT_BITS));
         Self::expect_ack(
-            self.request(ClientMessage::RegisterPreKeyBundle { user_id: uid, bundle_bytes, pow, one_time_pre_keys: None })
+            self.request(ClientMessage::RegisterPreKeyBundle { user_id: uid, bundle_bytes, pow, pow_light, one_time_pre_keys: None })
                 .await?,
         )
     }

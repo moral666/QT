@@ -18,7 +18,7 @@
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use qt_call::codec::{FRAME_SAMPLES, SAMPLE_RATE};
-use qt_call::engine::{join_packet, CallEngine, EngineConfig, EngineStats, RelayTarget, Transport};
+use qt_call::engine::{CallEngine, EngineConfig, EngineStats, JoinTicket, RelayTarget, Transport};
 use qt_core::call::{CallKeys, MediaSession, Role, RoomKeys};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -119,11 +119,11 @@ fn main() {
 
     println!("A ligar ao relay das chamadas {} ({}) ...", o.relay, if o.ws { "WebSocket" } else { "UDP, com reserva WebSocket" });
     let a = Arc::new(
-        CallEngine::start(cfg_a, media(Role::Caller), join_packet(&pin, Role::Caller, &room).expect("pin"))
+        CallEngine::start(cfg_a, media(Role::Caller), JoinTicket::new(&pin, Role::Caller, &room).expect("pin"))
             .unwrap_or_else(|e| fatal(&format!("motor A: {e}"))),
     );
     let b = Arc::new(
-        CallEngine::start(cfg_b, media(Role::Callee), join_packet(&pin, Role::Callee, &room).expect("pin"))
+        CallEngine::start(cfg_b, media(Role::Callee), JoinTicket::new(&pin, Role::Callee, &room).expect("pin"))
             .unwrap_or_else(|e| fatal(&format!("motor B: {e}"))),
     );
     let t = Instant::now();

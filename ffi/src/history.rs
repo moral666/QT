@@ -293,8 +293,9 @@ enum Payload {
     Intro { public_id: String },
     /// Reacao (emoji vazio = retirar) a uma mensagem desta conversa.
     Reaction { target: Vec<u8>, emoji: String },
-    /// Grupos (ver `groups.rs`): o corpo comeca pelo group_id (16 bytes).
-    GroupMsg { body: Vec<u8> },
+    /// Grupos (ver `groups.rs`): o corpo comeca pelo group_id (16 bytes). Nas mensagens, `list` e
+    /// a versao e o resumo da lista de membros de quem enviou (as apps ate a 1.1.x nao os mandam).
+    GroupMsg { list: Option<crate::groups::ListMark>, body: Vec<u8> },
     GroupInfo { body: Vec<u8> },
     GroupLeave { body: Vec<u8> },
     /// Presenca (ver `presence.rs`): o contacto abriu ou fechou a app.
@@ -362,7 +363,7 @@ fn decode(plain: &[u8], legacy_id: &[u8]) -> Payload {
                 return Payload::Ignored;
             }
             match plain[1] {
-                T_GROUP_MSG => Payload::GroupMsg { body },
+                T_GROUP_MSG => Payload::GroupMsg { list: crate::groups::ListMark::read(&plain[2..HDR]), body },
                 T_GROUP_INFO => Payload::GroupInfo { body },
                 _ => Payload::GroupLeave { body },
             }
@@ -456,7 +457,8 @@ impl QtClient {
     /// deixa de ser possivel enviar-lhe mensagens e o que estava por enviar sai da
     /// outbox. O contacto nao e avisado. A conversa e a sessao mantem-se: ao
     /// desbloquear, tudo volta a funcionar (as mensagens recebidas entretanto ja
-    /// nao voltam). Funciona tambem para quem nao esta nos contactos.
+    /// nao voltam). Funciona tambem para quem nao esta nos contactos. Se estiver comigo numa
+    /// chamada de grupo, a ligacao com ele acaba ja do meu lado.
     pub fn block_contact(&self, contact_id: String) -> Result<(), QtError> {
         let _ = contact_to_identity(&contact_id)?;
         let c = self.lock()?;
@@ -466,8 +468,9 @@ impl QtClient {
         tx.execute("DELETE FROM outbox WHERE contact_id = ?1", [&contact_id])?;
         tx.commit()?;
         drop(c);
-        // Chamada a meio com ele: volta logo ao relay.
+        // Chamada a meio com ele: volta logo ao relay. Na chamada de grupo, sai dela.
         crate::call::p2p_revoke(self, &contact_id);
+        crate::client::relock(&self.group_calls).remove_blocked(&contact_id);
         Ok(())
     }
 
@@ -569,6 +572,7 @@ impl QtClient {
         for id in hm::outbox_drop_expired(&c, now_ms())? {
             st::kv_delete(&c, &format!("{KV_OUT_RELAY}{}", hex(&id)))?;
         }
+        resend_waiting(self, &c, now_ms())?;
         // Contactos que terminaram a sessao: o que la esta foi cifrado com a sessao antiga
         // e volta a ser cifrado quando abrir a nova (`requeue_after_session_reset`).
         let restart: std::collections::HashSet<String> = {
@@ -705,8 +709,8 @@ impl QtClient {
                         ReceiveResult::NoChange { contact_id: contact_id.to_string() }
                     }
                 }
-                Payload::GroupMsg { body } => crate::groups::on_group_msg(tx, contact_id, &body)?,
-                Payload::GroupInfo { body } => crate::groups::on_group_info(tx, contact_id, &body)?,
+                Payload::GroupMsg { list, body } => crate::groups::on_group_msg(self, tx, contact_id, list, &body)?,
+                Payload::GroupInfo { body } => crate::groups::on_group_info(self, tx, contact_id, &body)?,
                 Payload::GroupLeave { body } => crate::groups::on_group_leave(self, tx, contact_id, &body)?,
                 Payload::Presence { online, sent_at } => crate::presence::on_presence(self, tx, contact_id, online, sent_at)?,
                 Payload::SessionEnd { body } => on_session_end(tx, contact_id, &body)?,
@@ -994,6 +998,7 @@ impl QtClient {
             if !is_blocked_in(&tx, &contact_id)? && st::load_session(&tx, &contact_id)?.is_some() {
                 let blob = self.seal_with(&tx, &contact_id, &encode_control(T_SESSION_END, &[])?)?;
                 let out = new_id()?;
+                let relay = crate::peer_ids::signer(&tx, &contact_id)?.map_or(relay, |s| hex(&s));
                 hm::outbox_put(&tx, &out, &contact_id, hm::OUTBOX_RECEIPT, &blob)?;
                 st::kv_set(&tx, &format!("{KV_OUT_RELAY}{}", hex(&out)), relay.as_bytes())?;
             }
@@ -1004,8 +1009,11 @@ impl QtClient {
         st::kv_delete(&tx, &format!("{KV_REJECT_SENT}{contact_id}"))?;
         st::kv_delete(&tx, &format!("pending:{contact_id}"))?;
         st::kv_delete(&tx, &format!("{}{contact_id}", crate::client::KV_PEER_EPH))?;
+        crate::old_sessions::close_crossed(&tx, &contact_id)?;
         st::kv_delete(&tx, &format!("{KV_INTRO}{contact_id}"))?;
         st::kv_delete(&tx, &format!("{KV_SEND_INTRO}{contact_id}"))?;
+        set_resend_later(&tx, &contact_id, &[])?;
+        crate::peer_ids::forget_contact(&tx, &contact_id)?;
         crate::groups::forget_invites(&tx, &contact_id)?;
         crate::profile::forget_contact(&tx, &contact_id)?;
         crate::badges::forget_contact(&tx, &contact_id)?;
@@ -1043,26 +1051,132 @@ pub const UNSUPPORTED_TEXT: &str =
 /// nao consegue ler. Volta a cifra-las com a sessao nova (mesmo id, por isso o
 /// destinatario nunca as mostra em duplicado) e volta a pô-las na outbox.
 /// Corre DENTRO da transacao que instala a sessao nova.
+///
+/// LIMITE: as que o relay ja tinha confirmado voltam a gastar rede, e e o contacto que decide
+/// quando abre sessoes. Por isso so se repetem `RESEND_PER_HOUR` por hora e por contacto; as que
+/// passam disso ficam numa lista (`KV_RESEND_LATER`) e seguem nas horas seguintes
+/// (`resend_waiting`, chamado por `outbox`). As que ainda nao sairam seguem sempre.
 pub(crate) fn requeue_after_session_reset(client: &QtClient, tx: &st::rusqlite::Connection, contact_id: &str) -> Result<(), QtError> {
     crate::groups::requeue_outbox_of(client, tx, contact_id)?;
     hm::outbox_delete_contact(tx, contact_id)?;
-    for m in hm::outgoing_undelivered(tx, contact_id, 200)? {
-        let Ok(id) = <[u8; 16]>::try_from(m.msg_id.as_slice()) else { continue };
-        let plain = match m.kind {
-            hm::KIND_TEXT => encode_text(&id, m.sent_at, &m.body),
-            // Anexos ja enviados ao relay: a mensagem com a chave volta a seguir. Os
-            // que ainda estao a ser enviados saem quando o envio acabar (ja com a sessao nova).
-            hm::KIND_ATTACHMENT => match AttMeta::parse(&m.body) {
-                Some(a) if a.blob.is_some() && a.token.is_none() && a.info().state == crate::attachments::AttachmentState::Ready => {
-                    encode_attachment(&id, m.sent_at, &encode_wire(&a)?)
-                }
-                _ => continue,
-            },
-            _ => continue,
-        };
-        let blob = client.seal_with(tx, contact_id, &plain)?;
-        hm::outbox_put(tx, &id, contact_id, hm::OUTBOX_MESSAGE, &blob)?;
-        hm::reset_outgoing_to_pending(tx, contact_id, &id)?;
+    let mut budget = ResendBudget::load(tx, contact_id, now_ms())?;
+    let mut later = Vec::new();
+    for m in hm::outgoing_undelivered(tx, contact_id, 1000)? {
+        if m.status == hm::ST_PENDING || budget.left() > 0 {
+            if resend(client, tx, contact_id, &m)? && m.status != hm::ST_PENDING {
+                budget.used += 1;
+            }
+        } else {
+            later.extend_from_slice(&m.msg_id);
+        }
+    }
+    budget.save(tx, contact_id)?;
+    set_resend_later(tx, contact_id, &later)
+}
+
+/// Volta a cifrar uma mensagem minha com a sessao atual e poe-na na outbox. `false`: nao ha nada
+/// para enviar.
+fn resend(client: &QtClient, tx: &st::rusqlite::Connection, contact_id: &str, m: &hm::StoredMessage) -> Result<bool, QtError> {
+    let Ok(id) = <[u8; 16]>::try_from(m.msg_id.as_slice()) else { return Ok(false) };
+    let plain = match m.kind {
+        hm::KIND_TEXT => encode_text(&id, m.sent_at, &m.body),
+        // Anexos ja enviados ao relay: a mensagem com a chave volta a seguir. Os
+        // que ainda estao a ser enviados saem quando o envio acabar (ja com a sessao nova).
+        hm::KIND_ATTACHMENT => match AttMeta::parse(&m.body) {
+            Some(a) if a.blob.is_some() && a.token.is_none() && a.info().state == crate::attachments::AttachmentState::Ready => {
+                encode_attachment(&id, m.sent_at, &encode_wire(&a)?)
+            }
+            _ => return Ok(false),
+        },
+        _ => return Ok(false),
+    };
+    let blob = client.seal_with(tx, contact_id, &plain)?;
+    hm::outbox_put(tx, &id, contact_id, hm::OUTBOX_MESSAGE, &blob)?;
+    hm::reset_outgoing_to_pending(tx, contact_id, &id)?;
+    Ok(true)
+}
+
+/// Mensagens ja confirmadas pelo relay que se voltam a enviar a um contacto, por hora.
+const RESEND_PER_HOUR: u32 = 200;
+const HOUR_MS: i64 = 3_600_000;
+/// `resend:<contacto>` = [8 inicio da hora, ms][4 quantas].
+const KV_RESEND: &str = "resend:";
+/// `resend_later:<contacto>` = ids (16 bytes cada) a espera da hora seguinte.
+const KV_RESEND_LATER: &str = "resend_later:";
+
+struct ResendBudget {
+    since: i64,
+    used: u32,
+}
+
+impl ResendBudget {
+    fn load(c: &st::rusqlite::Connection, contact_id: &str, now: i64) -> Result<ResendBudget, QtError> {
+        let v = st::kv_get(c, &format!("{KV_RESEND}{contact_id}"))?.and_then(|v| <[u8; 12]>::try_from(v).ok());
+        let (since, used) = v.map_or((now, 0), |v| {
+            let (a, b) = v.split_at(8);
+            (i64::from_be_bytes(a.try_into().unwrap_or_default()), u32::from_be_bytes(b.try_into().unwrap_or_default()))
+        });
+        // Hora nova (ou o relogio andou para tras): recomeca.
+        let same_hour = (0..HOUR_MS).contains(&now.saturating_sub(since));
+        Ok(if same_hour { ResendBudget { since, used } } else { ResendBudget { since: now, used: 0 } })
+    }
+
+    fn left(&self) -> u32 {
+        RESEND_PER_HOUR.saturating_sub(self.used)
+    }
+
+    fn save(&self, c: &st::rusqlite::Connection, contact_id: &str) -> Result<(), QtError> {
+        let mut v = self.since.to_be_bytes().to_vec();
+        v.extend_from_slice(&self.used.to_be_bytes());
+        Ok(st::kv_set(c, &format!("{KV_RESEND}{contact_id}"), &v)?)
+    }
+}
+
+fn set_resend_later(c: &st::rusqlite::Connection, contact_id: &str, ids: &[u8]) -> Result<(), QtError> {
+    let key = format!("{KV_RESEND_LATER}{contact_id}");
+    if ids.is_empty() {
+        st::kv_delete(c, &key)?;
+    } else {
+        st::kv_set(c, &key, ids)?;
+    }
+    Ok(())
+}
+
+/// Mensagens que ficaram a espera do limite de reenvio: seguem as que ja cabem na hora atual.
+fn resend_waiting(client: &QtClient, c: &st::rusqlite::Connection, now: i64) -> Result<(), QtError> {
+    let waiting: Vec<(String, Vec<u8>)> = {
+        let mut stmt = c.prepare("SELECT k, v FROM kv WHERE k LIKE ?1")?;
+        let rows = stmt.query_map([format!("{KV_RESEND_LATER}%")], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for (k, ids) in waiting {
+        let contact_id = &k[KV_RESEND_LATER.len()..];
+        let mut budget = ResendBudget::load(c, contact_id, now)?;
+        // Sem sessao (ou com a dele terminada): a proxima sessao trata de todas.
+        if budget.left() == 0
+            || is_blocked_in(c, contact_id)?
+            || st::load_session(c, contact_id)?.is_none()
+            || st::kv_get(c, &format!("{KV_RESTART}{contact_id}"))?.is_some()
+        {
+            continue;
+        }
+        let tx = c.unchecked_transaction()?;
+        let ids = ids.as_chunks::<16>().0;
+        let mut done = 0;
+        for id in ids {
+            if budget.left() == 0 {
+                break;
+            }
+            done += 1;
+            // Entretanto entregue, apagada ou ja na outbox: nada a fazer.
+            let Some(m) = hm::get_message(&tx, contact_id, id)?.filter(|m| m.outgoing && m.status == hm::ST_SENT) else { continue };
+            if resend(client, &tx, contact_id, &m)? {
+                budget.used += 1;
+            }
+        }
+        budget.save(&tx, contact_id)?;
+        set_resend_later(&tx, contact_id, ids[done..].as_flattened())?;
+        tx.commit()?;
     }
     Ok(())
 }
@@ -1070,6 +1184,77 @@ pub(crate) fn requeue_after_session_reset(client: &QtClient, tx: &st::rusqlite::
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    fn client(name: &str) -> (Arc<QtClient>, crate::client::PublicIdentity) {
+        let p = format!("/tmp/qt_history_{name}_{}.sqlite", std::process::id());
+        let _ = std::fs::remove_file(&p);
+        let c = QtClient::open(p, vec![5; 32]).unwrap();
+        let id = c.create_identity().unwrap();
+        (c, id)
+    }
+
+    /// O contacto abre sessoes novas umas atras das outras: por hora so se repetem
+    /// `RESEND_PER_HOUR` mensagens, e as outras seguem mais tarde. Nenhuma se perde.
+    #[test]
+    fn reenvio_por_contacto_tem_limite_e_nao_perde_nada() {
+        let (a, a_id) = client("resend_a");
+        let (b, b_id) = client("resend_b");
+        let (a_cid, b_cid) = (hex(&a_id.identity_public), hex(&b_id.identity_public));
+        // B abre uma sessao e o relay entrega-a a A.
+        let b_opens = || {
+            b.delete_session(a_cid.clone()).unwrap();
+            let bundle = crate::client::peer_bundle_from_relay_bytes(a.publishable_bundle().unwrap()).unwrap();
+            b.start_session(a_id.public_id.clone(), bundle).unwrap();
+            a.receive_sealed(b.send_text(a_cid.clone(), "ola".into()).unwrap().blob).unwrap();
+        };
+        // O que A envia nesta volta (mensagens); `lost`: B nunca as recebe.
+        let sends = |lost: bool| {
+            let mut n = 0;
+            for i in a.outbox().unwrap() {
+                n += !i.silent as usize;
+                if !lost {
+                    let _ = b.receive_sealed(i.blob);
+                }
+                a.outbox_sent(i.outbox_id).unwrap();
+            }
+            n
+        };
+        let total = RESEND_PER_HOUR as usize + 60;
+        b_opens();
+        for i in 0..total {
+            a.send_text(b_cid.clone(), format!("m{i}")).unwrap();
+        }
+        assert_eq!(sends(true), total);
+
+        b_opens();
+        assert_eq!(sends(true), RESEND_PER_HOUR as usize, "o limite da hora");
+        for _ in 0..3 {
+            b_opens();
+            assert_eq!(sends(true), 0, "outra sessao nao abre outro limite");
+        }
+        // As que ainda nao sairam seguem sempre com a sessao nova.
+        a.send_text(b_cid.clone(), "nova".into()).unwrap();
+        b_opens();
+        assert_eq!(sends(false), 1);
+
+        // Nas horas seguintes vai o resto, sem ser preciso outra sessao.
+        let mut got = 0;
+        for _ in 0..2 {
+            let c = a.lock().unwrap();
+            let mut budget = ResendBudget::load(&c, &b_cid, now_ms()).unwrap();
+            budget.since -= HOUR_MS;
+            budget.save(&c, &b_cid).unwrap();
+            drop(c);
+            got += sends(false);
+        }
+        assert_eq!(got, total);
+        assert_eq!(sends(false), 0);
+        let mut texts: Vec<String> = b.messages_page(a_cid.clone(), None, 500).unwrap().into_iter().filter(|m| !m.outgoing).map(|m| m.text).collect();
+        texts.sort();
+        texts.dedup();
+        assert_eq!(texts.len(), total + 1, "chegaram todas");
+    }
 
     #[test]
     fn tipo_desconhecido_de_versao_nova_vira_aviso_e_nao_lixo() {

@@ -11,7 +11,9 @@
 //!     lados podem estar em transportes diferentes.
 //!   * MUDANCA DE IP (Wi-Fi para 4G): um pacote com etiqueta valida e contador maior
 //!     do que o ultimo visto, vindo de outro endereco, muda o endereco desse lado (como
-//!     no WireGuard). Um pacote antigo repetido de outro sitio nao desvia nada.
+//!     no WireGuard). Um pacote antigo repetido de outro sitio nao desvia nada. Um pedido de
+//!     entrada tambem o muda, so com um numero maior do que o ultimo desse lado (os pedidos sem
+//!     numero, de apps antigas, aceitam-se enquanto o lado nunca tiver entrado com numero).
 //!   * Nada decifra o audio. Sem registos com IPs: so contagens por minuto.
 //!   * LIGACAO DIRETA (fase 5): quem ja esta numa sala pode perguntar "que endereco
 //!     ves?" (`addr_request`, com a etiqueta da sala). O relay responde com o IP e a
@@ -41,14 +43,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use qt_core::call::{
-    addr_ok, addr_request_room, join_ok, parse_header, parse_join_payload, parse_video_header, relay_tag_valid,
-    relay_video_notice, RelayVideo, Role, RoomKeys, ADDR_KIND, ADDR_LEN, JOIN_KIND, JOIN_PAYLOAD_LEN, JOIN_PROLOGUE, MAX_PAD,
-    MEDIA_OVERHEAD, ROOM_ID_LEN, VIDEO_KIND, VIDEO_MAX_PACKET,
+    addr_ok, addr_request_room, join_ok, parse_header, parse_join_request, parse_video_header, relay_tag_valid,
+    relay_video_notice, JoinRequest, RelayVideo, Role, ADDR_KIND, ADDR_LEN, JOIN_KIND, JOIN_PAYLOAD_LEN, JOIN_PROLOGUE, MAX_PAD,
+    MEDIA_OVERHEAD, NUMBERED_JOIN_PAYLOAD_LEN, ROOM_ID_LEN, VIDEO_KIND, VIDEO_MAX_PACKET,
 };
 use zeroize::Zeroizing;
 
-/// Tamanho exato de um pedido de entrada.
-pub const JOIN_LEN: usize = 1 + qt_transport::NOISE_N_OVERHEAD + JOIN_PAYLOAD_LEN;
+/// Tamanho exato de um pedido de entrada com numero e do formato antigo, sem ele.
+pub const JOIN_LEN: usize = 1 + qt_transport::NOISE_N_OVERHEAD + NUMBERED_JOIN_PAYLOAD_LEN;
+pub const OLD_JOIN_LEN: usize = 1 + qt_transport::NOISE_N_OVERHEAD + JOIN_PAYLOAD_LEN;
 /// Maior pacote de audio aceite (com o maior `pad`).
 pub const MAX_AUDIO_PACKET: usize = MEDIA_OVERHEAD + MAX_PAD;
 /// Maior pacote aceite: o de video das apps antigas (recusado, mas sem fechar a ligacao
@@ -166,9 +169,20 @@ impl Slot {
 struct Room {
     relay_key: Zeroizing<[u8; 32]>,
     slots: [Option<Slot>; 2],
+    /// Numero do ultimo pedido de entrada aceite de cada lado. Fica com a sala, mesmo que o lado
+    /// saia dela.
+    joined: [Option<u64>; 2],
     created: Instant,
     last_activity: Instant,
     creator_ip: IpAddr,
+}
+
+impl Room {
+    /// Este pedido e mais novo do que o ultimo desse lado? Sem numero (formato antigo): so se o
+    /// lado nunca entrou com numero.
+    fn newer(&self, role: Role, number: Option<u64>) -> bool {
+        self.joined[idx(role)].is_none_or(|last| number.is_some_and(|n| n > last))
+    }
 }
 
 pub struct CallRelay {
@@ -192,10 +206,15 @@ fn idx(role: Role) -> usize {
     role as usize
 }
 
+/// Tem o tamanho de um pedido de entrada (dos dois formatos)?
+fn is_join(data: &[u8]) -> bool {
+    data.first() == Some(&JOIN_KIND) && matches!(data.len(), JOIN_LEN | OLD_JOIN_LEN)
+}
+
 /// Decifra um pedido de entrada. E a parte cara (X25519): corre fora do lock em `process`.
-fn open_join(static_private: &[u8], data: &[u8]) -> Option<(Role, RoomKeys)> {
+fn open_join(static_private: &[u8], data: &[u8]) -> Option<JoinRequest> {
     let plain = Zeroizing::new(qt_transport::noise_n_open(static_private, JOIN_PROLOGUE, &data[1..]).ok()?);
-    parse_join_payload(&plain)
+    parse_join_request(&plain)
 }
 
 impl CallRelay {
@@ -220,7 +239,7 @@ impl CallRelay {
     /// Um pacote chegou de `from` (IP real `ip`). Devolve o que enviar e para onde.
     pub fn handle(&mut self, data: &[u8], from: Endpoint, ip: IpAddr, now: Instant) -> Vec<(Endpoint, Vec<u8>)> {
         let out = match data.first() {
-            Some(&JOIN_KIND) if data.len() == JOIN_LEN => {
+            Some(_) if is_join(data) => {
                 if !self.join_gate(ip, now) {
                     return Vec::new();
                 }
@@ -307,8 +326,12 @@ impl CallRelay {
     }
 
     /// Segunda parte de um pedido de entrada (`opened` = `None`: nao decifrou).
-    pub fn join_finish(&mut self, opened: Option<(Role, RoomKeys)>, from: Endpoint, ip: IpAddr, now: Instant) -> Vec<(Endpoint, Vec<u8>)> {
-        let Some((role, keys)) = opened else { return self.join_refused() };
+    pub fn join_finish(&mut self, opened: Option<JoinRequest>, from: Endpoint, ip: IpAddr, now: Instant) -> Vec<(Endpoint, Vec<u8>)> {
+        let Some(JoinRequest { role, room: keys, number }) = opened else { return self.join_refused() };
+        // Um pedido ja usado nao conta como valido (nem gasta o limite de todo o relay).
+        if self.rooms.get(&keys.room_id).is_some_and(|r| !r.newer(role, number)) {
+            return self.join_refused();
+        }
         if !self.joins.take(now) {
             return self.join_refused();
         }
@@ -319,7 +342,7 @@ impl CallRelay {
             }
             self.rooms.insert(
                 keys.room_id,
-                Room { relay_key: Zeroizing::new(keys.relay_key), slots: [None, None], created: now, last_activity: now, creator_ip: ip },
+                Room { relay_key: Zeroizing::new(keys.relay_key), slots: [None, None], joined: [None, None], created: now, last_activity: now, creator_ip: ip },
             );
             *self.rooms_by_ip.entry(ip).or_insert(0) += 1;
             self.stats.rooms_opened.fetch_add(1, Relaxed);
@@ -331,6 +354,9 @@ impl CallRelay {
         self.stats.joins.fetch_add(1, Relaxed);
         room.last_activity = now;
         let me = idx(role);
+        if number.is_some() {
+            room.joined[me] = number;
+        }
         let newly_joined = room.slots[me].is_none();
         match room.slots[me].as_mut() {
             // Voltar a pedir (de outro endereco tambem: socket novo): o lado passa para la.
@@ -482,7 +508,7 @@ fn deliver(shared: &Shared, out: Vec<(Endpoint, Vec<u8>)>) {
 fn process(shared: &Shared, data: &[u8], from: Endpoint, ip: IpAddr) {
     // Decifrar um pedido de entrada e a unica parte cara: faz-se sem segurar o estado das salas,
     // para nao atrasar o audio de quem ja esta em chamada.
-    if data.first() == Some(&JOIN_KIND) && data.len() == JOIN_LEN {
+    if is_join(data) {
         let now = Instant::now();
         if !matches!(shared.relay.lock().map(|mut r| r.join_gate(ip, now)), Ok(true)) {
             return;
@@ -646,7 +672,7 @@ pub fn take_line(stats: &CallStats) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qt_core::call::{join_payload, parse_join_ok, CallKeys, MediaSession, RoomKeys};
+    use qt_core::call::{join_payload, numbered_join_payload, parse_join_ok, CallKeys, MediaSession, RoomKeys};
 
     struct Side {
         media: MediaSession,
@@ -664,10 +690,20 @@ mod tests {
         (mk(Role::Caller), mk(Role::Callee))
     }
 
-    fn join(pubkey: &[u8], s: &Side) -> Vec<u8> {
+    fn seal(pubkey: &[u8], payload: &[u8]) -> Vec<u8> {
         let mut p = vec![JOIN_KIND];
-        p.extend(qt_transport::noise_n_seal(pubkey, JOIN_PROLOGUE, &join_payload(s.role, &s.room)).unwrap());
+        p.extend(qt_transport::noise_n_seal(pubkey, JOIN_PROLOGUE, payload).unwrap());
         p
+    }
+
+    /// Pedido no formato antigo (apps ate a 1.1.x).
+    fn join(pubkey: &[u8], s: &Side) -> Vec<u8> {
+        seal(pubkey, &join_payload(s.role, &s.room)[..])
+    }
+
+    /// Pedido com numero.
+    fn numbered(pubkey: &[u8], s: &Side, n: u64) -> Vec<u8> {
+        seal(pubkey, &numbered_join_payload(s.role, &s.room, n)[..])
     }
 
     fn ep(port: u16) -> Endpoint {
@@ -688,7 +724,7 @@ mod tests {
         let (mut r, pk) = setup(CallLimits::default());
         let (mut a, mut b) = sides(1);
         let t = Instant::now();
-        assert_eq!(join(&pk, &a).len(), JOIN_LEN);
+        assert_eq!((join(&pk, &a).len(), numbered(&pk, &a, 1).len()), (OLD_JOIN_LEN, JOIN_LEN));
         let out = r.handle(&join(&pk, &a), ep(1), ip(), t);
         assert_eq!(out.len(), 1);
         assert_eq!(parse_join_ok(&a.room, &out[0].1), Some(false));
@@ -705,6 +741,46 @@ mod tests {
         let q = b.media.seal(b"ola!").unwrap();
         assert_eq!(r.handle(&q, ep(2), ip(), t), vec![(ep(1), q)]);
         assert_eq!(r.rooms(), 1);
+    }
+
+    #[test]
+    fn pedidos_de_entrada_com_numero_so_contam_uma_vez() {
+        let (mut r, pk) = setup(CallLimits::default());
+        let (mut a, b) = sides(1);
+        let t = Instant::now();
+        let first = numbered(&pk, &a, 1);
+        assert_eq!(r.handle(&first, ep(1), ip(), t).len(), 1);
+        assert_eq!(r.handle(&numbered(&pk, &b, 1), ep(2), ip(), t).len(), 2, "cada lado tem a sua contagem");
+        // O mesmo pedido, ou um com numero menor, nao muda nada, venha de onde vier.
+        assert!(r.handle(&first, ep(3), ip(), t).is_empty());
+        assert!(r.handle(&numbered(&pk, &a, 0), ep(3), ip(), t).is_empty());
+        let voz = r.handle(&a.media.seal(b"1").unwrap(), ep(1), ip(), t);
+        assert_eq!(voz[0].0, ep(2));
+        assert_eq!(r.rooms[&a.room.room_id].slots[0].as_ref().unwrap().ep, ep(1));
+        // Um numero maior muda o endereco (socket novo).
+        assert_eq!(r.handle(&numbered(&pk, &a, 2), ep(4), ip(), t).len(), 1);
+        assert_eq!(r.rooms[&a.room.room_id].slots[0].as_ref().unwrap().ep, ep(4));
+        // O lado saiu (WebSocket fechado, por exemplo): a contagem fica com a sala.
+        r.endpoint_gone(ep(4));
+        assert!(r.handle(&numbered(&pk, &a, 2), ep(3), ip(), t).is_empty());
+        assert_eq!(r.handle(&numbered(&pk, &a, 3), ep(5), ip(), t).len(), 1 + 1);
+    }
+
+    #[test]
+    fn pedido_antigo_so_vale_para_quem_nunca_entrou_com_numero() {
+        let (mut r, pk) = setup(CallLimits::default());
+        let (a, b) = sides(1);
+        let t = Instant::now();
+        // App antiga: entra, repete e muda de endereco como sempre.
+        assert_eq!(r.handle(&join(&pk, &a), ep(1), ip(), t).len(), 1);
+        assert_eq!(r.handle(&join(&pk, &a), ep(6), ip(), t).len(), 1);
+        // App nova do outro lado: com numero; o formato antigo ja nao a muda.
+        assert_eq!(r.handle(&numbered(&pk, &b, 1), ep(2), ip(), t).len(), 2);
+        assert!(r.handle(&join(&pk, &b), ep(3), ip(), t).is_empty());
+        assert_eq!(r.rooms[&a.room.room_id].slots[1].as_ref().unwrap().ep, ep(2));
+        // Quem entrou primeiro sem numero passa a contar assim que o enviar.
+        assert_eq!(r.handle(&numbered(&pk, &a, 1), ep(6), ip(), t).len(), 1);
+        assert!(r.handle(&join(&pk, &a), ep(7), ip(), t).is_empty());
     }
 
     #[test]
@@ -950,11 +1026,11 @@ mod tests {
     #[test]
     fn video_nunca_passa_e_quem_envia_ouve_sem_video() {
         let (mut r, pk) = setup(CallLimits::default());
-        let (a, b) = sides(1);
+        let (mut a, mut b) = sides(1);
         let t = Instant::now();
         r.handle(&join(&pk, &a), ep(1), ip(), t);
         r.handle(&join(&pk, &b), ep(2), ip(), t);
-        let mut va = a.media.video();
+        let mut va = a.media.video().unwrap();
         let p = va.seal(&[7u8; 1000]).unwrap();
         // So o aviso, para quem enviou; nada para o outro lado.
         let out = r.handle(&p, ep(1), ip(), t);
@@ -970,7 +1046,7 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].0, ep(1));
         // Do outro lado tambem nunca passa.
-        let mut vb = b.media.video();
+        let mut vb = b.media.video().unwrap();
         let out = r.handle(&vb.seal(&[7u8; 1000]).unwrap(), ep(2), ip(), t);
         assert_eq!(out.iter().map(|x| x.0).collect::<Vec<_>>(), vec![ep(2)]);
         // Sem resposta: de outro endereco, com etiqueta errada, de uma sala que nao existe ou
@@ -980,8 +1056,8 @@ mod tests {
         let n = bad.len();
         bad[n - 1] ^= 1;
         assert!(r.handle(&bad, ep(1), ip(), t + Duration::from_secs(30)).is_empty());
-        let (c, _) = sides(5);
-        assert!(r.handle(&c.media.video().seal(b"x").unwrap(), ep(1), ip(), t).is_empty());
+        let (mut c, _) = sides(5);
+        assert!(r.handle(&c.media.video().unwrap().seal(b"x").unwrap(), ep(1), ip(), t).is_empty());
         assert!(r.handle(&p[..p.len() - 3], ep(1), ip(), t + Duration::from_secs(40)).is_empty());
         // O audio continua a passar.
         let (mut a2, _) = sides(1);

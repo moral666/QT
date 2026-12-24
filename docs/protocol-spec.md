@@ -121,13 +121,12 @@ depois Double Ratchet) é verificada no final.
 - **Padrão Noise_IK**: a federação (secção 25) usa o mesmo `Noise_XX` das apps,
   com a chave do par fixada. Como a chave estática do destino já é conhecida,
   `Noise_IK` pouparia um round-trip em cada ligação entre relays.
-- **Pinning de chave estática Noise (lado cliente)**: o servidor já
-  persiste a sua própria chave estática entre reinícios (ver secção 4),
-  então a base para pinning já existe do lado servidor. `NoiseHandshake::
-  remote_static_public_key()` já expõe a chave do par remoto após o
-  handshake, mas ainda não há, do lado do CLIENTE, lógica de comparação
-  com um "known_hosts" persistido entre sessões; falta isso para o
-  pinning ser efetivo, não só possível.
+- **Pinning da chave estática Noise (lado cliente)**: feito. O cliente diz à
+  partida que chave espera (`NoiseHandshake::new_initiator_to`; na FFI,
+  `relay_noise_session(relay_public_key)`, 32 bytes) e o núcleo compara-a logo
+  que lê a 2.ª mensagem do handshake. Se for outra, para aí: a 3.ª mensagem,
+  que leva a chave estática do cliente, nunca é escrita. Não depende do código
+  Kotlin nem Swift. Testes: `transport/src/noise_session.rs`.
 - **Servidor/relay real**: o teste atual simula ambos os lados (cliente e
   "servidor") no mesmo processo de teste. Falta um binário de servidor
   real, com fila de mensagens e lógica de entrega assíncrona (ver secção
@@ -458,10 +457,15 @@ Um pedido ↔ uma resposta, sequenciais.
    `signature = Ed25519(IK_sign, "QT-RELAY-AUTH-v1" ‖ hash_do_handshake_Noise)`.
    O `user_id` passa a ser `hex(signing_public)`. Sem autenticação válida → erro
    e fecho. A assinatura liga-se à sessão (channel binding): não é reutilizável.
-2. `RegisterPreKeyBundle{user_id, bundle_bytes, pow?, one_time_pre_keys?}`: só para o próprio
+2. `RegisterPreKeyBundle{user_id, bundle_bytes, pow?, pow_light?, one_time_pre_keys?}`: só para o próprio
    `user_id`; ≤ 24 000 bytes. **Conta nova** (o relay ainda não tem bundle dela): exige `pow`,
    um `nonce` tal que `Argon2id(m = 8 MiB, t = 1, p = 1, "QT-POW-v1" ‖ signing_public ‖ nonce)`
    comece por 7 bits a zero (`core/src/pow.rs`; uns segundos num telemóvel, uma vez por conta).
+   `pow_light` é a **prova leve** desse mesmo `nonce`: um número tal que
+   `SHA-256("QTPOWL1" ‖ signing_public ‖ nonce BE ‖ pow_light BE)` comece por 20 bits a zero. O relay
+   verifica-a primeiro e só depois calcula o Argon2id. Um pedido sem ela (apps até à 1.1.x)
+   continua a ser aceite, com uma quota e uma vaga só suas, mais pequenas do que as das apps novas
+   (tabela abaixo). Um relay antigo ignora o campo.
    `one_time_pre_keys` (até 200, `[4 número BE][32 pública]` cada) substitui as guardadas. Sem
    elas, um bundle de outra instalação (signed pre-key diferente, com número igual ou menor) apaga
    as guardadas, que já ninguém consegue usar (desde 26/11/2026). A app manda um lote por dia e,
@@ -528,7 +532,8 @@ Limites de uso (`server/src/limits.rs`, omissão; só contagens em memória, sem
 |---|---|
 | Ligações autenticadas sem conta neste relay | 2 000, 30 s de inatividade, 120 s no máximo, 200 pedidos; são as primeiras a fechar com o relay cheio |
 | Pedidos sem conta | registo, fila, confirmações, token vazio, estado do acesso, `BackupGet`, `BackupDelete`, `DeleteAccount`; os outros respondem `NOT_REGISTERED` |
-| Registo | 20 seguidos e 10 por minuto por conta; a prova corre fora das threads do relay, 2 de cada vez, até 10/s; 3 provas erradas fecham a ligação |
+| Registo | 20 seguidos e 10 por minuto por conta; a prova leve é vista primeiro; o Argon2id corre fora das threads do relay, 2 de cada vez, até 10/s; 3 provas erradas fecham a ligação |
+| Registo sem prova leve (apps antigas) | quota à parte: 150 provas por minuto (rajada de 30), uma de cada vez; não gasta a das apps novas |
 | Contas novas | 30 por minuto por relay (rajada de 300), resposta `NO_NEW_ACCOUNTS`: a app passa ao relay seguinte |
 | Primeiras 24 h da conta | 60 envelopes por minuto, 5 MB/dia em filas, 400 KB/dia de cópias, 200 MB/dia de saída, 20 one-time prekeys, bundle com 7 dias (90 quando a app volta depois das 24 h ou confirma mensagens) |
 | Por conta, por dia | 20 MB em filas, 3 MB de cópias, 2 GB de saída (acabando, ficam só as mensagens) |
@@ -560,7 +565,9 @@ tipo 3 = anexo:  [1 versão=1][32 chave][16 blob_id][8 tamanho BE][8 tamanho cif
 tipo 4 = convite: [Public ID de quem escreve, UTF-8]
 tipo 5 = reação: [16 msg_id da mensagem][emoji UTF-8, máx. 32 bytes; vazio = retirar]
 tipo 6 = mensagem de grupo: [16 group_id][payload v1 completo: tipo 1, 3 ou 5]
-tipo 7 = info do grupo:     [16 group_id][JSON: versão, nome, membros e administradores]
+         (no lugar do msg_id e da hora de fora vai a marca da lista de membros, ver secção 15)
+tipo 7 = info do grupo:     [16 group_id][JSON: versão, nome, membros, administradores e origem]
+         ou o pedido dela:  [16 group_id][{"ask":1}]
 tipo 8 = saída do grupo:    [16 group_id]
 tipo 9 = presença: [1 estado: 1 = online, 0 = offline]  (msg_id sempre o mesmo)
 tipo 10 = sessão terminada: [vazio] ou [32 chave efémera da sessão recusada] (desde a 1.0.2)
@@ -590,6 +597,8 @@ Um plaintext fora deste formato (clientes antigos) é tratado como texto simples
 
 **Ordem da outbox (desde a 1.0.4):** os sinais de chamada (os que têm prazo) saem primeiro e o resto pela ordem em que foi criado. Quando o relay responde `demasiados pedidos, tenta daqui a pouco` (limite por conta), a app para e continua no ciclo seguinte, pela mesma ordem.
 
+**Reenvio com uma sessão nova.** Quando um contacto muda de sessão, as mensagens ainda sem recibo "entregue" voltam a ser cifradas e enviadas. As que ainda não tinham saído seguem sempre. Das que o relay já tinha confirmado, seguem no máximo 200 por hora e por contacto; as restantes ficam marcadas e saem nas horas seguintes, sem se perder nenhuma (`requeue_after_session_reset` e `resend_waiting`, `ffi/src/history.rs`).
+
 **Sessão aberta por um grupo (desde a 1.0.4):** quem recebe uma sessão nova numa mensagem de grupo (tipos 6, 7 e 8) responde logo com um recibo vazio (tipo 2 com n = 0). Sem isto, a sessão de quem a abriu ficava por confirmar (os grupos não têm recibos) e, depois de uma recuperação de conta, ganhava o desempate das sessões cruzadas com chaves que já não existem. As apps antigas ignoram o recibo vazio. O administrador de um grupo volta a enviar a info (tipo 7) a um membro com uma sessão nova (ex.: recuperou a conta: os grupos não vão na cópia). Testes: `server/tests/app_e2e.rs`.
 
 ## 13. Sessoes cruzadas, reinicio de sessao e eliminacao
@@ -611,8 +620,28 @@ outro ao mesmo tempo.
 sessao atual nao decifra, mas que abre uma sessao nova valida a partir do seu
 cabecalho, substitui a sessao (o contacto apagou-a e voltou a escrever). So o
 dono da chave privada de identidade do contacto consegue produzir isto (o
-PQXDH usa-a e o AEAD autentica as duas identidades). Um cabecalho com a mesma
-chave efemera que criou a sessao atual nunca a substitui (seria voltar atras).
+PQXDH usa-a e o AEAD autentica as duas identidades).
+
+**Cada cabecalho so abre uma sessao.** De cada sessao aberta por um contacto, ou
+substituida, fica um resumo `SHA-256("QT-OLD-INIT-v1" || contact_id || chave
+efemera)[..16]` com os numeros das minhas chaves que ela usou (signed pre-key e
+prekey ML-KEM). Um cabecalho com um resumo guardado e recusado. O resumo fica
+tambem depois de apagar o contacto e so sai quando essas chaves saem do
+telemovel, altura em que o cabecalho ja nao abre nada. Nas sessoes cruzadas, o
+cabecalho do outro continua a servir para ler as mensagens dele ate o
+cruzamento acabar. Uma base ate a 1.1.x passa a ter o resumo da sessao atual na
+primeira abertura. Codigo e testes: `ffi/src/old_sessions.rs`.
+
+**Segunda metade do ID.** Um Public ID tem a chave de identidade (X25519), que a
+sessao prova, e a chave de assinatura (Ed25519), que da o endereco no relay e
+identifica a conta numa denuncia. Quando o ID chega escrito por outra pessoa
+(convite, lista de um grupo ou de uma chamada), a segunda metade so se usa
+depois de confirmada com o bundle assinado desse ID. `start_session` confirma
+sozinho. Para os outros, a app pergunta quem falta (`public_ids_to_confirm`),
+pede o bundle e chama `confirm_public_id`; sem isso, `relay_request_send_item`
+e `relay_request_report` devolvem `public_id_unconfirmed` e o envelope fica na
+outbox. Os contactos com sessao numa base ate a 1.1.x continuam a receber como
+antes, mesmo antes de confirmados. Codigo e testes: `ffi/src/peer_ids.rs`.
 
 **Eliminacao.** *Eliminar conversa* apaga mensagens e outbox do contacto (a
 sessao mantem-se). *Apagar contacto* apaga tambem a sessao, os metadados e os
@@ -672,7 +701,10 @@ os blocos e so depois manda, pelo Double Ratchet (com Sealed Sender), a
 mensagem tipo 3 com a chave, o `blob_id`, os tamanhos e o tipo. O `token` de
 escrita nunca sai do telemovel de quem envia.
 
-**Rececao.** A mensagem tipo 3 entra no historico como "a descarregar"; o
+**Rececao.** So se descarregam sozinhos os anexos de contactos aceites e nao
+bloqueados e dos meus grupos ativos (`attachments_pending_download`). Os de quem
+ainda nao foi aceite ficam a espera e entram na lista depois de Aceitar.
+A mensagem tipo 3 entra no historico como "a descarregar"; o
 cliente descarrega os blocos, verifica tudo e pede ao relay `BlobDelete` (so nas
 conversas a dois; nos grupos o relay apaga-o ao fim de 24 h, ver secao 15).
 
@@ -697,7 +729,8 @@ sessões 1 a 1 (PQXDH + Double Ratchet + Sealed Sender). O relay não muda e nã
 existe um grupo: vê envelopes 1 a 1 como os outros (no máximo 9 por mensagem).
 
 **Info do grupo** (tipo 7): `{"v": versão, "name": nome, "named_at": quando o nome mudou (ms,
-opcional), "members": [{"pid": Public ID, "admin": bool}]}`. Válida com 1 a 10 membros, 1 a 3 administradores, sem repetidos e nome
+opcional), "members": [{"pid": Public ID, "admin": bool}], "origin": {"by": chave de identidade de
+quem criou, "nonce": 16 bytes} (opcional)}`. Válida com 1 a 10 membros, 1 a 3 administradores, sem repetidos e nome
 até 100 bytes. Um grupo desconhecido só é aceite se a info vier de um administrador que ela
 própria nomeia e se eu estiver nos membros. Se esse administrador não estiver nos meus contactos, o
 grupo fica à espera: quem me adicionou aparece como um convite normal, com o nome do grupo na
@@ -707,11 +740,35 @@ sair). Quem é removido recebe a versão nova e fica com o grupo inativo. Desde 
 muda de 24 em 24 horas (a primeira mudança é logo): `group_update` recusa e `rename_wait_ms` diz
 quanto falta. Mudar os membros não tem prazo.
 
+**Versões.** Uma info que suba mais de 1000 versões de uma vez é recusada, e um grupo que ainda não
+conheço não pode começar acima da 10 000. Se dois administradores mudarem o grupo ao mesmo tempo,
+ficam duas listas com a mesma versão: vale a de menor resumo, igual em todos os telemóveis.
+
+**Quem criou o grupo.** Num grupo novo, o `group_id` é
+`SHA-256("QT-GROUP-ID-v2" ‖ chave de identidade de quem criou ‖ nonce)[..16]`, e a info leva essa
+origem (`origin`). Uma origem que não dá o `group_id` é recusada. Os grupos criados antes não têm
+origem e continuam a funcionar como sempre; as apps até à 1.1.x ignoram o campo.
+
+**Lista de membros sempre atual.** Cada mensagem de grupo diz com que lista foi enviada. Vai no
+cabeçalho de fora do tipo 6, nos 24 bytes que ali não serviam para nada (o id e a hora da mensagem
+vão no payload de dentro): `[4 versão BE][12 resumo]["QTGLIST1"]`, com
+`resumo = SHA-256("QT-GROUP-LIST-v1" ‖ grupo ‖ versão ‖ lista)[..12]`. Quem vê uma versão mais recente do que a sua
+pede a lista aos administradores (tipo 7 com `{"ask":1}`); um administrador que vê uma mais antiga
+manda a atual. No máximo um pedido e uma resposta por minuto. Uma mensagem de alguém que ainda não está na
+minha lista, com uma versão mais recente, espera pela lista. As apps até à 1.1.x não leem nem mandam
+a marca, e ignoram o pedido.
+
+**Voltar a um grupo de onde saí.** Quem saiu só volta se aceitar: o convite fica em `group_invites`
+até `group_accept` ou `group_decline`. O mesmo se o grupo que tenho com um id não for o de quem o
+criou (`replaces_current`). Quem foi removido por um administrador, e não saiu, volta como antes.
+
 **Mensagens** (tipo 6) só são aceites de membros. Uma que chegue antes da info (envelopes
 de pessoas diferentes não chegam por ordem) fica guardada até a info chegar (no máximo 300, e 5 por
 remetente).
 Vão texto, reações e, desde a app 0.9.0, anexos (fotos, GIFs, voz e ficheiros); outros tipos
-aparecem como "atualiza a app".
+aparecem como "atualiza a app". Se dois membros usarem o mesmo id de mensagem, ficam as duas: a que
+chega depois é guardada com um id derivado de quem a escreveu
+(`SHA-256("QT-GROUP-MSG-ID-v1" ‖ autor ‖ id)[..16]`), e as reações seguem a mesma regra.
 
 **Anexos no grupo.** O ficheiro cifrado vai uma só vez para o relay; a mensagem tipo 3 (com a
 chave e o `blob_id`) vai dentro do tipo 6 a cada membro (`group_attachment_uploaded`). Quem
@@ -851,8 +908,9 @@ para uma versão antiga mostrar "atualiza a app" uma só vez por chamada. Corpo 
 * Oferta com outra chamada em curso: responde "ocupado" sozinha. Os dois a ligar um ao outro ao
   mesmo tempo: fica a chamada com o `call_id` menor (os dois lados decidem igual).
 * Cancelar antes de a oferta sair do telemóvel: sai da outbox e não se envia nada.
-* Contactos bloqueados: a oferta é descartada como qualquer mensagem. Quem não está nos
-  contactos mas tem sessão pode ligar; é a app que decide se toca.
+* Contactos bloqueados: a oferta é descartada como qualquer mensagem. A oferta de quem não está nos
+  contactos também é descartada no núcleo, antes de ocupar a linha: não toca, não dá eventos e não
+  faz responder "ocupado". Posso continuar a ligar a quem não guardei.
 * Tudo fica só em memória (nada em disco), como a presença.
 
 **Chaves da chamada.** A sala só depende da oferta, para os dois lados entrarem enquanto o
@@ -876,7 +934,12 @@ proteção pós-quântica vêm do ratchet.
 
 **Entrar na sala (salas anónimas).** `[1 0x20][Noise_N_25519_ChaChaPoly_SHA256]` cifrado para a
 chave estática do relay (a do pin), com prólogo `"QT-CALL-JOIN-v1"` e conteúdo
-`[1 versão=1][1 papel][8 room_id][32 relay_key]` (91 bytes no total). O relay fica a saber a sala,
+`[1 versão=2][1 papel][8 room_id][32 relay_key][8 número BE]` (99 bytes no total). O número cresce a
+cada pedido, por sala e por lado; não é uma hora, porque os relógios dos telemóveis falham. O relay
+só aceita um pedido com um número maior do que o último desse lado e não responde aos outros. O
+formato antigo, sem número (versão 1, 91 bytes), continua a ser aceite, mas um lado que já entrou
+com número não muda com um pedido sem ele. Um relay antigo não conhece a versão 2: sem resposta ao
+primeiro pedido, a app manda também o antigo e fica com o formato a que o relay responder. O relay fica a saber a sala,
 o papel e a chave das etiquetas; nunca a conta. Responde `[1 0x21][8 room_id][1 o outro já está][8
 etiqueta]` (18 bytes, sempre menos do que recebeu) e avisa quem já lá estava quando o outro chega.
 A app repete o pedido a cada ~500 ms até à resposta e a cada 10 s enquanto não houver áudio.
@@ -889,7 +952,8 @@ redes que bloqueiam UDP: `wss://<relay>/call` (WebSocket sem conta, pelo HAProxy
 * Encaminha o áudio de um lado para o outro, só com etiqueta válida. Não decifra nada.
 * Mudança de IP (Wi-Fi para 4G): um pacote com etiqueta válida e contador maior do que o último
   desse lado, vindo de outro endereço, passa a ser o endereço desse lado. Um pacote antigo
-  repetido de outro sítio não desvia a sala. Um novo pedido de entrada também muda o endereço.
+  repetido de outro sítio não desvia a sala. Um pedido de entrada também muda o endereço, se tiver um
+  número maior do que o último desse lado (sem número, só se esse lado nunca usou um).
 * Limites: 2 lados por sala; a sala fecha se o segundo não entrar em 60 s ou ao fim de 30 s sem
   nada; 2 000 salas no total e 20 por IP (redes móveis com CGNAT); 60 pedidos de entrada por IP a
   cada 10 s, 500 por segundo no relay inteiro; 500 salas só com um lado (ao chegar a esse número sai
@@ -970,6 +1034,12 @@ para a ligação direta só são trocados depois de atender, dentro do ratchet (
   resposta em 3 s: só relay, com 1 sonda/s até o direto responder (e aí volta aos 100 ms). O
   primeiro segundo de um caminho novo também vai pelos dois. O relay nunca deixa a sala (os
   pedidos de entrada a cada 10 s mantêm-na aberta).
+* Mudança de rede a meio (Wi-Fi para 4G, outra rede Wi-Fi): o motor vê os endereços locais de
+  segundo a segundo. Quando mudam, volta a recolher os endereços (o local e o visto pelo relay), o
+  núcleo anuncia a lista nova com outra op 6, pelas mesmas regras, e os dois lados voltam a sondar.
+  Entretanto o áudio segue pelo relay. Uma lista só se envia se for diferente da anterior, no
+  máximo 20 por chamada. Testes: `mudar_de_rede_a_meio_*` em `call/tests/engine_e2e.rs` e
+  `ffi/src/call.rs`.
 * A cópia repetida (o mesmo contador pelos dois caminhos) é recusada pela janela anti-repetição
   (1024 pacotes, ou seja 20 s; a cópia pelo relay chega 3 a 8 pacotes depois) e não chega ao jitter
   buffer: não conta como recebida, atrasada nem perdida (`duplicates` à parte).
@@ -1009,7 +1079,8 @@ com uma imagem completa. Assim o vídeo não pesa no servidor. A chamada começa
   minha câmara, Agora não). Quem recebe nem lê pacotes de vídeo que não aceitou. Ligar a própria câmara
   aceita o vídeo do outro. Uma câmara que volta a ligar é um pedido novo.
 * Chaves: `HKDF(call_id, offer_secret ‖ answer_secret)` com `"QT-CALL-v1 video caller->callee"` e
-  `"... callee->caller"`: contador e janela anti-repetição próprios.
+  `"... callee->caller"`: contador e janela anti-repetição próprios. A sessão do vídeo só se tira
+  uma vez de cada chamada (`MediaSession::video()`), para o contador nunca recomeçar.
 * Pacote: `[1 0x40|papel][8 room_id][8 contador BE][ChaCha20-Poly1305([2 tamanho][conteúdo][zeros]) +
   16][8 etiqueta relay_key]`. O texto cifrado cresce de 256 em 256 bytes até 1184 (pacote de 1225
   bytes, cabe nos 1232 do MTU mínimo do IPv6): o tamanho só revela cada imagem arredondada a 256.
@@ -1186,7 +1257,8 @@ operador: o relay guarda-a sem a conseguir ler e sem saber quem denunciou.
   pessoa (`de_denunciado`, `enviada_em_ms`, `texto` até 1000 caracteres, `anexo`). Os anexos não
   seguem. Não leva o ID de quem denuncia.
 - **App:** menu da conversa → Denunciar → motivo e mensagens (vêm marcadas as 10 mais recentes da
-  outra pessoa) → `SubmitReport`. Se o relay aceitar, a app bloqueia o contacto.
+  outra pessoa) → `SubmitReport`. Se o relay aceitar, a app bloqueia o contacto. O núcleo só prepara
+  a denúncia depois de confirmar o ID denunciado com o bundle assinado dele (secção 13).
 - **Relay** (`SubmitReport { sealed }`): só contas registadas, até 10 por conta e por dia, até
   5 000 guardadas (as últimas 2 000 vagas ficam para contas com mais de 30 dias). De uma conta com
   menos de 7 dias, a resposta é `Ack` e nada fica guardado. Fica `{p}:report:{id}` = `[8 recebida_em ms][denúncia]` com TTL de 30 dias. O
@@ -1499,6 +1571,8 @@ Testes: `core/src/community.rs`, `ffi/tests/community.rs`, `server/tests/relay_c
 > também com a app fechada. Na passagem de uma chamada a dois, a câmara, o microfone e a saída do som
 > ficam como estavam, e a chamada no sistema (CallKit, Telecom) continua. O bit0 do convite só diz como
 > tocar. Os sinais levam o endereço no relay tirado da lista, por isso quem não se conhece recebe-os.
+> Só se envia para um endereço da lista depois de confirmar esse ID (secção 13). Bloquear alguém que
+> está na chamada fecha logo a ligação com essa pessoa, e o que ela mandar depois é ignorado.
 > Se duas pessoas adicionarem alguém ao mesmo tempo, fica a chamada com o id menor. Um sinal de chamada
 > que não saiu em 2 minutos sai da fila.
 

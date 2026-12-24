@@ -4,9 +4,11 @@
 //!   push_capture(20 ms)  -> Opus -> cifra (MediaSession) -> fila -> rede
 //!   rede -> decifra -> jitter buffer;  pull_playback(20 ms) -> jitter -> Opus/DRED/PLC
 //!
-//! A REDE corre numa thread propria (tokio, uma thread): entra na sala do relay com o
-//! pedido Noise_N (repetido a cada 500 ms ate a resposta, e a cada 10 s depois, que
-//! tambem serve para medir o tempo ate ao relay), envia e recebe os pacotes. Se o UDP
+//! A REDE corre numa thread propria (tokio, uma thread): entra na sala do relay com um
+//! pedido Noise_N (`JoinTicket`: cada pedido e novo, com um numero a crescer; de 500 em 500 ms
+//! ate a resposta, e a cada 10 s depois, que tambem serve para medir o tempo ate ao relay).
+//! Um relay ainda por atualizar so conhece os pedidos sem numero: sem resposta ao primeiro, vai
+//! tambem um desses, e o motor fica com o formato a que o relay responde. Envia e recebe os pacotes. Se o UDP
 //! nao responder em 2 s, passa para a reserva `wss://<relay>/call` (feature `ws`).
 //!
 //! LIGACAO DIRETA (P2P, fase 5). Desligada por omissao: so o nucleo (`qt_ffi::call`) a
@@ -17,6 +19,10 @@
 //!     sistema deixa): a porta que o relay ve e a que o outro telemovel vai usar.
 //!   * Enderecos: os da rede local (escolha da rota, sem enviar nada) e o IP publico
 //!     visto pelo relay (`addr_request`). O nucleo envia-os ao outro lado dentro do ratchet.
+//!   * A rede mudou a meio (Wi-Fi para 4G, outra rede Wi-Fi): os enderecos locais sao vistos de
+//!     segundo a segundo. Quando mudam (ou a app diz que mudou de rede, `set_network`), recolhe
+//!     outra vez os meus enderecos, o nucleo anuncia-os (`p2p_local_candidates` passa a dar a
+//!     lista nova) e sonda de novo os do outro lado. Entretanto o audio vai tambem pelo relay.
 //!   * Com os enderecos do outro lado: sondas autenticadas (`PathKeys`) a cada 200 ms
 //!     durante 10 s. A primeira resposta valida escolhe o caminho; o audio passa a ir
 //!     direto (no primeiro segundo ainda vai tambem pelo relay).
@@ -48,16 +54,20 @@
 //! pede uma imagem completa quando perde uma, e manda um relatorio a cada 250 ms (perdas,
 //! atraso de fila, perdas no AUDIO, rede).
 //!
-//! As chaves nunca saem daqui: a app entrega a `MediaSession` (fase 1) e o pedido de
-//! entrada ja feito (`QtClient::call_join_packet`).
+//! As chaves nunca saem daqui: o nucleo entrega a `MediaSession` (fase 1) e o `JoinTicket`
+//! com que se fazem os pedidos de entrada.
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use qt_core::call::{join_payload, parse_join_ok, MediaSession, Role, RoomKeys, VideoSession, JOIN_KIND, JOIN_OK_KIND, JOIN_OK_LEN, JOIN_PROLOGUE};
+use qt_core::call::{
+    join_payload, numbered_join_payload, parse_join_ok, MediaSession, Role, RoomKeys, VideoSession, JOIN_KIND, JOIN_OK_KIND, JOIN_OK_LEN,
+    JOIN_PROLOGUE,
+};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::codec::{Decoder, Encoder, EncoderConfig, FRAME_SAMPLES, MAX_OPUS_BYTES};
@@ -70,6 +80,8 @@ const UDP_GIVE_UP: Duration = Duration::from_secs(2);
 const JOIN_RETRY: Duration = Duration::from_millis(500);
 const WS_RETRY: Duration = Duration::from_secs(5);
 const JOIN_KEEPALIVE: Duration = Duration::from_secs(10);
+/// Ja na sala e sem resposta a um pedido: repete depressa ate tantas vezes, depois volta aos 10 s.
+const JOIN_QUICK_RETRIES: u32 = 4;
 
 /// Maximo de enderecos de cada lado (os meus e os do outro).
 pub const MAX_CANDIDATES: usize = 8;
@@ -280,10 +292,14 @@ struct Playback {
 #[derive(Default)]
 struct P2pCtl {
     enabled: bool,
-    /// Os meus enderecos, depois de `p2p_enable`. `None`: ainda a recolher.
+    /// Os meus enderecos, depois de `p2p_enable`. `None`: ainda a recolher. Muda se a rede mudar.
     local: Option<Vec<SocketAddr>>,
     /// Os enderecos do outro lado (vieram cifrados no ratchet). `None`: ainda nao chegaram.
     peer: Option<Vec<SocketAddr>>,
+    /// Quantas listas do outro lado ja chegaram (a thread da rede ve se ha uma nova).
+    peer_lists: u32,
+    /// A app disse que mudou de rede: recolher outra vez os meus enderecos.
+    network_changed: bool,
 }
 
 struct Shared {
@@ -302,6 +318,8 @@ struct Shared {
     /// So para testes: deita fora tudo o que chega pelo direto (sondas incluidas), sem deixar
     /// de enviar: o caminho falha so num sentido.
     test_drop_direct_rx: std::sync::atomic::AtomicBool,
+    /// So para testes: o socket passa para este endereco local (o telemovel mudou de rede).
+    test_new_ip: Mutex<Option<std::net::IpAddr>>,
     room: RoomKeys,
 }
 
@@ -312,19 +330,129 @@ pub struct CallEngine {
     thread: Option<JoinHandle<()>>,
 }
 
-/// Pedido para entrar na sala (o mesmo que `QtClient::call_join_packet` faz).
-pub fn join_packet(relay_public_key: &[u8], role: Role, room: &RoomKeys) -> Result<Vec<u8>, EngineError> {
-    let msg = qt_transport::noise_n_seal(relay_public_key, JOIN_PROLOGUE, &join_payload(role, room)).map_err(|_| EngineError::RelayKey)?;
-    let mut p = Vec::with_capacity(1 + msg.len());
-    p.push(JOIN_KIND);
-    p.extend_from_slice(&msg);
-    Ok(p)
+/// Faz os pedidos para entrar na sala de UM lado de uma chamada. O numero cresce a cada pedido,
+/// tambem entre copias (`Clone`): tem de haver um so por chamada e por lado.
+#[derive(Clone)]
+pub struct JoinTicket {
+    relay_public_key: Vec<u8>,
+    role: Role,
+    room: RoomKeys,
+    last: Arc<AtomicU64>,
+}
+
+impl JoinTicket {
+    pub fn new(relay_public_key: &[u8], role: Role, room: &RoomKeys) -> Result<Self, EngineError> {
+        Self::numbered_from(relay_public_key, role, room, Arc::default())
+    }
+
+    /// Como `new`, a continuar a contagem de `last` (o ultimo numero usado neste lado da chamada).
+    pub fn numbered_from(relay_public_key: &[u8], role: Role, room: &RoomKeys, last: Arc<AtomicU64>) -> Result<Self, EngineError> {
+        if relay_public_key.len() != 32 {
+            return Err(EngineError::RelayKey);
+        }
+        Ok(JoinTicket { relay_public_key: relay_public_key.to_vec(), role, room: room.clone(), last })
+    }
+
+    fn seal(&self, payload: &[u8]) -> Result<Vec<u8>, EngineError> {
+        let msg = qt_transport::noise_n_seal(&self.relay_public_key, JOIN_PROLOGUE, payload).map_err(|_| EngineError::RelayKey)?;
+        let mut p = Vec::with_capacity(1 + msg.len());
+        p.push(JOIN_KIND);
+        p.extend_from_slice(&msg);
+        Ok(p)
+    }
+
+    /// Um pedido novo, com o numero seguinte.
+    pub fn packet(&self) -> Result<Vec<u8>, EngineError> {
+        let n = self.last.fetch_add(1, Relaxed) + 1;
+        self.seal(&numbered_join_payload(self.role, &self.room, n)[..])
+    }
+
+    /// Um pedido sem numero, para os relays ainda por atualizar.
+    pub fn old_packet(&self) -> Result<Vec<u8>, EngineError> {
+        self.seal(&join_payload(self.role, &self.room)[..])
+    }
+}
+
+/// A que formato de pedido de entrada responde este relay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum JoinFormat {
+    #[default]
+    Unknown,
+    Numbered,
+    Old,
+}
+
+/// Escolhe o formato dos pedidos de entrada pelas respostas do relay.
+#[derive(Debug, Default)]
+struct JoinPace {
+    format: JoinFormat,
+    /// Pedidos seguidos sem resposta.
+    unanswered: u32,
+    /// Desde a ultima resposta foi algum sem numero? E com numero?
+    sent_old: bool,
+    sent_numbered: bool,
+    /// O relay respondeu, mas tinham ido pedidos dos dois formatos: falta saber a qual.
+    ambiguous: bool,
+}
+
+impl JoinPace {
+    /// Que pedidos enviar agora: (com numero, sem numero).
+    fn next(&mut self) -> (bool, bool) {
+        let both = match (self.format, self.unanswered) {
+            // Respondeu quando foram os dois, e nao respondeu so ao que tem numero: e antigo.
+            (JoinFormat::Unknown, n) if self.ambiguous && n >= 2 => {
+                self.format = JoinFormat::Old;
+                self.ambiguous = false;
+                return self.sending(false, true);
+            }
+            (JoinFormat::Unknown, n) => n > 0 && !self.ambiguous,
+            // Deixou de responder (outro relay, ou atualizado a meio): os dois outra vez.
+            (_, n) if n >= 2 => {
+                self.format = JoinFormat::Unknown;
+                self.ambiguous = false;
+                true
+            }
+            (JoinFormat::Old, _) => return self.sending(false, true),
+            (JoinFormat::Numbered, _) => false,
+        };
+        self.sending(true, both)
+    }
+
+    fn sending(&mut self, numbered: bool, old: bool) -> (bool, bool) {
+        self.unanswered = self.unanswered.saturating_add(1);
+        self.sent_numbered |= numbered;
+        self.sent_old |= old;
+        (numbered, old)
+    }
+
+    /// Chegou uma resposta. (O aviso "o outro entrou" e igual: um engano corrige-se sozinho, porque
+    /// o formato errado fica sem resposta.)
+    fn answered(&mut self) {
+        match (self.sent_numbered, self.sent_old) {
+            (true, false) => (self.format, self.ambiguous) = (JoinFormat::Numbered, false),
+            (false, true) => (self.format, self.ambiguous) = (JoinFormat::Old, false),
+            (true, true) => self.ambiguous = self.format == JoinFormat::Unknown,
+            (false, false) => return,
+        }
+        self.unanswered = 0;
+        self.sent_numbered = false;
+        self.sent_old = false;
+    }
+
+    /// Quanto esperar ate ao pedido seguinte.
+    fn every(&self, joined: bool) -> Duration {
+        if !joined || self.ambiguous || (1..=JOIN_QUICK_RETRIES).contains(&self.unanswered) {
+            JOIN_RETRY
+        } else {
+            JOIN_KEEPALIVE
+        }
+    }
 }
 
 impl CallEngine {
     /// Arranca a chamada ja atendida: entra na sala e fica pronto para `push_capture` /
     /// `pull_playback`.
-    pub fn start(cfg: EngineConfig, media: MediaSession, join: Vec<u8>) -> Result<Self, EngineError> {
+    pub fn start(cfg: EngineConfig, media: MediaSession, join: JoinTicket) -> Result<Self, EngineError> {
         let room = RoomKeys { room_id: media.room_id(), relay_key: media.relay_key() };
         let e = Self::start_pending(cfg, room, join)?;
         e.attach_media(media);
@@ -333,7 +461,7 @@ impl CallEngine {
 
     /// Entra ja na sala (pre-aquecimento: enquanto o telemovel toca), sem as chaves do
     /// audio. O audio comeca quando chegarem (`attach_media`, ao atender).
-    pub fn start_pending(cfg: EngineConfig, room: RoomKeys, join: Vec<u8>) -> Result<Self, EngineError> {
+    pub fn start_pending(cfg: EngineConfig, room: RoomKeys, join: JoinTicket) -> Result<Self, EngineError> {
         let shared = Arc::new(Shared {
             media: Mutex::new(None),
             encoder: Mutex::new(Encoder::new(cfg.encoder)?),
@@ -361,6 +489,7 @@ impl CallEngine {
             clock: Mutex::new(AvClock::default()),
             epoch: Instant::now(),
             test_drop_direct_rx: std::sync::atomic::AtomicBool::new(false),
+            test_new_ip: Mutex::new(None),
             room,
         });
         let (outbox, rx) = mpsc::channel(64);
@@ -377,9 +506,10 @@ impl CallEngine {
     }
 
     /// As chaves do audio (a chamada foi atendida).
-    pub fn attach_media(&self, media: MediaSession) {
-        if let Ok(mut v) = self.shared.video.lock() {
-            v.session = Some(media.video());
+    pub fn attach_media(&self, mut media: MediaSession) {
+        // O video so sai uma vez de cada `MediaSession`.
+        if let (Ok(mut v), Some(video)) = (self.shared.video.lock(), media.video()) {
+            v.session = Some(video);
         }
         if let Ok(mut m) = self.shared.media.lock() {
             *m = Some(media);
@@ -405,7 +535,8 @@ impl CallEngine {
     /// Desliga a ligacao direta ate ao fim da chamada (o audio volta ao relay).
     pub fn p2p_disable(&self) {
         if let Ok(mut p) = self.shared.p2p.lock() {
-            *p = P2pCtl::default();
+            // A contagem das listas fica: a thread da rede compara-a com a que ja leu.
+            *p = P2pCtl { peer_lists: p.peer_lists, ..P2pCtl::default() };
         }
     }
 
@@ -415,18 +546,29 @@ impl CallEngine {
         self.shared.test_drop_direct_rx.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// So para testes: o telemovel mudou de rede (o socket passa para outro endereco local; o
+    /// antigo fecha).
+    pub fn test_change_address(&self, ip: std::net::IpAddr) {
+        if let Ok(mut t) = self.shared.test_new_ip.lock() {
+            *t = Some(ip);
+        }
+    }
+
     /// Os meus enderecos, para o nucleo os enviar ao outro lado. `None`: ainda a recolher
-    /// (ou ligacao direta desligada). Pode ser uma lista vazia (sem UDP).
+    /// (ou ligacao direta desligada). Pode ser uma lista vazia (sem UDP). Se a rede mudar a meio
+    /// da chamada, a lista passa a ser outra: o nucleo envia-a de novo.
     pub fn p2p_local_candidates(&self) -> Option<Vec<SocketAddr>> {
         self.shared.p2p.lock().ok().and_then(|p| if p.enabled { p.local.clone() } else { None })
     }
 
-    /// Os enderecos do outro lado (o nucleo ja os decifrou e validou). So contam uma vez
-    /// por chamada e so com a ligacao direta ligada.
+    /// Os enderecos do outro lado (o nucleo ja os decifrou e validou). So com a ligacao direta
+    /// ligada. Uma lista nova (a rede dele mudou) substitui a anterior.
     pub fn p2p_set_peer(&self, peer: Vec<SocketAddr>) {
         if let Ok(mut p) = self.shared.p2p.lock() {
-            if p.enabled && p.peer.is_none() {
-                p.peer = Some(peer.into_iter().take(MAX_CANDIDATES).collect());
+            let peer: Vec<SocketAddr> = peer.into_iter().take(MAX_CANDIDATES).collect();
+            if p.enabled && p.peer.as_ref() != Some(&peer) {
+                p.peer = Some(peer);
+                p.peer_lists += 1;
             }
         }
     }
@@ -543,10 +685,16 @@ impl CallEngine {
     }
 
     /// Rede deste telemovel (Wi-Fi ou dados moveis): muda o teto da ligacao direta.
+    /// Uma mudanca a meio da chamada tambem obriga a recolher de novo os meus enderecos.
     pub fn set_network(&self, n: Net) {
+        let mut changed = false;
         if let Ok(mut v) = self.shared.video.lock() {
+            changed = v.net != n && v.net != Net::Unknown;
             v.net = n;
             v.ctl.set_local_net(n);
+        }
+        if let (true, Ok(mut p)) = (changed, self.shared.p2p.lock()) {
+            p.network_changed = p.enabled;
         }
     }
 
@@ -696,6 +844,10 @@ mod net {
     /// Ritmador do video: de 5 em 5 ms.
     const PACE_EVERY: Duration = Duration::from_millis(5);
 
+    /// De quanto em quanto tempo se ve se os enderecos locais mudaram (so escolhe a rota: nao sai
+    /// nenhum pacote), e o tempo minimo entre duas recolhas.
+    const WATCH_EVERY: Duration = Duration::from_secs(1);
+    const REGATHER_MIN: Duration = Duration::from_secs(3);
     /// Recolha dos meus enderecos: ate tanto tempo pelo IP publico visto pelo relay.
     const GATHER_TIMEOUT: Duration = Duration::from_millis(1500);
     const ADDR_RETRY: Duration = Duration::from_millis(400);
@@ -767,6 +919,7 @@ mod net {
         joined_udp: bool,
         joined_ws: bool,
         last_join: Option<Instant>,
+        pace: JoinPace,
         /// Quando tentar (outra vez) a reserva por WebSocket.
         ws_next_try: Instant,
     }
@@ -791,6 +944,26 @@ mod net {
                 IpAddr::V4(v4) if self.dual => SocketAddr::new(IpAddr::V6(v4.to_ipv6_mapped()), a.port()),
                 _ => a,
             }
+        }
+        /// Os enderecos deste telemovel na rede local (sem enviar nada).
+        fn local_addresses(&self, allow_loopback: bool) -> Vec<SocketAddr> {
+            let Ok(bound) = self.sock.local_addr() else { return Vec::new() };
+            let ips = if bound.ip().is_unspecified() {
+                let mut dsts = Vec::new();
+                if self.dual || !self.v6 {
+                    dsts.push(if self.relay.is_ipv4() { self.relay } else { ROUTE_V4 });
+                }
+                if self.dual || self.v6 {
+                    dsts.push(if self.relay.is_ipv6() { self.relay } else { ROUTE_V6 });
+                }
+                dsts.into_iter().filter_map(local_ip_towards).collect()
+            } else {
+                vec![bound.ip()]
+            };
+            ips.into_iter()
+                .map(|ip| canon(SocketAddr::new(ip, bound.port())))
+                .filter(|a| a.port() != 0 && usable(a.ip(), allow_loopback))
+                .collect()
         }
         async fn send(&self, data: &[u8], to: SocketAddr) {
             let _ = self.sock.send_to(data, self.wire(to)).await;
@@ -850,7 +1023,12 @@ mod net {
         enabled: bool,
         keys: Option<PathKeys>,
         gather: Option<Gather>,
-        got_peer: bool,
+        /// Proxima vez que se olha para os enderecos locais, e quantas vezes seguidas estavam
+        /// diferentes (so conta a segunda: a meio de uma mudanca as rotas andam a saltar).
+        next_watch: Option<Instant>,
+        differs: u32,
+        /// Listas do outro lado ja lidas.
+        peer_lists: u32,
         /// Enderecos do outro lado a sondar (os que vieram no ratchet e os de onde chegaram sondas).
         targets: Vec<SocketAddr>,
         /// Enderecos de onde ja chegou uma sonda valida: so deles se aceita audio direto.
@@ -873,6 +1051,30 @@ mod net {
     }
 
     impl Direct {
+        /// A rede deste telemovel mudou desde a ultima recolha? `told`: a app disse que sim.
+        fn network_changed(&mut self, told: bool, now: Instant, addresses: impl FnOnce() -> Vec<SocketAddr>) -> bool {
+            let Some(g) = self.gather.as_ref() else { return false };
+            if told {
+                self.differs = 0;
+                return true;
+            }
+            if !g.done || self.next_watch.is_some_and(|t| now < t) {
+                return false;
+            }
+            self.next_watch = Some(now + WATCH_EVERY);
+            let seen = addresses();
+            // Sem rede nenhuma: espera por ela.
+            if seen.is_empty() || (seen.len() == g.host.len() && seen.iter().all(|a| g.host.contains(a))) {
+                self.differs = 0;
+                return false;
+            }
+            self.differs += 1;
+            if self.differs < 2 {
+                return false;
+            }
+            self.differs = 0;
+            true
+        }
         fn alive(&self, now: Instant) -> bool {
             self.path.is_some() && self.last_ack.is_some_and(|t| now.duration_since(t) < PATH_TIMEOUT)
         }
@@ -963,34 +1165,56 @@ mod net {
         }
     }
 
+    /// Le o socket ate ele fechar (`Udp` largado: a tarefa para) e entrega tudo ao ciclo da rede.
+    fn listen(u: &Udp, tx: mpsc::Sender<Incoming>) -> tokio::task::JoinHandle<()> {
+        let (sock, relay) = (u.sock.clone(), u.relay);
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 2048];
+            loop {
+                match sock.recv_from(&mut buf).await {
+                    Ok((n, from)) => {
+                        let from = canon(from);
+                        let msg = if from == relay { Incoming::Udp(buf[..n].to_vec()) } else { Incoming::Direct(buf[..n].to_vec(), from) };
+                        if tx.send(msg).await.is_err() {
+                            break;
+                        }
+                    }
+                    // Ex.: "porta inalcancavel" enquanto o relay reinicia. Continua a ouvir.
+                    Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+                }
+            }
+        })
+    }
+
+    /// Pede a entrada na sala pelos caminhos que ainda servem. Cada pedido e novo.
+    #[cfg_attr(not(feature = "ws"), allow(unused_variables))]
+    async fn send_join(join: &JoinTicket, st: &mut State, udp: Option<&Udp>, ws: &mut WsOpt) {
+        st.last_join = Some(Instant::now());
+        let (numbered, old) = st.pace.next();
+        let packets = || [numbered.then(|| join.packet()), old.then(|| join.old_packet())].into_iter().flatten().flatten();
+        if let (Some(u), false) = (udp, st.joined_ws) {
+            for p in packets() {
+                u.send(&p, u.relay).await;
+            }
+        }
+        #[cfg(feature = "ws")]
+        if let (Some(w), false) = (ws.as_mut(), st.joined_udp) {
+            for p in packets() {
+                let _ = w.send(p).await;
+            }
+        }
+    }
+
     pub(super) async fn run(
         shared: Arc<Shared>,
         cfg: EngineConfig,
-        join: Vec<u8>,
+        join: JoinTicket,
         mut outbox: mpsc::Receiver<Vec<u8>>,
         mut stop: oneshot::Receiver<()>,
     ) {
         let (in_tx, mut inbox) = mpsc::channel::<Incoming>(256);
-        let udp: Option<Arc<Udp>> = if cfg.force_ws { None } else { open_udp(&cfg.relay.udp).await.map(Arc::new) };
-        if let Some(u) = &udp {
-            let (u, tx) = (u.clone(), in_tx.clone());
-            tokio::spawn(async move {
-                let mut buf = vec![0u8; 2048];
-                loop {
-                    match u.sock.recv_from(&mut buf).await {
-                        Ok((n, from)) => {
-                            let from = canon(from);
-                            let msg = if from == u.relay { Incoming::Udp(buf[..n].to_vec()) } else { Incoming::Direct(buf[..n].to_vec(), from) };
-                            if tx.send(msg).await.is_err() {
-                                break;
-                            }
-                        }
-                        // Ex.: "porta inalcancavel" enquanto o relay reinicia. Continua a ouvir.
-                        Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
-                    }
-                }
-            });
-        }
+        let mut udp: Option<Arc<Udp>> = if cfg.force_ws { None } else { open_udp(&cfg.relay.udp).await.map(Arc::new) };
+        let mut listener = udp.as_deref().map(|u| listen(u, in_tx.clone()));
         #[cfg(feature = "ws")]
         let mut ws: WsOpt = None;
         #[cfg(not(feature = "ws"))]
@@ -1000,7 +1224,7 @@ mod net {
         let mut pacer = Pacer { tokens: 0.0, at: Instant::now() };
         let mut audio_ref = (0u64, 0u64);
         let first_ws = if udp.is_none() { Instant::now() } else { Instant::now() + UDP_GIVE_UP };
-        let mut st = State { joined_udp: false, joined_ws: false, last_join: None, ws_next_try: first_ws };
+        let mut st = State { joined_udp: false, joined_ws: false, last_join: None, pace: JoinPace::default(), ws_next_try: first_ws };
         let mut d = Direct::default();
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ seed | 1);
@@ -1055,16 +1279,17 @@ mod net {
                 }
                 _ = tick.tick() => {
                     let joined = st.joined_udp || st.joined_ws;
-                    let every = if joined { JOIN_KEEPALIVE } else { JOIN_RETRY };
-                    if st.last_join.is_none_or(|t| t.elapsed() >= every) {
-                        st.last_join = Some(Instant::now());
-                        if let Some(u) = &udp {
-                            if !st.joined_ws { u.send(&join, u.relay).await; }
+                    if let Some(ip) = shared.test_new_ip.lock().ok().and_then(|mut t| t.take()) {
+                        if let (Some(u), Ok(sock)) = (udp.as_ref(), UdpSocket::bind(SocketAddr::new(ip, 0)).await) {
+                            let new = Udp { sock: Arc::new(sock), relay: u.relay, dual: false, v6: ip.is_ipv6() };
+                            if let Some(l) = listener.replace(listen(&new, in_tx.clone())) {
+                                l.abort();
+                            }
+                            udp = Some(Arc::new(new));
                         }
-                        #[cfg(feature = "ws")]
-                        if let Some(w) = ws.as_mut() {
-                            if !st.joined_udp { let _ = w.send(join.clone()).await; }
-                        }
+                    }
+                    if st.last_join.is_none_or(|t| t.elapsed() >= st.pace.every(joined)) {
+                        send_join(&join, &mut st, udp.as_deref(), &mut ws).await;
                     }
                     // Sem resposta por UDP: reserva por WebSocket (de novo a cada 5 s se falhar
                     // ou se a ligacao cair).
@@ -1072,16 +1297,15 @@ mod net {
                     if !joined && ws.is_none() && Instant::now() >= st.ws_next_try {
                         st.ws_next_try = Instant::now() + WS_RETRY;
                         if let Some(url) = &cfg.relay.ws_url {
-                            if let Some(mut sink) = ws::connect(url, in_tx.clone()).await {
-                                let _ = sink.send(join.clone()).await;
-                                st.last_join = Some(Instant::now());
+                            if let Some(sink) = ws::connect(url, in_tx.clone()).await {
                                 ws = Some(sink);
+                                send_join(&join, &mut st, udp.as_deref(), &mut ws).await;
                             }
                         }
                     }
                     #[cfg(not(feature = "ws"))]
                     let _ = (st.ws_next_try, WS_RETRY);
-                    p2p_tick(&shared, &cfg, udp.as_deref(), &st, &mut d, &mut rng).await;
+                    p2p_tick(&shared, &cfg, udp.as_deref(), &mut st, &mut d, &mut rng).await;
                     let now = Instant::now();
                     let route = route_now(&udp, &cfg, &mut d, now);
                     // Relatorios e pedidos de imagem: so pelo direto, como as imagens.
@@ -1097,9 +1321,12 @@ mod net {
     }
 
     /// A cada 100 ms: o que o nucleo decidiu, recolha dos meus enderecos e sondas.
-    async fn p2p_tick(shared: &Shared, cfg: &EngineConfig, udp: Option<&Udp>, st: &State, d: &mut Direct, rng: &mut Rng) {
-        let (enabled, peer) = match shared.p2p.lock() {
-            Ok(p) => (p.enabled, if d.got_peer { None } else { p.peer.clone() }),
+    async fn p2p_tick(shared: &Shared, cfg: &EngineConfig, udp: Option<&Udp>, st: &mut State, d: &mut Direct, rng: &mut Rng) {
+        let (enabled, peer, lists, told) = match shared.p2p.lock() {
+            Ok(mut p) => {
+                let peer = if d.peer_lists == p.peer_lists { None } else { p.peer.clone() };
+                (p.enabled, peer, p.peer_lists, std::mem::take(&mut p.network_changed))
+            }
             Err(_) => return,
         };
         if !enabled {
@@ -1126,22 +1353,22 @@ mod net {
         }
         let now = Instant::now();
 
-        // 1. Os meus enderecos: os locais (sem enviar nada) e o visto pelo relay.
+        // 1. Os meus enderecos: os locais (sem enviar nada) e o visto pelo relay. Se a rede mudou,
+        // recolhe-os outra vez; ate la fica a lista anterior.
+        if d.network_changed(told, now, || u.local_addresses(cfg.p2p_allow_loopback)) {
+            d.gather = None;
+            d.next_watch = Some(now + REGATHER_MIN);
+            // O endereco no relay tambem mudou: pede ja a entrada, e o audio vai pelos dois.
+            st.last_join = None;
+            d.dup_until = Some(now + RECOVER_HOLD);
+            // O outro lado pode so chegar ao meu endereco novo depois de eu lhe enviar algo.
+            if !d.targets.is_empty() {
+                d.discovery_until = Some(now + MAX_DISCOVERY);
+                d.probe_until = Some(now + PROBE_WINDOW);
+            }
+        }
         if d.gather.is_none() {
-            let port = u.sock.local_addr().map(|a| a.port()).unwrap_or(0);
-            let mut dsts = Vec::new();
-            if u.dual || !u.v6 {
-                dsts.push(if u.relay.is_ipv4() { u.relay } else { ROUTE_V4 });
-            }
-            if u.dual || u.v6 {
-                dsts.push(if u.relay.is_ipv6() { u.relay } else { ROUTE_V6 });
-            }
-            let host = dsts
-                .into_iter()
-                .filter_map(local_ip_towards)
-                .map(|ip| canon(SocketAddr::new(ip, port)))
-                .filter(|a| port != 0 && usable(a.ip(), cfg.p2p_allow_loopback))
-                .collect();
+            let host = u.local_addresses(cfg.p2p_allow_loopback);
             d.gather = Some(Gather { started: now, host, srflx: None, txid: rng.next(), next_req: now, tries: 0, done: false });
         }
         if let Some(g) = d.gather.as_mut().filter(|g| !g.done) {
@@ -1166,16 +1393,22 @@ mod net {
             }
         }
 
-        // 2. Os enderecos do outro lado (uma vez por chamada).
+        // 2. Os enderecos do outro lado (outra lista: a rede dele mudou; fica tambem o caminho em
+        // uso, ate deixar de responder).
         if let Some(peer) = peer {
-            d.got_peer = true;
+            let first = d.peer_lists == 0;
+            d.peer_lists = lists;
+            if !first {
+                d.targets = d.path.into_iter().collect();
+                d.discovery_until = None;
+            }
             for a in peer.into_iter().map(canon) {
                 if a != u.relay && u.can_reach(&a) && usable(a.ip(), cfg.p2p_allow_loopback) {
                     d.add_target(a);
                 }
             }
             let limit = *d.discovery_until.get_or_insert(now + MAX_DISCOVERY);
-            if !d.targets.is_empty() && d.path.is_none() {
+            if !d.targets.is_empty() && (d.path.is_none() || !first) {
                 d.probe_until = Some((now + PROBE_WINDOW).min(limit));
             }
         }
@@ -1453,6 +1686,7 @@ mod net {
                 } else {
                     st.joined_udp = true;
                 }
+                st.pace.answered();
                 let rtt = st.last_join.map(|t| t.elapsed().as_millis() as u32);
                 let transport = if st.joined_udp { Transport::Udp } else { Transport::WebSocket };
                 set_stats(shared, |s| {
@@ -1552,7 +1786,71 @@ mod net {
 #[cfg(test)]
 mod tests {
     use super::net::{canon, usable};
+    use super::{JoinFormat, JoinPace, JoinTicket, Role, RoomKeys, JOIN_KEEPALIVE, JOIN_RETRY};
     use std::net::{IpAddr, SocketAddr};
+
+    /// `rounds` rondas de pedidos a um relay que so responde aos formatos dados. Devolve quantas
+    /// tiveram resposta.
+    fn rounds(p: &mut JoinPace, n: usize, takes_numbered: bool, takes_old: bool) -> usize {
+        (0..n)
+            .filter(|_| {
+                let (numbered, old) = p.next();
+                assert!(numbered || old, "vai sempre pelo menos um pedido");
+                let ok = (numbered && takes_numbered) || (old && takes_old);
+                if ok {
+                    p.answered();
+                }
+                ok
+            })
+            .count()
+    }
+
+    #[test]
+    fn pedidos_de_entrada_no_formato_que_o_relay_conhece() {
+        // Relay novo: so pedidos com numero, desde o primeiro.
+        let mut p = JoinPace::default();
+        assert_eq!(p.next(), (true, false));
+        p.answered();
+        assert_eq!((p.format, p.every(true)), (JoinFormat::Numbered, JOIN_KEEPALIVE));
+        assert_eq!(rounds(&mut p, 5, true, true), 5);
+        assert!(!p.sent_old && p.format == JoinFormat::Numbered);
+
+        // Relay por atualizar: entra a segunda tentativa e fica no formato dele.
+        let mut p = JoinPace::default();
+        assert_eq!(rounds(&mut p, 1, false, true), 0);
+        assert_eq!(p.every(false), JOIN_RETRY);
+        assert_eq!(rounds(&mut p, 1, false, true), 1);
+        rounds(&mut p, 4, false, true);
+        assert_eq!(p.format, JoinFormat::Old);
+        assert_eq!(rounds(&mut p, 5, false, true), 5, "ja nao falha nenhum");
+        assert_eq!(p.every(true), JOIN_KEEPALIVE);
+
+        // Atualizado a meio da chamada, a deixar de aceitar os antigos: volta aos com numero.
+        rounds(&mut p, 6, true, false);
+        assert_eq!(p.format, JoinFormat::Numbered);
+
+        // Relay novo com a primeira resposta perdida: acaba nos com numero.
+        let mut p = JoinPace::default();
+        p.next();
+        rounds(&mut p, 4, true, false);
+        assert_eq!(p.format, JoinFormat::Numbered);
+    }
+
+    #[test]
+    fn cada_pedido_de_entrada_leva_um_numero_maior() {
+        let relay = qt_transport::generate_static_keypair().unwrap();
+        let room = RoomKeys::derive(&[1; 32], &[2; 16]);
+        let t = JoinTicket::new(&relay.public, Role::Caller, &room).unwrap();
+        let number = |p: Vec<u8>| {
+            let open = qt_transport::noise_n_open(&relay.private, super::JOIN_PROLOGUE, &p[1..]).unwrap();
+            qt_core::call::parse_join_request(&open).unwrap().number
+        };
+        let copy = t.clone();
+        let seen = [t.packet(), copy.packet(), t.packet()].map(|p| number(p.unwrap()));
+        assert_eq!(seen, [Some(1), Some(2), Some(3)]);
+        assert_eq!(number(t.old_packet().unwrap()), None);
+        assert!(JoinTicket::new(&[0; 31], Role::Caller, &room).is_err());
+    }
 
     #[test]
     fn enderecos_que_valem_para_a_ligacao_direta() {

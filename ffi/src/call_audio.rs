@@ -382,6 +382,13 @@ impl CallAudio {
         self.engine().and_then(|e| e.p2p_local_candidates())
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_change_address(&self, ip: std::net::IpAddr) {
+        if let Some(e) = self.engine() {
+            e.test_change_address(ip);
+        }
+    }
+
     pub(crate) fn p2p_set_peer(&self, peer: Vec<std::net::SocketAddr>) {
         if let Some(e) = self.engine() {
             e.p2p_set_peer(peer);

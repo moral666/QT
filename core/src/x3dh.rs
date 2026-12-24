@@ -13,6 +13,7 @@ use crate::primitives::{dh_unverified as dh, hkdf_derive, verify_signature, DhKe
 use ed25519_dalek::{Signature, VerifyingKey};
 use thiserror::Error;
 use x25519_dalek::PublicKey;
+use zeroize::Zeroizing;
 
 #[derive(Debug, Error)]
 pub enum X3dhError {
@@ -64,23 +65,24 @@ pub fn x3dh_initiate(
 
     let ephemeral = DhKeyPair::generate();
 
-    let dh1 = dh(&my_identity.private, &their_bundle.signed_pre_key);
-    let dh2 = dh(&ephemeral.private, &their_bundle.identity_key);
-    let dh3 = dh(&ephemeral.private, &their_bundle.signed_pre_key);
+    let dh1 = Zeroizing::new(dh(&my_identity.private, &their_bundle.signed_pre_key));
+    let dh2 = Zeroizing::new(dh(&ephemeral.private, &their_bundle.identity_key));
+    let dh3 = Zeroizing::new(dh(&ephemeral.private, &their_bundle.signed_pre_key));
     let dh4 = their_bundle
         .one_time_pre_key
         .as_ref()
-        .map(|opk| dh(&ephemeral.private, opk));
+        .map(|opk| dh(&ephemeral.private, opk))
+        .map(Zeroizing::new);
 
-    let mut combined = Vec::with_capacity(32 * 4);
-    combined.extend_from_slice(&dh1);
-    combined.extend_from_slice(&dh2);
-    combined.extend_from_slice(&dh3);
+    let mut combined = Zeroizing::new(Vec::with_capacity(32 * 4));
+    combined.extend_from_slice(&*dh1);
+    combined.extend_from_slice(&*dh2);
+    combined.extend_from_slice(&*dh3);
     if let Some(d4) = dh4 {
-        combined.extend_from_slice(&d4);
+        combined.extend_from_slice(&*d4);
     }
 
-    let derived = hkdf_derive(&combined, &[], b"X3DH_v1", 32);
+    let derived = Zeroizing::new(hkdf_derive(&combined, &[], b"X3DH_v1", 32));
     let mut shared_secret = [0u8; 32];
     shared_secret.copy_from_slice(&derived);
 
@@ -100,20 +102,20 @@ pub fn x3dh_respond(
     their_identity_pub: &PublicKey,
     their_ephemeral_pub: &PublicKey,
 ) -> [u8; 32] {
-    let dh1 = dh(&my_signed_pre_key.private, their_identity_pub);
-    let dh2 = dh(&my_identity.private, their_ephemeral_pub);
-    let dh3 = dh(&my_signed_pre_key.private, their_ephemeral_pub);
-    let dh4 = my_one_time_pre_key.map(|opk| dh(&opk.private, their_ephemeral_pub));
+    let dh1 = Zeroizing::new(dh(&my_signed_pre_key.private, their_identity_pub));
+    let dh2 = Zeroizing::new(dh(&my_identity.private, their_ephemeral_pub));
+    let dh3 = Zeroizing::new(dh(&my_signed_pre_key.private, their_ephemeral_pub));
+    let dh4 = my_one_time_pre_key.map(|opk| dh(&opk.private, their_ephemeral_pub)).map(Zeroizing::new);
 
-    let mut combined = Vec::with_capacity(32 * 4);
-    combined.extend_from_slice(&dh1);
-    combined.extend_from_slice(&dh2);
-    combined.extend_from_slice(&dh3);
+    let mut combined = Zeroizing::new(Vec::with_capacity(32 * 4));
+    combined.extend_from_slice(&*dh1);
+    combined.extend_from_slice(&*dh2);
+    combined.extend_from_slice(&*dh3);
     if let Some(d4) = dh4 {
-        combined.extend_from_slice(&d4);
+        combined.extend_from_slice(&*d4);
     }
 
-    let derived = hkdf_derive(&combined, &[], b"X3DH_v1", 32);
+    let derived = Zeroizing::new(hkdf_derive(&combined, &[], b"X3DH_v1", 32));
     let mut shared_secret = [0u8; 32];
     shared_secret.copy_from_slice(&derived);
     shared_secret

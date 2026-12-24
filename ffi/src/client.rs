@@ -23,9 +23,8 @@ use std::sync::{Arc, Mutex};
 
 use qt_core::pqxdh::{
     pq_ciphertext_from_bytes, pqxdh_initiate_v2, pqxdh_respond, pqxdh_respond_v2, PqPreKeyPair, PQ_CIPHERTEXT_LEN,
-    PQ_PUBLIC_KEY_LEN,
 };
-use crate::prekeys;
+use crate::{old_sessions, prekeys};
 use qt_core::identity::{self, session_associated_data};
 use qt_core::primitives::{DhKeyPair, SigningKeyPair};
 use qt_core::ratchet::{EncryptedMessage, RatchetState};
@@ -34,7 +33,7 @@ use sha2::{Digest, Sha256};
 use qt_storage as st;
 use crate::history::OutboxItem;
 use x25519_dalek::PublicKey;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// v2 (so a receber): cabecalho do ratchet com PN; AD de sessao; sem enchimento.
 const ENV_VERSION_V2: u8 = 2;
@@ -277,6 +276,27 @@ fn ratchet_to_bytes(m: &EncryptedMessage) -> Vec<u8> {
     out
 }
 
+impl QtClient {
+    fn noise_session(&self, relay: Option<&[u8]>) -> Result<Arc<crate::NoiseSession>, QtError> {
+        let c = self.lock()?;
+        let key = match st::load_noise_static(&c)? {
+            Some(k) => k,
+            None => {
+                let kp = qt_transport::generate_static_keypair().map_err(|_| QtError::Crypto)?;
+                st::save_noise_static(&c, &kp.private)?;
+                Zeroizing::new(kp.private)
+            }
+        };
+        crate::NoiseSession::initiator_from_key(&key, relay).map_err(|_| QtError::Crypto)
+    }
+
+    /// Como `relay_noise_session`, sem conferir a chave do relay. So para ferramentas de linha de
+    /// comandos e testes sem chave configurada: as apps nao tem esta funcao.
+    pub fn relay_noise_session_unverified(&self) -> Result<Arc<crate::NoiseSession>, QtError> {
+        self.noise_session(None)
+    }
+}
+
 #[uniffi::export]
 impl QtClient {
     /// Abre (ou cria) o storage cifrado. `storage_key` sao 32 bytes
@@ -293,6 +313,8 @@ impl QtClient {
         })?;
         // A tabela da deduplicacao nao cresce para sempre. Uma falha aqui nao impede a app de abrir.
         let _ = st::prune_seen_envelopes(&conn, SEEN_ENVELOPE_SECS);
+        let _ = old_sessions::seed(&conn);
+        let _ = crate::peer_ids::seed(&conn);
         Ok(Arc::new(QtClient {
             conn: Mutex::new(conn),
             files_dir: std::path::PathBuf::from(format!("{path}.anexos")),
@@ -385,12 +407,7 @@ impl QtClient {
     /// signed pre-key. Devolve o `contact_id` a usar nas restantes chamadas.
     pub fn start_session(&self, public_id: String, bundle: PeerBundle) -> Result<String, QtError> {
         let (id_pub, sign_pub) = parse_public_id(&public_id)?;
-        if bundle.identity_public != id_pub || bundle.signing_public != sign_pub {
-            return Err(QtError::InvalidBundle);
-        }
-        if bundle.pq_pre_key_public.len() != PQ_PUBLIC_KEY_LEN {
-            return Err(QtError::InvalidBundle);
-        }
+        let v4 = crate::peer_ids::owned_bundle(&id_pub, &sign_pub, &bundle)?;
         // Bundle demasiado antigo (o contacto nao abre a app ha meses, ou um relay a
         // servir chaves velhas) ou com data no futuro: recusado.
         let t = prekeys::now();
@@ -399,16 +416,6 @@ impl QtClient {
         {
             return Err(QtError::InvalidBundle);
         }
-        let v4 = identity::BundleV4 {
-            identity: id_pub,
-            signing: sign_pub,
-            signed_pre_key_id: bundle.signed_pre_key_id,
-            signed_pre_key: arr32(&bundle.signed_pre_key_public, "signed_pre_key_public")?,
-            created_at: bundle.created_at,
-            signature: bundle.signed_pre_key_signature.as_slice().try_into().map_err(|_| QtError::InvalidBundle)?,
-            pq_pre_key_id: bundle.pq_pre_key_id,
-            pq_pre_key: bundle.pq_pre_key_public.clone(),
-        };
         let (opk_id, opk_pub) = match &bundle.one_time_pre_key {
             Some(o) if o.id != 0 => (o.id, Some(PublicKey::from(arr32(&o.public, "one_time_pre_key")?))),
             Some(_) => return Err(QtError::InvalidBundle),
@@ -448,6 +455,8 @@ impl QtClient {
             },
         )?;
         st::kv_set(&tx, &format!("pending:{contact_id}"), &header)?;
+        // O bundle provou as duas metades do Public ID.
+        crate::peer_ids::save_signer(&tx, &contact_id, &sign_pub)?;
         // Quem inicia a conversa manda o seu Public ID (cifrado) antes da 1.a mensagem:
         // assim quem recebe pode aceitar o convite sem ter de escrever o ID.
         st::kv_set(&tx, &format!("{}{contact_id}", crate::history::KV_SEND_INTRO), &[1])?;
@@ -471,6 +480,7 @@ impl QtClient {
         st::delete_session(&tx, &contact_id)?;
         st::kv_delete(&tx, &format!("pending:{contact_id}"))?;
         st::kv_delete(&tx, &format!("{KV_PEER_EPH}{contact_id}"))?;
+        old_sessions::close_crossed(&tx, &contact_id)?;
         tx.commit()?;
         Ok(())
     }
@@ -546,19 +556,15 @@ impl QtClient {
     /// Nova sessao Noise (iniciador) com a chave estatica Noise deste
     /// dispositivo, guardada no storage cifrado (gerada na 1.a utilizacao).
     /// A app so move bytes entre esta sessao e o WebSocket.
-    pub fn relay_noise_session(&self) -> Result<Arc<crate::NoiseSession>, QtError> {
-        let c = self.lock()?;
-        let mut key = match st::load_noise_static(&c)? {
-            Some(k) => k,
-            None => {
-                let kp = qt_transport::generate_static_keypair().map_err(|_| QtError::Crypto)?;
-                st::save_noise_static(&c, &kp.private)?;
-                kp.private
-            }
-        };
-        let r = crate::NoiseSession::initiator_from_key(&key);
-        key.zeroize();
-        r.map_err(|_| QtError::Crypto)
+    ///
+    /// `relay_public_key`: a chave estatica (32 bytes) do relay a que se liga. E comparada aqui,
+    /// ao ler a primeira resposta do relay (`read_step`): se for outra, `read_step` da erro e a
+    /// sessao nao envia mais nada, nem chega a dizer quem somos.
+    pub fn relay_noise_session(&self, relay_public_key: Vec<u8>) -> Result<Arc<crate::NoiseSession>, QtError> {
+        if relay_public_key.len() != 32 {
+            return Err(bad("relay_public_key"));
+        }
+        self.noise_session(Some(&relay_public_key))
     }
 
     /// Caixa de correio deste utilizador no relay.
@@ -601,7 +607,7 @@ impl QtClient {
     /// - uma vez por dia, um lote novo de one-time prekeys (substitui o do relay).
     pub fn relay_request_register_bundle(&self, bundle_bytes: Vec<u8>) -> Result<Vec<u8>, QtError> {
         let uid = self.relay_user_id()?;
-        let pow = self.pow_nonce()?;
+        let (pow, pow_light) = self.pow_nonce()?;
         let opks = {
             let c = self.lock()?;
             let tx = c.unchecked_transaction()?;
@@ -609,7 +615,7 @@ impl QtClient {
             tx.commit()?;
             r
         };
-        let mut body = serde_json::json!({"user_id": uid, "bundle_bytes": bundle_bytes, "pow": pow});
+        let mut body = serde_json::json!({"user_id": uid, "bundle_bytes": bundle_bytes, "pow": pow, "pow_light": pow_light});
         if let Some(keys) = opks {
             body["one_time_pre_keys"] = serde_json::json!(keys);
         }
@@ -628,7 +634,8 @@ impl QtClient {
         json_bytes(serde_json::json!({"FetchPreKeyBundle": {"user_id": relay_id}}))
     }
 
-    /// `blob` e o resultado de `encrypt`/`encrypt_sealed`. `sealed_from`
+    /// `blob` e o resultado de `encrypt`/`encrypt_sealed`. Aqui o endereco e o que for dado: as
+    /// apps enviam com `relay_request_send_item`, que o confere. `sealed_from`
     /// fica vazio: o remetente (quando selado) ja vai dentro do blob.
     pub fn relay_request_send(&self, to_relay_id: String, blob: Vec<u8>) -> Result<Vec<u8>, QtError> {
         json_bytes(serde_json::json!({"SendMessage": {"to": to_relay_id, "sealed_from": Vec::<u8>::new(), "ciphertext": blob}}))
@@ -641,7 +648,12 @@ impl QtClient {
     /// Chamadas de voz: a oferta e o cancelamento levam `wake` ("Call" / "CallEnd"); o relay
     /// manda a campainha marcada, para a app fechada tocar mesmo com o bloqueio ativo. Um
     /// relay antigo ignora o campo e toca como numa mensagem.
+    ///
+    /// O endereco (segunda metade do Public ID) tem de estar confirmado (`peer_ids.rs`): se nao
+    /// estiver, da erro `public_id_unconfirmed` e a app confirma-o com `confirm_public_id`. Depois
+    /// de confirmado, vale sempre o que ficou provado.
     pub fn relay_request_send_item(&self, to_relay_id: String, item: OutboxItem) -> Result<Vec<u8>, QtError> {
+        let to_relay_id = crate::peer_ids::relay_id_for(&*self.lock()?, &item, to_relay_id)?;
         let mut m = serde_json::json!({
             "to": to_relay_id,
             "sealed_from": Vec::<u8>::new(),
@@ -731,20 +743,26 @@ impl QtClient {
 }
 
 impl QtClient {
-    /// `nonce` da prova de trabalho desta conta: guardado, ou calculado agora (sem
-    /// prender a base de dados durante o calculo).
-    fn pow_nonce(&self) -> Result<u64, QtError> {
-        let signing = {
+    /// Prova de trabalho desta conta (`nonce` e prova leve): guardada, ou calculada agora (sem
+    /// prender a base de dados durante o calculo). As bases ate a 1.1.x so tem o `nonce`.
+    fn pow_nonce(&self) -> Result<(u64, u64), QtError> {
+        use qt_core::pow::{pow_light_solve, pow_solve, POW_BITS, POW_LIGHT_BITS};
+        let (signing, stored) = {
             let c = self.lock()?;
-            if let Some(n) = prekeys::stored_pow(&c)? {
-                return Ok(n);
+            let stored = prekeys::stored_pow(&c)?;
+            if let Some((n, Some(light))) = stored {
+                return Ok((n, light));
             }
-            st::load_identity(&c)?.identity_signing.verifying_key.to_bytes()
+            (st::load_identity(&c)?.identity_signing.verifying_key.to_bytes(), stored)
         };
-        let n = qt_core::pow::pow_solve(&signing, qt_core::pow::POW_BITS).ok_or(QtError::Crypto)?;
+        let n = match stored {
+            Some((n, _)) => n,
+            None => pow_solve(&signing, POW_BITS).ok_or(QtError::Crypto)?,
+        };
+        let light = pow_light_solve(&signing, n, POW_LIGHT_BITS).ok_or(QtError::Crypto)?;
         let c = self.lock()?;
-        prekeys::save_pow(&c, n)?;
-        Ok(n)
+        prekeys::save_pow(&c, n, light)?;
+        Ok((n, light))
     }
 
     pub(crate) fn lock(&self) -> Result<std::sync::MutexGuard<'_, st::rusqlite::Connection>, QtError> {
@@ -880,11 +898,23 @@ impl QtClient {
         // reiniciou a dele): as nossas mensagens ainda nao entregues tem de ser
         // cifradas de novo com a sessao nova.
         let mut replaced = false;
+        // Inicio de sessao desta mensagem, e se ele ja foi usado (`old_sessions.rs`).
+        let init = header.map(|h| init_of(kind, h)).transpose()?;
+        let used = match &init {
+            Some(i) => old_sessions::is_used(c, contact_id, &i.eph)?,
+            None => false,
+        };
+        let crossed_pending = st::kv_get(c, &format!("pending:{contact_id}"))?.is_some();
         // `None`: a mensagem foi lida com a sessao do outro lado, mas a nossa fica (ver abaixo).
         let (state, plaintext) = match st::load_session(c, contact_id)? {
             None => {
-                let Some(h) = header else {
+                // Uma sessao que ja existiu nao volta a abrir: precisa de uma nova, como uma
+                // mensagem sem cabecalho.
+                let Some(h) = header.filter(|_| !used) else {
                     crate::history::restart_lost_session(c, contact_id)?;
+                    if let Some(i) = &init {
+                        let _ = crate::history::reject_init(self, c, contact_id, &i.eph);
+                    }
                     return Err(QtError::UnknownSession);
                 };
                 let opened = self.establish_responder(c, contact_id, kind, h).and_then(|(mut s, opk)| {
@@ -914,10 +944,16 @@ impl QtClient {
                     // (o PQXDH usa-a e o AEAD autentica as duas identidades), logo
                     // nem o relay nem terceiros conseguem provocar isto.
                     let h = header.ok_or(QtError::Crypto)?;
-                    // O mesmo cabecalho que criou a sessao atual NAO e uma sessao nova
-                    // (seria voltar atras no tempo): e so uma mensagem que ja nao se
+                    // O cabecalho que criou a sessao atual, ou uma anterior, NAO e uma sessao
+                    // nova (seria voltar atras no tempo): e so uma mensagem que ja nao se
                     // consegue decifrar.
-                    if st::kv_get(c, &format!("{KV_PEER_EPH}{contact_id}"))?.as_deref() == Some(&h[..32]) {
+                    let current = st::kv_get(c, &format!("{KV_PEER_EPH}{contact_id}"))?.as_deref() == Some(&h[..32]);
+                    if used || current {
+                        // De uma sessao anterior: se ele ainda a usa (nunca teve resposta minha
+                        // nela), o aviso fa-lo passar para a atual e enviar outra vez.
+                        if !current {
+                            let _ = crate::history::reject_init(self, c, contact_id, &h[..32]);
+                        }
                         return Err(QtError::Crypto);
                     }
                     let opened = self.establish_responder(c, contact_id, kind, h).and_then(|(mut ns, opk)| {
@@ -993,6 +1029,19 @@ impl QtClient {
         if let (true, Some(h)) = (new_session, header) {
             st::kv_set(&tx, &format!("{KV_PEER_EPH}{contact_id}"), &h[..32])?;
         }
+        match (&state, init) {
+            // Lida com a sessao dele, que nao fica: as mensagens seguintes trazem o mesmo inicio.
+            (None, Some(i)) => old_sessions::add_crossed(&tx, contact_id, i)?,
+            (None, None) => {}
+            (Some(_), i) => {
+                if let (true, Some(i)) = (new_session, i) {
+                    old_sessions::record(&tx, contact_id, i)?;
+                }
+                if new_session || crossed_pending {
+                    old_sessions::close_crossed(&tx, contact_id)?;
+                }
+            }
+        }
         if replaced {
             crate::history::requeue_after_session_reset(self, &tx, contact_id)?;
             st::kv_delete(&tx, &format!("{}{contact_id}", crate::history::KV_RESTART))?;
@@ -1028,14 +1077,10 @@ impl QtClient {
         header: &[u8],
     ) -> Result<(RatchetState, Option<u32>), QtError> {
         let their_identity = contact_to_identity(contact_id)?;
-        let eph = PublicKey::from(arr32(&header[..32], "header")?);
-        let u32_at = |a: usize| -> Result<u32, QtError> {
-            Ok(u32::from_be_bytes(header.get(a..a + 4).and_then(|b| b.try_into().ok()).ok_or(QtError::InvalidEnvelope)?))
-        };
-        let opk_id = u32_at(32)?;
-        let pq_id = u32_at(36)?;
-        // v2: numero da signed pre-key no cabecalho. v1 (antes da rotacao): a primeira.
-        let (spk_id, ct_at) = if kind == KIND_PREKEY_MSG_V2 { (u32_at(40)?, 44) } else { (prekeys::FIRST_ID, 40) };
+        let old_sessions::Init { eph, spk_id, pq_id } = init_of(kind, header)?;
+        let eph = PublicKey::from(eph);
+        let opk_id = u32_at(header, 32)?;
+        let ct_at = if kind == KIND_PREKEY_MSG_V2 { 44 } else { 40 };
         let ct = pq_ciphertext_from_bytes(&header[ct_at..]).map_err(|_| QtError::InvalidEnvelope)?;
 
         let ident = st::load_identity(c)?;
@@ -1052,6 +1097,20 @@ impl QtClient {
 
         Ok((state, if opk_id == 0 { None } else { Some(opk_id) }))
     }
+}
+
+fn u32_at(header: &[u8], at: usize) -> Result<u32, QtError> {
+    Ok(u32::from_be_bytes(header.get(at..at + 4).and_then(|b| b.try_into().ok()).ok_or(QtError::InvalidEnvelope)?))
+}
+
+/// Chave efemera e numeros das minhas chaves num cabecalho PQXDH.
+fn init_of(kind: u8, header: &[u8]) -> Result<old_sessions::Init, QtError> {
+    Ok(old_sessions::Init {
+        eph: arr32(header.get(..32).ok_or(QtError::InvalidEnvelope)?, "header")?,
+        // v2: numero da signed pre-key no cabecalho. v1 (antes da rotacao): a primeira.
+        spk_id: if kind == KIND_PREKEY_MSG_V2 { u32_at(header, 40)? } else { prekeys::FIRST_ID },
+        pq_id: u32_at(header, 36)?,
+    })
 }
 
 /// Gancho chamado dentro da transacao de decifragem:

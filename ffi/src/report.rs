@@ -82,6 +82,10 @@ impl QtClient {
             return Err(bad("mensagens"));
         }
         let (dh, sign) = parse_public_id(public_id)?;
+        // As duas metades tem de ser da mesma pessoa (`peer_ids.rs`).
+        if !crate::peer_ids::is_confirmed(&*self.lock()?, public_id)? {
+            return Err(bad(crate::peer_ids::UNCONFIRMED));
+        }
         let mut picked = self.messages_page(hex(&dh), None, LOOKBACK)?;
         picked.retain(|m| message_ids.contains(&m.message_id));
         picked.sort_by_key(|m| m.seq);
@@ -99,6 +103,7 @@ impl QtClient {
     /// para o operador. `message_ids`: as mensagens escolhidas da conversa (ate 20; podem
     /// ser 0). `reason`: um de `REASONS`. Resposta do relay: `Ack`; um relay antigo responde
     /// `Error` (pedido desconhecido). Depois a app bloqueia o contacto (`block_contact`).
+    /// Erro `public_id_unconfirmed`: confirmar antes o ID (`confirm_public_id`).
     pub fn relay_request_report(
         &self,
         public_id: String,
@@ -149,6 +154,7 @@ mod tests {
             .collect();
         assert_eq!(ids.len(), 2);
 
+        b.confirm_public_id(a_id.public_id.clone(), peer_bundle_from_relay_bytes(a.publishable_bundle().unwrap()).unwrap()).unwrap();
         let seed = [7u8; 32];
         let op = qr::operator_report_public(&seed);
         let sealed = b.sealed_report(&a_id.public_id, &ids, "spam", &op).unwrap();

@@ -43,7 +43,7 @@ struct Link {
 }
 
 async fn connect(qt: &Arc<QtClient>, url: &str) -> Link {
-    let noise = qt.relay_noise_session().unwrap();
+    let noise = qt.relay_noise_session_unverified().unwrap();
     let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
     while !noise.is_finished() {
         ws.send(Message::Binary(noise.write_step().unwrap())).await.unwrap();
@@ -181,6 +181,7 @@ async fn setup(relay: &TestRelay) -> (User, User, Link, Link, String) {
     assert!(matches!(lb.rpc(bob.qt.relay_request_register_bundle(bob.qt.publishable_bundle().unwrap()).unwrap()).await, RelayResponse::Ack));
     let RelayResponse::Bundle { bytes } = la.rpc(alice.qt.relay_request_fetch_bundle(bob.id.relay_id.clone()).unwrap()).await else { panic!() };
     let cid = alice.qt.start_session(bob.id.public_id.clone(), peer_bundle_from_relay_bytes(bytes).unwrap()).unwrap();
+    bob.qt.call_contacts_sync(vec![alice.id.identity_public.iter().map(|b| format!("{b:02x}")).collect()]).unwrap();
     (alice, bob, la, lb, cid)
 }
 

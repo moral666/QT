@@ -66,9 +66,18 @@ fn connect(a: &Peer, b: &Peer) {
     relay(a, b);
 }
 
+/// Cada um tem o outro nos contactos (a app passa a lista).
+fn friends(a: &Peer, b: &Peer) {
+    a.c.call_contacts_sync(vec![b.cid()]).unwrap();
+    b.c.call_contacts_sync(vec![a.cid()]).unwrap();
+    relay(a, b);
+    relay(b, a);
+}
+
 fn pair() -> (Peer, Peer) {
     let (a, b) = (peer("a", 0x81), peer("b", 0x82));
     connect(&a, &b);
+    friends(&a, &b);
     (a, b)
 }
 
@@ -214,6 +223,9 @@ fn ocupado() {
     let (a, b) = pair();
     let c = peer("c", 0x83);
     connect(&c, &b);
+    b.c.call_contacts_sync(vec![a.cid(), c.cid()]).unwrap();
+    relay(&b, &a);
+    relay(&b, &c);
     answered_call(&a, &b);
 
     let start = c.c.call_start(b.cid()).unwrap();
@@ -267,6 +279,43 @@ fn ligar_os_dois_ao_mesmo_tempo_fica_uma_chamada() {
     assert!(caller.events().contains(&CallEvent::Answered { call_id: winner.clone() }));
     let p = caller.c.call_seal(winner.clone(), b"ola".to_vec()).unwrap();
     assert_eq!(callee.c.call_open(winner, p).unwrap().unwrap().frame, b"ola".to_vec());
+}
+
+/// Quem nao esta nos contactos nao toca nem ocupa a linha: recebe logo uma recusa, e um contacto
+/// que ligue a seguir toca como sempre.
+#[test]
+fn quem_nao_e_contacto_nao_toca_nem_ocupa_a_linha() {
+    let (a, b) = pair();
+    let c = peer("c", 0x85);
+    connect(&c, &b);
+    let start = c.c.call_start(b.cid()).unwrap();
+    relay(&c, &b);
+    assert!(b.events().is_empty(), "nem toca nem fica como chamada perdida");
+    assert_eq!(b.c.call_current().unwrap(), None);
+    relay(&b, &c);
+    let ended = CallEvent::Ended { call_id: start.call_id, contact_id: b.cid(), reason: CallEndReason::Rejected };
+    assert_eq!(c.events(), vec![ended]);
+
+    // A linha esta livre para um contacto; e, ja em chamada, a oferta de fora continua sem efeito.
+    let id = answered_call(&a, &b);
+    c.c.call_start(b.cid()).unwrap();
+    relay(&c, &b);
+    assert!(b.events().is_empty());
+    assert_eq!(b.c.call_current().unwrap(), Some(id));
+}
+
+/// Eu proprio ligo a quem ainda nao guardei, e ele liga-me ao mesmo tempo: fica uma chamada.
+#[test]
+fn ligar_a_quem_nao_guardei_continua_a_dar() {
+    let (a, b) = pair();
+    a.c.call_contacts_sync(vec![]).unwrap();
+    let mine = a.c.call_start(b.cid()).unwrap();
+    let his = b.c.call_start(a.cid()).unwrap();
+    for (from, to) in [(&a, &b), (&b, &a)] {
+        relay(from, to);
+    }
+    let winner = std::cmp::min(mine.call_id, his.call_id);
+    assert_eq!((a.c.call_current().unwrap(), b.c.call_current().unwrap()), (Some(winner.clone()), Some(winner)));
 }
 
 #[test]

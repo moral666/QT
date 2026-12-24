@@ -67,9 +67,17 @@ pub fn entropy_of(words: &[String]) -> Result<Zeroizing<[u8; ENTROPY_LEN]>, Reco
     if words.len() != WORDS {
         return Err(RecoveryError::BadWords);
     }
-    let phrase = Zeroizing::new(words.iter().map(|w| w.trim().to_lowercase()).collect::<Vec<_>>().join(" "));
+    // Com lugar para a frase toda: crescer a meio deixava bocados por limpar.
+    let mut phrase = Zeroizing::new(String::with_capacity(words.iter().map(|w| w.len() * 3 + 1).sum()));
+    for (i, w) in words.iter().enumerate() {
+        if i > 0 {
+            phrase.push(' ');
+        }
+        phrase.extend(w.trim().chars().flat_map(char::to_lowercase));
+    }
     let m = Mnemonic::parse_in_normalized(Language::English, &phrase).map_err(|_| RecoveryError::BadWords)?;
     let (bytes, len) = m.to_entropy_array();
+    let bytes = Zeroizing::new(bytes);
     if len != ENTROPY_LEN {
         return Err(RecoveryError::BadWords);
     }
@@ -80,7 +88,7 @@ pub fn entropy_of(words: &[String]) -> Result<Zeroizing<[u8; ENTROPY_LEN]>, Reco
 
 /// Palavra da lista? (para a app avisar logo de uma palavra mal escrita).
 pub fn is_word(w: &str) -> bool {
-    Language::English.find_word(&w.trim().to_lowercase()).is_some()
+    Language::English.find_word(&Zeroizing::new(w.trim().to_lowercase())).is_some()
 }
 
 /// Argon2id: chave da copia e identificador no relay. Demora ~1 s num telemovel (chamar fora

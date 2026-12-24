@@ -16,6 +16,7 @@
 
 use snow::{Builder, HandshakeState, TransportState};
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 const NOISE_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_SHA256";
 
@@ -34,6 +35,8 @@ pub enum NoiseError {
     InvalidKeyLength,
     #[error("mensagem excede o limite do Noise (65535 bytes)")]
     MessageTooLarge,
+    #[error("chave do relay diferente da esperada")]
+    RemoteKeyMismatch,
 }
 
 /// Par de chaves estaticas Noise, geradas uma vez por instalacao (nao por
@@ -59,9 +62,9 @@ pub fn static_keypair_from_private_bytes(private: &[u8]) -> Result<NoiseStaticKe
     if private.len() != 32 {
         return Err(NoiseError::InvalidKeyLength);
     }
-    let mut arr = [0u8; 32];
+    let mut arr = Zeroizing::new([0u8; 32]);
     arr.copy_from_slice(private);
-    let secret = x25519_dalek::StaticSecret::from(arr);
+    let secret = x25519_dalek::StaticSecret::from(*arr);
     let public = x25519_dalek::PublicKey::from(&secret);
     Ok(NoiseStaticKeyPair { private: private.to_vec(), public: public.as_bytes().to_vec() })
 }
@@ -71,6 +74,11 @@ pub fn static_keypair_from_private_bytes(private: &[u8]) -> Result<NoiseStaticKe
 /// `into_transport()`.
 pub struct NoiseHandshake {
     state: HandshakeState,
+    /// Chave estatica que o par tem de ter. Comparada assim que se sabe a dele: no XX, ao ler a
+    /// segunda mensagem, antes de sair a terceira (que leva a minha identidade).
+    expected_remote: Option<Vec<u8>>,
+    /// A chave do par nao era a esperada: daqui nao sai mais nada.
+    refused: bool,
 }
 
 impl NoiseHandshake {
@@ -79,7 +87,16 @@ impl NoiseHandshake {
         let state = builder
             .local_private_key(local_static_private)
             .build_initiator()?;
-        Ok(Self { state })
+        Ok(Self { state, expected_remote: None, refused: false })
+    }
+
+    /// Como `new_initiator`, para um par cuja chave estatica ja se conhece. Se ele mostrar outra,
+    /// `read_step` devolve `RemoteKeyMismatch` e o handshake acaba ali.
+    pub fn new_initiator_to(local_static_private: &[u8], expected_remote: &[u8]) -> Result<Self, NoiseError> {
+        if expected_remote.len() != 32 {
+            return Err(NoiseError::InvalidKeyLength);
+        }
+        Ok(Self { expected_remote: Some(expected_remote.to_vec()), ..Self::new_initiator(local_static_private)? })
     }
 
     pub fn new_responder(local_static_private: &[u8]) -> Result<Self, NoiseError> {
@@ -87,7 +104,7 @@ impl NoiseHandshake {
         let state = builder
             .local_private_key(local_static_private)
             .build_responder()?;
-        Ok(Self { state })
+        Ok(Self { state, expected_remote: None, refused: false })
     }
 
     pub fn is_finished(&self) -> bool {
@@ -97,6 +114,7 @@ impl NoiseHandshake {
     /// Produz a proxima mensagem de handshake a enviar ao par remoto.
     /// Chamar alternadamente entre os dois lados ate `is_finished()`.
     pub fn write_step(&mut self) -> Result<Vec<u8>, NoiseError> {
+        self.check_remote()?;
         let mut buf = vec![0u8; MAX_MESSAGE_LEN];
         let len = self.state.write_message(&[], &mut buf)?;
         buf.truncate(len);
@@ -107,6 +125,17 @@ impl NoiseHandshake {
     pub fn read_step(&mut self, message: &[u8]) -> Result<(), NoiseError> {
         let mut buf = vec![0u8; MAX_MESSAGE_LEN];
         self.state.read_message(message, &mut buf)?;
+        self.check_remote()
+    }
+
+    /// A chave do par, se ja se sabe, e a esperada?
+    fn check_remote(&mut self) -> Result<(), NoiseError> {
+        if let (Some(expected), Some(remote)) = (&self.expected_remote, self.state.get_remote_static()) {
+            self.refused |= remote != expected.as_slice();
+        }
+        if self.refused {
+            return Err(NoiseError::RemoteKeyMismatch);
+        }
         Ok(())
     }
 
@@ -119,7 +148,8 @@ impl NoiseHandshake {
 
     /// Converte o handshake terminado no estado de transporte (cifra/decifra
     /// de mensagens de aplicacao a partir daqui).
-    pub fn into_transport(self) -> Result<NoiseTransport, NoiseError> {
+    pub fn into_transport(mut self) -> Result<NoiseTransport, NoiseError> {
+        self.check_remote()?;
         if !self.state.is_handshake_finished() {
             return Err(NoiseError::HandshakeNotFinished);
         }
@@ -172,5 +202,44 @@ impl NoiseTransport {
         let len = self.transport.read_message(ciphertext, &mut buf)?;
         buf.truncate(len);
         Ok(buf)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Handshake ate ao iniciador ler a segunda mensagem.
+    fn second_message(expected: impl FnOnce(&NoiseStaticKeyPair) -> Vec<u8>) -> (NoiseHandshake, NoiseHandshake, Result<(), NoiseError>) {
+        let (me, relay) = (generate_static_keypair().unwrap(), generate_static_keypair().unwrap());
+        let mut a = NoiseHandshake::new_initiator_to(&me.private, &expected(&relay)).unwrap();
+        let mut b = NoiseHandshake::new_responder(&relay.private).unwrap();
+        b.read_step(&a.write_step().unwrap()).unwrap();
+        let second = b.write_step().unwrap();
+        let read = a.read_step(&second);
+        (a, b, read)
+    }
+
+    #[test]
+    fn chave_esperada_o_handshake_acaba_como_sempre() {
+        let (mut a, mut b, read) = second_message(|relay| relay.public.clone());
+        read.unwrap();
+        b.read_step(&a.write_step().unwrap()).unwrap();
+        let (mut a, mut b) = (a.into_transport().unwrap(), b.into_transport().unwrap());
+        assert_eq!(b.decrypt(&a.encrypt(b"ola").unwrap()).unwrap(), b"ola");
+    }
+
+    #[test]
+    fn outra_chave_para_antes_da_terceira_mensagem() {
+        let (mut a, _, read) = second_message(|_| generate_static_keypair().unwrap().public);
+        assert!(matches!(read, Err(NoiseError::RemoteKeyMismatch)));
+        assert!(matches!(a.write_step(), Err(NoiseError::RemoteKeyMismatch)), "a terceira mensagem nunca sai");
+        assert!(matches!(a.into_transport(), Err(NoiseError::RemoteKeyMismatch)));
+    }
+
+    #[test]
+    fn chave_esperada_com_tamanho_errado() {
+        let me = generate_static_keypair().unwrap();
+        assert!(matches!(NoiseHandshake::new_initiator_to(&me.private, &[1; 31]), Err(NoiseError::InvalidKeyLength)));
     }
 }

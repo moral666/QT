@@ -21,7 +21,8 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
 7. ~~**Bundles sem validade e sem rotação**~~ (resolvido na 0.9.3): signed pre-key e prekey
    ML-KEM rodam a cada 7 dias; o bundle tem data assinada e é recusado com mais de 90 dias.
 8. **Rollback do ficheiro SQLCipher** não é detetado (sem contador monotónico).
-9. **Zeroização incompleta** de chaves nas dependências e na JVM.
+9. **Zeroização incompleta** de chaves nas dependências (`snow`, SQLite), na JVM e no iOS. No
+   código do QT, as chaves das identidades, das prekeys e das sessões, e as 12 palavras, são limpas.
 10. **Reinício de sessão incompleto.** Já existem *safety numbers* e a adoção
     automática de uma sessão nova autêntica (sessões cruzadas, contacto que
     apagou e voltou a escrever). Falta o caso em que quem apagou o contacto
@@ -32,7 +33,9 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
 ## Relay / rede
 12. **Sem consentimento de contacto**; fila ≤ 1000 mensagens e 2 MB. Desde a 0.9.3: 300 envelopes por minuto e
     60 pedidos de bundle por minuto por conta, e prova de trabalho (Argon2id, uns segundos)
-    para criar conta. Um atacante com muitas máquinas continua a conseguir criar contas.
+    para criar conta. As apps novas juntam uma prova leve, que o relay verifica primeiro; as que
+    não a mandam (até à 1.1.x) têm uma quota própria mais pequena, por isso, com muita gente a criar
+    conta ao mesmo tempo, podem ter de tentar mais vezes. Um atacante com muitas máquinas continua a conseguir criar contas.
     Desde 19/10/2026 há limites de ligações (100 por IP no HAProxy, 2 000 por autenticar e 8 por
     conta no relay), mas criar contas custa pouco, por isso os limites por conta contornam-se
     com contas novas. Desde 22/10/2026 só contas registadas (com bundle) escrevem no relay, e só
@@ -140,7 +143,10 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
     ainda não publicou as chaves no relay fica de fora dessa mensagem (não volta a recebê-la
     depois). Cada mensagem sai uma vez por membro (até 9 envelopes), por isso gasta mais
     dados do que uma conversa a dois. Os membros veem os Public IDs uns dos outros (estão na
-    info do grupo, cifrada).
+    info do grupo, cifrada). Quem está com uma lista de membros antiga só dá por isso quando chega
+    uma mensagem de alguém com uma app que manda a versão da lista, e precisa de um administrador que
+    responda. Os grupos criados até à 1.1.x não ficam ligados a quem os criou. Quem saiu de um grupo
+    e volta a ser adicionado tem de aceitar: enquanto a app não mostrar esse convite, não volta.
 38. **App iPhone (desde a 0.9.13; a 0.9.15 foi testada com a Android 0.9.16 a 20/10/2026, sem erros):**
     as mesmas funcionalidades da Android. Diferenças: com a app fechada não envia os recibos de entregue (só ao abrir); com o
     bloqueio da app ativo, uma chamada cancelada continua a tocar até 45 s (o iOS não deixa um push
@@ -169,7 +175,8 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
     envia. Uma app alterada pode não o enviar, e quem já tinha o antigo continua a ver o aro.
 43. **Denúncias (desde a 0.9.18).** Quem denuncia escolhe as mensagens que seguem, e o texto não
     leva prova de quem o escreveu: uma app alterada pode inventar mensagens. A equipa da SEALER
-    lê a denúncia, mas não consegue confirmar o conteúdo. Os anexos não seguem. Banir recusa
+    lê a denúncia, mas não consegue confirmar o conteúdo. O ID denunciado é confirmado com o bundle
+    dele, por isso não se consegue denunciar quem já não tem conta no relay. Os anexos não seguem. Banir recusa
     aquele ID, mas sem número de telefone a pessoa pode criar um ID novo (com a prova de
     trabalho).
 44. **Chave de recuperação (desde a 0.9.19).** Quem tiver as 12 palavras recupera a conta noutro
@@ -187,4 +194,5 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
 47. **Chamadas de grupo (desde a 0.9.62).** Quem fica 60 s
     sem rede sai da chamada (pode voltar a entrar enquanto ela decorre). Se duas pessoas entrarem
     ao mesmo tempo quando já há 4 na chamada, as duas entram e algumas pessoas não se ouvem umas às
-    outras. É raro.
+    outras. É raro. Um sinal para alguém da lista que não está nos contactos só sai depois de o ID
+    ser confirmado com o relay.

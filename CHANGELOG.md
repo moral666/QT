@@ -6,6 +6,22 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 24 de dezembro de 2026: proteções no núcleo (entram nas apps na próxima versão)
+
+- **Chamadas:** só tocam as de contactos. Bloquear alguém tira-o da chamada de grupo em curso. Quando
+  a rede muda a meio da chamada, a ligação direta volta a ser procurada com os endereços novos. Os
+  pedidos de entrada numa chamada passam a ser numerados.
+- **Ligação ao relay:** a chave do relay é confirmada no núcleo antes de a app se identificar. Criar
+  conta leva uma prova extra, muito rápida, que alivia o relay; as apps antigas continuam a entrar.
+- **Sessões e contactos:** regras mais estritas para sessões antigas, confirmação completa do ID antes
+  de enviar ou denunciar, anexos descarregados só de quem foi aceite e reenvio de mensagens com ritmo
+  por contacto, sem perder nenhuma.
+- **Grupos:** as listas de membros acertam-se sozinhas quando alguém fica para trás, os grupos novos
+  ficam ligados a quem os criou, as mensagens de cada membro ficam sempre separadas e quem saiu só
+  volta se aceitar. Os grupos que já existem continuam a funcionar.
+- **Memória:** as chaves e as palavras de recuperação são limpas da memória em mais sítios.
+- Compatível com as apps 1.1.x e com os relays atuais. As bases de dados existentes abrem sem mudanças.
+
 ### 24 de dezembro de 2026: proteções e estabilidade dos relays (sem mudanças nas apps)
 
 - **Relay (anexos):** o limite de anexos por hora passa a valer para todas as contas (300 por hora;

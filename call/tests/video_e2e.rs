@@ -8,7 +8,7 @@
 //! Correr com `--nocapture` para ver os numeros medidos.
 
 use qt_call::codec::FRAME_SAMPLES;
-use qt_call::engine::{join_packet, CallEngine, EngineConfig, Net, Pause, RelayTarget};
+use qt_call::engine::{CallEngine, EngineConfig, JoinTicket, Net, Pause, RelayTarget};
 use qt_core::call::{CallKeys, MediaSession, Role, RoomKeys};
 use qt_server::call_relay::{serve, CallLimits, CallStats};
 use std::net::SocketAddr;
@@ -56,7 +56,7 @@ fn sessions() -> (MediaSession, MediaSession, RoomKeys) {
 fn start(udp: &str, public: &[u8], media: MediaSession, role: Role, room: &RoomKeys) -> CallEngine {
     let mut c = EngineConfig::new(RelayTarget { udp: udp.to_string(), ws_url: None });
     c.p2p_allow_loopback = true;
-    CallEngine::start(c, media, join_packet(public, role, room).unwrap()).unwrap()
+    CallEngine::start(c, media, JoinTicket::new(public, role, room).unwrap()).unwrap()
 }
 
 fn wait_for(secs: u64, what: &str, mut f: impl FnMut() -> bool) {

@@ -8,7 +8,7 @@
 //! isto evita que um atacante force acumulo indefinido de chaves (DoS de memoria).
 
 use crate::primitives::{aead_decrypt, aead_encrypt, kdf_chain_key, kdf_root_key, CryptoError, DhKeyPair};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 use x25519_dalek::PublicKey;
 
 /// Maximo de mensagens puladas por UM salto (uma cadeia, ou o fim da cadeia anterior).
@@ -72,10 +72,13 @@ impl RatchetState {
     /// [1 has_receiving_chain][32 receiving_chain_key se =1]
     /// [4 send_n][4 recv_n]
     /// [4 skipped_count][entradas: 32 pub + 4 n + 32 key, repetido skipped_count vezes]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+    ///
+    /// Os bytes levam as chaves todas: sao limpos da memoria quando o chamador os larga.
+    pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
+        // Tamanho certo desde o inicio: crescer a meio deixava copias parciais por limpar.
+        let mut out = Zeroizing::new(Vec::with_capacity(180 + self.skipped_keys.len() * 68 + self.ad.len()));
         out.extend_from_slice(&self.root_key);
-        out.extend_from_slice(&self.dh_send.private.to_bytes());
+        out.extend_from_slice(&*Zeroizing::new(self.dh_send.private.to_bytes()));
         out.extend_from_slice(self.dh_send.public.as_bytes());
 
         match &self.dh_recv {
@@ -127,106 +130,68 @@ impl RatchetState {
             Some(slice)
         };
 
-        let root_key: [u8; 32] = take(&mut cursor, 32)?.try_into().ok()?;
-        let dh_send_private_bytes: [u8; 32] = take(&mut cursor, 32)?.try_into().ok()?;
+        // Escreve logo no estado final: se os bytes estiverem estragados, o `Drop` limpa o que
+        // ja la estava.
+        let key32 = |cursor: &mut usize| -> Option<Zeroizing<[u8; 32]>> {
+            let mut k = Zeroizing::new([0u8; 32]);
+            k.copy_from_slice(take(cursor, 32)?);
+            Some(k)
+        };
+        let root_key = key32(&mut cursor)?;
+        let dh_send_private_bytes = key32(&mut cursor)?;
         let dh_send_public_bytes: [u8; 32] = take(&mut cursor, 32)?.try_into().ok()?;
 
         let dh_send = DhKeyPair {
-            private: x25519_dalek::StaticSecret::from(dh_send_private_bytes),
+            private: x25519_dalek::StaticSecret::from(*dh_send_private_bytes),
             public: PublicKey::from(dh_send_public_bytes),
         };
+        let mut state = Self::blank(&root_key, dh_send);
 
         let has_recv = *take(&mut cursor, 1)?.first()?;
-        let dh_recv = if has_recv == 1 {
+        if has_recv == 1 {
             let b: [u8; 32] = take(&mut cursor, 32)?.try_into().ok()?;
-            Some(PublicKey::from(b))
-        } else {
-            None
-        };
+            state.dh_recv = Some(PublicKey::from(b));
+        }
 
         let has_sending = *take(&mut cursor, 1)?.first()?;
-        let sending_chain_key = if has_sending == 1 {
-            Some(take(&mut cursor, 32)?.try_into().ok()?)
-        } else {
-            None
-        };
+        if has_sending == 1 {
+            state.sending_chain_key = Some(*key32(&mut cursor)?);
+        }
 
         let has_receiving = *take(&mut cursor, 1)?.first()?;
-        let receiving_chain_key = if has_receiving == 1 {
-            Some(take(&mut cursor, 32)?.try_into().ok()?)
-        } else {
-            None
-        };
+        if has_receiving == 1 {
+            state.receiving_chain_key = Some(*key32(&mut cursor)?);
+        }
 
-        let send_n = u32::from_be_bytes(take(&mut cursor, 4)?.try_into().ok()?);
-        let recv_n = u32::from_be_bytes(take(&mut cursor, 4)?.try_into().ok()?);
+        state.send_n = u32::from_be_bytes(take(&mut cursor, 4)?.try_into().ok()?);
+        state.recv_n = u32::from_be_bytes(take(&mut cursor, 4)?.try_into().ok()?);
 
         let skipped_count = u32::from_be_bytes(take(&mut cursor, 4)?.try_into().ok()?);
         if skipped_count as usize > MAX_SKIPPED_TOTAL {
             return None;
         }
-        let mut skipped_keys = Vec::new();
+        state.reserve_skipped(skipped_count as usize);
         for _ in 0..skipped_count {
             let pub_bytes: [u8; 32] = take(&mut cursor, 32)?.try_into().ok()?;
             let n = u32::from_be_bytes(take(&mut cursor, 4)?.try_into().ok()?);
-            let key: [u8; 32] = take(&mut cursor, 32)?.try_into().ok()?;
-            skipped_keys.push(((pub_bytes, n), key));
+            state.skipped_keys.push(((pub_bytes, n), *key32(&mut cursor)?));
         }
 
-        let (prev_send_n, ad) = if cursor == bytes.len() {
-            (0, Vec::new())
-        } else {
-            let pn = u32::from_be_bytes(take(&mut cursor, 4)?.try_into().ok()?);
+        if cursor != bytes.len() {
+            state.prev_send_n = u32::from_be_bytes(take(&mut cursor, 4)?.try_into().ok()?);
             let l = u16::from_be_bytes(take(&mut cursor, 2)?.try_into().ok()?) as usize;
-            let ad = take(&mut cursor, l)?.to_vec();
+            state.ad = take(&mut cursor, l)?.to_vec();
             if cursor != bytes.len() {
                 return None;
             }
-            (pn, ad)
-        };
-
-        Some(Self {
-            root_key,
-            dh_send,
-            dh_recv,
-            sending_chain_key,
-            receiving_chain_key,
-            send_n,
-            recv_n,
-            skipped_keys,
-            prev_send_n,
-            ad,
-        })
-    }
-
-    /// Inicializacao pelo lado que INICIOU o X3DH (Alice), ja conhecendo
-    /// a signed pre-key publica de Bob como primeira chave DH remota.
-    pub fn init_as_initiator(shared_secret: [u8; 32], their_dh_public: PublicKey) -> Self {
-        let dh_send = DhKeyPair::generate();
-        // A signed pre-key ja passou pela verificacao no aperto de mao.
-        let dh_out = crate::primitives::dh_unverified(&dh_send.private, &their_dh_public);
-        let (new_root, sending_chain) = kdf_root_key(&shared_secret, &dh_out);
-
-        Self {
-            root_key: new_root,
-            dh_send,
-            dh_recv: Some(their_dh_public),
-            sending_chain_key: Some(sending_chain),
-            receiving_chain_key: None,
-            send_n: 0,
-            recv_n: 0,
-            skipped_keys: Vec::new(),
-            prev_send_n: 0,
-            ad: Vec::new(),
         }
+        Some(state)
     }
 
-    /// Inicializacao pelo lado que RESPONDEU ao X3DH (Bob). O par de chaves
-    /// DH inicial de Bob e a propria signed pre-key ja publicada.
-    pub fn init_as_responder(shared_secret: [u8; 32], my_signed_pre_key: DhKeyPair) -> Self {
+    fn blank(root_key: &[u8; 32], dh_send: DhKeyPair) -> Self {
         Self {
-            root_key: shared_secret,
-            dh_send: my_signed_pre_key,
+            root_key: *root_key,
+            dh_send,
             dh_recv: None,
             sending_chain_key: None,
             receiving_chain_key: None,
@@ -236,6 +201,55 @@ impl RatchetState {
             prev_send_n: 0,
             ad: Vec::new(),
         }
+    }
+
+    /// Garante lugar para mais `extra` chaves puladas. Se for preciso mudar para um bloco maior, o
+    /// antigo e limpo antes de ser devolvido (o `Vec` sozinho nao o faz).
+    fn reserve_skipped(&mut self, extra: usize) {
+        let need = self.skipped_keys.len() + extra;
+        if need <= self.skipped_keys.capacity() {
+            return;
+        }
+        let mut bigger = Vec::with_capacity(need);
+        bigger.extend_from_slice(&self.skipped_keys);
+        wipe_skipped(&mut self.skipped_keys);
+        self.skipped_keys = bigger;
+    }
+
+    /// Tira a chave `i`. As seguintes descem um lugar; o que sobra no fim e limpo.
+    fn take_skipped(&mut self, i: usize) -> Zeroizing<[u8; 32]> {
+        let key = Zeroizing::new(self.skipped_keys[i].1);
+        self.drop_skipped(i, 1);
+        key
+    }
+
+    fn drop_skipped(&mut self, from: usize, count: usize) {
+        let keep = self.skipped_keys.len() - count;
+        self.skipped_keys.copy_within(from + count.., from);
+        wipe_skipped(&mut self.skipped_keys[keep..]);
+        self.skipped_keys.truncate(keep);
+    }
+
+    /// Inicializacao pelo lado que INICIOU o X3DH (Alice), ja conhecendo
+    /// a signed pre-key publica de Bob como primeira chave DH remota.
+    pub fn init_as_initiator(shared_secret: [u8; 32], their_dh_public: PublicKey) -> Self {
+        let shared_secret = Zeroizing::new(shared_secret);
+        let dh_send = DhKeyPair::generate();
+        // A signed pre-key ja passou pela verificacao no aperto de mao.
+        let dh_out = Zeroizing::new(crate::primitives::dh_unverified(&dh_send.private, &their_dh_public));
+        let (mut new_root, mut sending_chain) = kdf_root_key(&shared_secret, &dh_out);
+        let mut state = Self::blank(&new_root, dh_send);
+        state.dh_recv = Some(their_dh_public);
+        state.sending_chain_key = Some(sending_chain);
+        new_root.zeroize();
+        sending_chain.zeroize();
+        state
+    }
+
+    /// Inicializacao pelo lado que RESPONDEU ao X3DH (Bob). O par de chaves
+    /// DH inicial de Bob e a propria signed pre-key ja publicada.
+    pub fn init_as_responder(shared_secret: [u8; 32], my_signed_pre_key: DhKeyPair) -> Self {
+        Self::blank(&Zeroizing::new(shared_secret), my_signed_pre_key)
     }
 
     /// Numero de chaves puladas atualmente guardadas (sempre <= MAX_SKIPPED_TOTAL).
@@ -316,19 +330,19 @@ impl RatchetState {
             return Err(RatchetError::TooManySkipped(MAX_SKIP));
         }
         let mut chain = self.receiving_chain_key.ok_or(RatchetError::Uninitialized)?;
+        self.reserve_skipped((until - self.recv_n) as usize);
         while self.recv_n < until {
-            let (mk, mut next) = kdf_chain_key(&chain);
+            let (mut mk, mut next) = kdf_chain_key(&chain);
             self.skipped_keys.push(((*dh_public, self.recv_n), mk));
+            mk.zeroize();
             chain = next;
             next.zeroize();
             self.recv_n += 1;
         }
         self.receiving_chain_key = Some(chain);
         chain.zeroize();
-        while self.skipped_keys.len() > MAX_SKIPPED_TOTAL {
-            let (_, mut old) = self.skipped_keys.remove(0);
-            old.zeroize();
-        }
+        let excess = self.skipped_keys.len().saturating_sub(MAX_SKIPPED_TOTAL);
+        self.drop_skipped(0, excess);
         Ok(())
     }
 
@@ -338,10 +352,8 @@ impl RatchetState {
         // 1. Mensagem fora de ordem de uma cadeia ja conhecida?
         let aad = build_aad(&self.ad, &msg.dh_public, msg.pn, msg.n);
         if let Some(i) = self.skipped_keys.iter().position(|(k, _)| k.0 == dh_bytes && k.1 == msg.n) {
-            let (_, mut mk) = self.skipped_keys.remove(i);
-            let r = aead_decrypt(&mk, &msg.ciphertext, &aad);
-            mk.zeroize();
-            return Ok(r?);
+            let mk = self.take_skipped(i);
+            return Ok(aead_decrypt(&mk, &msg.ciphertext, &aad)?);
         }
 
         // 2. Nova chave DH do par: guarda o resto da cadeia ANTERIOR (ate PN)
@@ -381,7 +393,13 @@ impl Drop for RatchetState {
         self.root_key.zeroize();
         if let Some(k) = self.sending_chain_key.as_mut() { k.zeroize(); }
         if let Some(k) = self.receiving_chain_key.as_mut() { k.zeroize(); }
-        for (_, k) in self.skipped_keys.iter_mut() { k.zeroize(); }
+        wipe_skipped(&mut self.skipped_keys);
+    }
+}
+
+fn wipe_skipped(keys: &mut [SkippedKey]) {
+    for (_, k) in keys {
+        k.zeroize();
     }
 }
 

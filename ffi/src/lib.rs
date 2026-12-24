@@ -41,6 +41,8 @@ pub mod report;
 pub mod badges;
 pub mod community;
 pub mod history;
+mod old_sessions;
+pub mod peer_ids;
 pub mod relay_choice;
 #[cfg(feature = "pq")]
 pub use client::*;
@@ -221,7 +223,7 @@ pub fn ratchet_init_as_initiator(shared_secret: Vec<u8>, their_dh_public: Vec<u8
     let secret = to_array32(&shared_secret, "shared_secret")?;
     let their_pub = PublicKey::from(to_array32(&their_dh_public, "their_dh_public")?);
     let state = RatchetState::init_as_initiator(secret, their_pub);
-    Ok(state.to_bytes())
+    Ok(state.to_bytes().to_vec())
 }
 
 #[cfg(feature = "legacy-api")]
@@ -237,7 +239,7 @@ pub fn ratchet_init_as_responder(
         public: PublicKey::from(&StaticSecret::from(priv_bytes)),
     };
     let state = RatchetState::init_as_responder(secret, my_signed_pre_key);
-    Ok(state.to_bytes())
+    Ok(state.to_bytes().to_vec())
 }
 
 #[cfg(feature = "legacy-api")]
@@ -259,7 +261,7 @@ pub fn ratchet_encrypt(state_bytes: Vec<u8>, plaintext: Vec<u8>) -> Result<Ratch
         .encrypt(&plaintext)
         .map_err(|e| FfiError::CryptoFailure { reason: e.to_string() })?;
     Ok(RatchetEncryptResult {
-        new_state: state.to_bytes(),
+        new_state: state.to_bytes().to_vec(),
         dh_public: encrypted.dh_public.as_bytes().to_vec(),
         pn: encrypted.pn,
         n: encrypted.n,
@@ -294,7 +296,7 @@ pub fn ratchet_decrypt(
     let plaintext = state
         .decrypt(&msg)
         .map_err(|e| FfiError::CryptoFailure { reason: e.to_string() })?;
-    Ok(RatchetDecryptResult { new_state: state.to_bytes(), plaintext })
+    Ok(RatchetDecryptResult { new_state: state.to_bytes().to_vec(), plaintext })
 }
 
 // ---------- Sealed sender ----------
@@ -365,8 +367,13 @@ impl NoiseSession {
 
     /// Uso interno (nao exportado): inicia a sessao com a chave estatica que
     /// o proprio Rust guarda no storage - a chave privada nunca passa por Kotlin.
-    pub(crate) fn initiator_from_key(key: &[u8]) -> Result<std::sync::Arc<Self>, FfiError> {
-        let handshake = NoiseHandshake::new_initiator(key)
+    /// `relay`: a chave que o relay tem de ter. Com outra, o handshake para ao ler a resposta
+    /// dele, antes de sair a mensagem com a minha identidade.
+    pub(crate) fn initiator_from_key(key: &[u8], relay: Option<&[u8]>) -> Result<std::sync::Arc<Self>, FfiError> {
+        let handshake = match relay {
+            Some(relay) => NoiseHandshake::new_initiator_to(key, relay),
+            None => NoiseHandshake::new_initiator(key),
+        }
             .map_err(|e| FfiError::CryptoFailure { reason: e.to_string() })?;
         Ok(std::sync::Arc::new(Self { state: Mutex::new(SessionState::Handshaking(Box::new(handshake))) }))
     }

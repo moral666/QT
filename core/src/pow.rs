@@ -17,9 +17,20 @@
 //! A prova fica ligada a chave Ed25519 da conta (`signing_public`): nao serve
 //! para outra conta e pode ser reutilizada pela mesma (o telemovel guarda o
 //! `nonce` e manda-o sempre que publica o bundle).
+//!
+//! PROVA LEVE. Verificar o Argon2id custa ao relay alguns milissegundos e 8 MiB. Antes dele, o
+//! relay confere uma segunda prova, que so lhe custa um SHA-256:
+//!
+//! ```text
+//! SHA-256("QTPOWL1" || signing_public || nonce || light)
+//! ```
+//!
+//! tem de comecar por `POW_LIGHT_BITS` bits a zero (uma fracao de segundo no telemovel, uma vez
+//! por conta). As apps antigas nao a enviam: ver `check_pow` no relay.
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use rand_core::{OsRng, RngCore};
+use sha2::{Digest, Sha256};
 
 pub const POW_CONTEXT: &[u8] = b"QT-POW-v1";
 const POW_SALT: &[u8; 16] = b"QT-POW-v1-salt-1";
@@ -27,6 +38,11 @@ const POW_SALT: &[u8; 16] = b"QT-POW-v1-salt-1";
 pub const POW_BITS: u32 = 7;
 /// Memoria do Argon2id por tentativa, em KiB.
 pub const POW_MEMORY_KIB: u32 = 8 * 1024;
+
+/// 7 bytes: com a chave e os dois numeros cabe tudo num so bloco do SHA-256.
+const POW_LIGHT_CONTEXT: &[u8; 7] = b"QTPOWL1";
+/// Dificuldade da prova leve: bits a zero no inicio do hash.
+pub const POW_LIGHT_BITS: u32 = 20;
 
 fn hasher() -> Option<Argon2<'static>> {
     let params = Params::new(POW_MEMORY_KIB, 1, 1, Some(32)).ok()?;
@@ -77,9 +93,38 @@ pub fn pow_solve(signing_public: &[u8; 32], bits: u32) -> Option<u64> {
     None
 }
 
+fn light_prefix(signing_public: &[u8; 32], nonce: u64) -> Sha256 {
+    Sha256::new().chain_update(POW_LIGHT_CONTEXT).chain_update(signing_public).chain_update(nonce.to_be_bytes())
+}
+
+/// Confere a prova leve de `nonce` para esta conta. Valida: devolve o hash (identifica a prova).
+pub fn pow_light_verify(signing_public: &[u8; 32], nonce: u64, light: u64, bits: u32) -> Option<[u8; 32]> {
+    let h: [u8; 32] = light_prefix(signing_public, nonce).chain_update(light.to_be_bytes()).finalize().into();
+    (leading_zero_bits(&h) >= bits).then_some(h)
+}
+
+/// Procura a prova leve para `nonce` (o da prova principal). `None` so por azar extremo.
+pub fn pow_light_solve(signing_public: &[u8; 32], nonce: u64, bits: u32) -> Option<u64> {
+    let prefix = light_prefix(signing_public, nonce);
+    (0..1u64 << (bits.min(40) + 12)).find(|light| {
+        let h = prefix.clone().chain_update(light.to_be_bytes()).finalize();
+        leading_zero_bits(&h) >= bits
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prova_leve_so_para_a_conta_e_o_nonce_dela() {
+        let me = [7u8; 32];
+        let light = pow_light_solve(&me, 42, 12).unwrap();
+        assert!(pow_light_verify(&me, 42, light, 12).is_some());
+        assert!(pow_light_verify(&me, 43, light, 12).is_none());
+        assert!(pow_light_verify(&[8; 32], 42, light, 12).is_none());
+        assert!(pow_light_verify(&me, 42, light, 257).is_none());
+    }
 
     #[test]
     fn conta_bits_a_zero() {

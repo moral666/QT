@@ -113,6 +113,7 @@ async fn main() {
             user_id: bob_uid.clone(),
             bundle_bytes,
             pow: qt_core::pow::pow_solve(&bob_identity_signing.verifying_key.to_bytes(), qt_core::pow::POW_BITS),
+            pow_light: None,
             one_time_pre_keys: None,
         },
     )

@@ -43,7 +43,7 @@ struct Conn {
 }
 impl Conn {
     async fn open(qt: &Arc<QtClient>, url: &str) -> Result<Conn, String> {
-        let noise = qt.relay_noise_session().map_err(s)?;
+        let noise = qt.relay_noise_session_unverified().map_err(s)?;
         let (mut ws, _) = tokio::time::timeout(Duration::from_secs(5), tokio_tungstenite::connect_async(url))
             .await
             .map_err(|_| "timeout ao ligar".to_string())?

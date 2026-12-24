@@ -34,7 +34,7 @@ impl Ligacao {
     }
 
     pub async fn abrir_com(qt: &QtClient, url: &str, contagem: Contagem) -> Result<Ligacao, String> {
-        let noise = qt.relay_noise_session().map_err(|e| format!("{e:?}"))?;
+        let noise = qt.relay_noise_session_unverified().map_err(|e| format!("{e:?}"))?;
         let (mut ws, _) = tokio_tungstenite::connect_async(url).await.map_err(|e| e.to_string())?;
         while !noise.is_finished() {
             let out = noise.write_step().map_err(|e| format!("{e:?}"))?;
@@ -290,7 +290,19 @@ impl Telemovel {
 
     /// `flushOutbox`, com o comportamento da versao escolhida em [Self::outbox].
     pub async fn flush(&mut self) -> usize {
-        let Some(l) = self.link.as_mut() else { return 0 };
+        if self.link.is_none() {
+            return 0;
+        }
+        // Os IDs que chegaram num convite ou na lista de um grupo confirmam-se antes de lhes enviar.
+        let meus = self.contactos.iter().map(|c| c.public_id.clone()).collect();
+        for pid in self.qt.public_ids_to_confirm(meus).unwrap() {
+            let l = self.link.as_mut().unwrap();
+            let req = self.qt.relay_request_fetch_bundle(relay_id_of_public_id(pid.clone()).unwrap()).unwrap();
+            let Ok(r) = l.pedido(req).await else { return 0 };
+            if let RelayResponse::Bundle { bytes } = r {
+                let _ = peer_bundle_from_relay_bytes(bytes).and_then(|b| self.qt.confirm_public_id(pid, b));
+            }
+        }
         let mut enviados = 0;
         let items = self.qt.outbox().unwrap();
         // Membros dos grupos que nao estao nos contactos: o endereco vem do Public ID (como na app).
@@ -309,7 +321,8 @@ impl Telemovel {
             if std::env::var("QT_TEL_DEBUG").is_ok() {
                 eprintln!("[{}] envia para {} ({} bytes)", self.nome, &item.contact_id[..6], item.blob.len());
             }
-            let req = self.qt.relay_request_send_item(relay_id, item.clone()).unwrap();
+            let Ok(req) = self.qt.relay_request_send_item(relay_id, item.clone()) else { continue };
+            let l = self.link.as_mut().unwrap();
             let r = match l.pedido(req).await {
                 Ok(r) => r,
                 Err(_) => break, // sem rede: fica para depois

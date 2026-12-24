@@ -25,7 +25,7 @@ fn chave_binaria_abre_reabre_e_chave_errada_falha() {
     }
     {
         let c = open_database_with_key(&p, &KEY).unwrap();
-        assert_eq!(load_noise_static(&c).unwrap().unwrap(), vec![9u8; 32]);
+        assert_eq!(*load_noise_static(&c).unwrap().unwrap(), vec![9u8; 32]);
     }
     let r = open_database_with_key(&p, &[8u8; 32]);
     assert!(matches!(r, Err(StorageError::CannotOpen)), "chave errada tem de falhar");

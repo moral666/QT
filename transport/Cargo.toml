@@ -13,6 +13,7 @@ tokio-tungstenite = "0.24"
 futures-util = "0.3"
 thiserror = "1"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
+zeroize = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }

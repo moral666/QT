@@ -3,7 +3,7 @@
 //! Corre em tempo real (20 ms por frame), uns segundos por teste.
 
 use qt_call::codec::{FRAME_SAMPLES, SAMPLE_RATE};
-use qt_call::engine::{join_packet, CallEngine, EngineConfig, RelayTarget, Transport};
+use qt_call::engine::{CallEngine, EngineConfig, JoinTicket, RelayTarget, Transport};
 use qt_core::call::{CallKeys, MediaSession, Role, RoomKeys};
 use qt_server::call_relay::{serve, CallLimits};
 use std::net::SocketAddr;
@@ -64,7 +64,7 @@ fn sessions() -> (MediaSession, MediaSession, RoomKeys) {
 fn start(r: &Relay, media: MediaSession, role: Role, room: &RoomKeys, cfg: impl FnOnce(&mut EngineConfig)) -> CallEngine {
     let mut c = EngineConfig::new(r.target.clone());
     cfg(&mut c);
-    CallEngine::start(c, media, join_packet(&r.public, role, room).unwrap()).unwrap()
+    CallEngine::start(c, media, JoinTicket::new(&r.public, role, room).unwrap()).unwrap()
 }
 
 fn wait_joined(e: &CallEngine) {
@@ -188,7 +188,7 @@ async fn entra_na_sala_antes_de_atender() {
     // Os dois entram enquanto toca, sem as chaves do audio.
     let mk = |role| {
         let c = EngineConfig::new(r.target.clone());
-        CallEngine::start_pending(c, room.clone(), join_packet(&r.public, role, &room).unwrap()).unwrap()
+        CallEngine::start_pending(c, room.clone(), JoinTicket::new(&r.public, role, &room).unwrap()).unwrap()
     };
     let (a, b) = (mk(Role::Caller), mk(Role::Callee));
     let b = tokio::task::spawn_blocking(move || {
@@ -302,6 +302,38 @@ async fn ligacao_direta_e_volta_ao_relay_sem_cortar() {
     eprintln!("p2p: A {:?}\n     B {:?}", a.stats(), b.stats());
 }
 
+/// O telemovel de A muda de rede a meio: volta a entrar na sala, recolhe o endereco novo, e com
+/// ele entregue a B (pelo nucleo) a ligacao direta volta. A voz nunca deixa de chegar.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mudar_de_rede_a_meio_recolhe_enderecos_e_volta_ao_direto() {
+    let r = relay().await;
+    let (ma, mb, room) = sessions();
+    let a = start(&r, ma, Role::Caller, &room, |c| c.p2p_allow_loopback = true);
+    let b = start(&r, mb, Role::Callee, &room, |c| c.p2p_allow_loopback = true);
+    tokio::task::spawn_blocking(move || {
+        wait_joined(&a);
+        wait_joined(&b);
+        go_direct(&a, &b);
+        let first = a.p2p_local_candidates().unwrap();
+        a.test_change_address("127.0.0.2".parse().unwrap());
+        // A meio da mudanca fala-se dos dois lados: o que vai pelo relay chega sempre.
+        let before = b.stats().received;
+        talk_both(&a, &b, 150);
+        let got = b.stats().received - before;
+        assert!(got >= 110, "so {got} de 150 pacotes chegaram a B: {:?}", b.stats());
+        wait_for(8, "lista nova", || a.p2p_local_candidates().is_some_and(|l| !l.is_empty() && l != first));
+        let new = a.p2p_local_candidates().unwrap();
+        assert!(new.iter().all(|x| x.ip().to_string() == "127.0.0.2"), "{new:?}");
+        b.p2p_set_peer(new);
+        wait_for(8, "direto pelo endereco novo", || a.stats().direct && b.stats().direct);
+        let before = b.stats().received_direct;
+        talk_both(&a, &b, 100);
+        assert!(b.stats().received_direct - before >= 80, "{:?}", b.stats());
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sem_ligacao_direta_nada_sai_para_o_outro_telemovel() {
     let r = relay().await;
@@ -313,7 +345,7 @@ async fn sem_ligacao_direta_nada_sai_para_o_outro_telemovel() {
     let mk = |role| {
         let mut c = EngineConfig::new(r.target.clone());
         c.p2p_allow_loopback = true;
-        CallEngine::start_pending(c, room.clone(), join_packet(&r.public, role, &room).unwrap()).unwrap()
+        CallEngine::start_pending(c, room.clone(), JoinTicket::new(&r.public, role, &room).unwrap()).unwrap()
     };
     let (a, b) = (mk(Role::Caller), mk(Role::Callee));
     tokio::task::spawn_blocking(move || {

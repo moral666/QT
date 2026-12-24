@@ -22,6 +22,7 @@ use qt_core::ratchet::RatchetState;
 use thiserror::Error;
 #[cfg(feature = "pq")]
 use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -107,9 +108,9 @@ const KEY_PRAGMA_LEN: usize = KEY_PRAGMA_PREFIX.len() + 64 + KEY_PRAGMA_SUFFIX.l
 /// ao sair. Antes reservava 72 bytes para 83: a string era copiada a meio e a copia
 /// antiga (com ~28 bytes da chave em hex) ficava na memoria libertada. Tambem sem
 /// `format!`, que criava uma string temporaria por byte da chave.
-fn key_pragma(key: &[u8]) -> zeroize::Zeroizing<String> {
+fn key_pragma(key: &[u8]) -> Zeroizing<String> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut s = zeroize::Zeroizing::new(String::with_capacity(KEY_PRAGMA_LEN));
+    let mut s = Zeroizing::new(String::with_capacity(KEY_PRAGMA_LEN));
     s.push_str(KEY_PRAGMA_PREFIX);
     for b in key {
         s.push(HEX[(b >> 4) as usize] as char);
@@ -208,10 +209,10 @@ pub fn save_identity(conn: &Connection, identity: &StoredIdentity) -> Result<(),
             (id, identity_private, identity_signing_private, signed_pre_key_private, one_time_pre_key_private)
          VALUES (0, ?1, ?2, ?3, ?4)",
         rusqlite::params![
-            identity.identity.private.to_bytes().to_vec(),
-            identity.identity_signing.to_bytes().to_vec(),
-            identity.signed_pre_key.private.to_bytes().to_vec(),
-            identity.one_time_pre_key.private.to_bytes().to_vec(),
+            Zeroizing::new(identity.identity.private.to_bytes()).as_slice(),
+            Zeroizing::new(identity.identity_signing.to_bytes()).as_slice(),
+            Zeroizing::new(identity.signed_pre_key.private.to_bytes()).as_slice(),
+            Zeroizing::new(identity.one_time_pre_key.private.to_bytes()).as_slice(),
         ],
     )?;
     Ok(())
@@ -223,48 +224,42 @@ pub fn load_identity(conn: &Connection) -> Result<StoredIdentity, StorageError> 
          FROM identity WHERE id = 0",
     )?;
 
-    let row = stmt
-        .query_row([], |row| {
-            Ok((
-                row.get::<_, Vec<u8>>(0)?,
-                row.get::<_, Vec<u8>>(1)?,
-                row.get::<_, Vec<u8>>(2)?,
-                row.get::<_, Vec<u8>>(3)?,
-            ))
-        })
+    let mut keys = stmt
+        .query_row([], |row| Ok([secret_column(row, 0)?, secret_column(row, 1)?, secret_column(row, 2)?, secret_column(row, 3)?]))
         .map_err(|e| match e {
             rusqlite::Error::QueryReturnedNoRows => StorageError::IdentityNotFound,
             other => StorageError::Sqlite(other),
-        })?;
-
-    let (identity_private, identity_signing_private, signed_pre_key_private, one_time_pre_key_private) =
-        row;
-
-    let to_array = |v: &[u8]| -> Result<[u8; 32], StorageError> {
-        v.try_into().map_err(|_| StorageError::CorruptIdentity)
-    };
+        })?
+        .into_iter()
+        .map(|v| secret32(&v).ok_or(StorageError::CorruptIdentity));
+    let mut next = || keys.next().unwrap_or(Err(StorageError::CorruptIdentity));
 
     Ok(StoredIdentity {
-        identity: DhKeyPair {
-            private: x25519_dalek::StaticSecret::from(to_array(&identity_private)?),
-            public: x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(to_array(
-                &identity_private,
-            )?)),
-        },
-        identity_signing: SigningKeyPair::from_bytes(&to_array(&identity_signing_private)?),
-        signed_pre_key: DhKeyPair {
-            private: x25519_dalek::StaticSecret::from(to_array(&signed_pre_key_private)?),
-            public: x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(to_array(
-                &signed_pre_key_private,
-            )?)),
-        },
-        one_time_pre_key: DhKeyPair {
-            private: x25519_dalek::StaticSecret::from(to_array(&one_time_pre_key_private)?),
-            public: x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(to_array(
-                &one_time_pre_key_private,
-            )?)),
-        },
+        identity: dh_from_array(&*next()?),
+        identity_signing: SigningKeyPair::from_bytes(&*next()?),
+        signed_pre_key: dh_from_array(&*next()?),
+        one_time_pre_key: dh_from_array(&*next()?),
     })
+}
+
+/// Coluna com uma chave privada: a copia em memoria e limpa quando deixa de ser precisa.
+fn secret_column(row: &rusqlite::Row, i: usize) -> rusqlite::Result<Zeroizing<Vec<u8>>> {
+    row.get(i).map(Zeroizing::new)
+}
+
+fn secret32(bytes: &[u8]) -> Option<Zeroizing<[u8; 32]>> {
+    let mut out = Zeroizing::new([0u8; 32]);
+    if bytes.len() != out.len() {
+        return None;
+    }
+    out.copy_from_slice(bytes);
+    Some(out)
+}
+
+fn dh_from_array(key: &[u8; 32]) -> DhKeyPair {
+    let private = x25519_dalek::StaticSecret::from(*key);
+    let public = x25519_dalek::PublicKey::from(&private);
+    DhKeyPair { private, public }
 }
 
 /// Guarda (ou substitui) a sessao de Double Ratchet com um contacto.
@@ -278,15 +273,15 @@ pub fn save_session(
     conn.execute(
         "INSERT OR REPLACE INTO sessions (contact_id, ratchet_state, updated_at)
          VALUES (?1, ?2, strftime('%s','now'))",
-        rusqlite::params![contact_id, ratchet.to_bytes()],
+        rusqlite::params![contact_id, ratchet.to_bytes().as_slice()],
     )?;
     Ok(())
 }
 
 pub fn load_session(conn: &Connection, contact_id: &str) -> Result<Option<RatchetState>, StorageError> {
     let mut stmt = conn.prepare("SELECT ratchet_state FROM sessions WHERE contact_id = ?1")?;
-    let bytes: Option<Vec<u8>> = stmt
-        .query_row([contact_id], |row| row.get(0))
+    let bytes = stmt
+        .query_row([contact_id], |row| secret_column(row, 0))
         .map(Some)
         .or_else(|e| match e {
             rusqlite::Error::QueryReturnedNoRows => Ok(None),
@@ -307,16 +302,13 @@ pub fn load_session(conn: &Connection, contact_id: &str) -> Result<Option<Ratche
 // ---------------------------------------------------------------------------
 
 fn dh_from_private(bytes: &[u8]) -> Result<DhKeyPair, StorageError> {
-    let arr: [u8; 32] = bytes.try_into().map_err(|_| StorageError::CorruptData)?;
-    let private = x25519_dalek::StaticSecret::from(arr);
-    let public = x25519_dalek::PublicKey::from(&private);
-    Ok(DhKeyPair { private, public })
+    Ok(dh_from_array(&*secret32(bytes).ok_or(StorageError::CorruptData)?))
 }
 
 pub fn save_one_time_prekey(conn: &Connection, id: u32, key: &DhKeyPair) -> Result<(), StorageError> {
     conn.execute(
         "INSERT OR REPLACE INTO one_time_prekeys (id, private) VALUES (?1, ?2)",
-        rusqlite::params![id, key.private.to_bytes().to_vec()],
+        rusqlite::params![id, Zeroizing::new(key.private.to_bytes()).as_slice()],
     )?;
     Ok(())
 }
@@ -326,8 +318,8 @@ pub fn save_one_time_prekey(conn: &Connection, id: u32, key: &DhKeyPair) -> Resu
 /// (reutilizacao) devolve `PrekeyNotFoundOrUsed`.
 pub fn take_one_time_prekey(conn: &mut Connection, id: u32) -> Result<DhKeyPair, StorageError> {
     let tx = conn.transaction()?;
-    let bytes: Vec<u8> = tx
-        .query_row("SELECT private FROM one_time_prekeys WHERE id = ?1", [id], |r| r.get(0))
+    let bytes = tx
+        .query_row("SELECT private FROM one_time_prekeys WHERE id = ?1", [id], |r| secret_column(r, 0))
         .map_err(|e| match e {
             rusqlite::Error::QueryReturnedNoRows => StorageError::PrekeyNotFoundOrUsed,
             other => StorageError::Sqlite(other),
@@ -417,9 +409,9 @@ pub fn save_noise_static(conn: &Connection, private: &[u8]) -> Result<(), Storag
     Ok(())
 }
 
-pub fn load_noise_static(conn: &Connection) -> Result<Option<Vec<u8>>, StorageError> {
-    let v: Option<Vec<u8>> = conn
-        .query_row("SELECT private FROM noise_static WHERE id = 0", [], |r| r.get(0))
+pub fn load_noise_static(conn: &Connection) -> Result<Option<Zeroizing<Vec<u8>>>, StorageError> {
+    let v = conn
+        .query_row("SELECT private FROM noise_static WHERE id = 0", [], |r| secret_column(r, 0))
         .map(Some)
         .or_else(|e| match e {
             rusqlite::Error::QueryReturnedNoRows => Ok(None),
@@ -591,8 +583,8 @@ pub fn kv_delete(conn: &Connection, key: &str) -> Result<(), StorageError> {
 /// Le uma one-time prekey SEM a consumir (usar `delete_one_time_prekey`
 /// so depois de o handshake ter sido validado com sucesso).
 pub fn load_one_time_prekey(conn: &Connection, id: u32) -> Result<DhKeyPair, StorageError> {
-    let bytes: Vec<u8> = conn
-        .query_row("SELECT private FROM one_time_prekeys WHERE id = ?1", [id], |r| r.get(0))
+    let bytes = conn
+        .query_row("SELECT private FROM one_time_prekeys WHERE id = ?1", [id], |r| secret_column(r, 0))
         .map_err(|e| match e {
             rusqlite::Error::QueryReturnedNoRows => StorageError::PrekeyNotFoundOrUsed,
             other => StorageError::Sqlite(other),

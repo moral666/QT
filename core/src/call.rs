@@ -24,8 +24,11 @@
 //! repetidos e muito antigos). Frames vazios (tamanho 0) mantem a sala aberta.
 //!
 //! ENTRAR NA SALA (relay): `[1 0x20][Noise_N para a chave estatica do relay]` com o
-//! conteudo `[1 versao=1][1 papel][8 room_id][32 relay_key]` (ver `join_payload`). O
-//! relay fica a saber a sala e a chave das etiquetas, nunca a conta. Responde
+//! conteudo `[1 versao=2][1 papel][8 room_id][32 relay_key][8 numero BE]` (ver
+//! `numbered_join_payload`). O numero cresce a cada pedido do mesmo lado: o relay so aceita um
+//! maior do que o ultimo. Nao e uma data (os relogios dos telemoveis falham). O formato
+//! antigo (versao 1, sem numero, `join_payload`) ainda se aceita, mas um lado que ja entrou
+//! com numero nao volta a mudar com um pedido sem ele. O relay fica a saber a sala e a chave das etiquetas, nunca a conta. Responde
 //! `[1 0x21][8 room_id][1 o outro ja esta na sala][8 etiqueta]` (`join_ok`), mais
 //! pequeno que o pedido (nao serve para amplificar ataques).
 //!
@@ -63,7 +66,7 @@ use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use thiserror::Error;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 pub const CALL_ID_LEN: usize = 16;
 pub const SECRET_LEN: usize = 32;
@@ -75,6 +78,8 @@ pub const MEDIA_KIND: u8 = 0x10;
 pub const JOIN_KIND: u8 = 0x20;
 pub const JOIN_OK_KIND: u8 = 0x21;
 pub const JOIN_PAYLOAD_LEN: usize = 1 + 1 + ROOM_ID_LEN + 32;
+/// O mesmo com o numero do pedido (versao 2).
+pub const NUMBERED_JOIN_PAYLOAD_LEN: usize = JOIN_PAYLOAD_LEN + 8;
 pub const JOIN_OK_LEN: usize = 1 + ROOM_ID_LEN + 1 + RELAY_TAG_LEN;
 /// Prologo do Noise_N do pedido de entrada (separa este uso da chave do relay).
 pub const JOIN_PROLOGUE: &[u8] = b"QT-CALL-JOIN-v1";
@@ -326,27 +331,45 @@ pub fn relay_tag_valid(relay_key: &[u8; 32], packet: &[u8]) -> bool {
     mac.verify_truncated_left(tag).is_ok()
 }
 
-/// Conteudo do pedido para entrar na sala (vai cifrado para o relay com Noise_N).
-pub fn join_payload(role: Role, room: &RoomKeys) -> [u8; JOIN_PAYLOAD_LEN] {
-    let mut p = [0u8; JOIN_PAYLOAD_LEN];
+/// Um pedido de entrada lido pelo relay.
+pub struct JoinRequest {
+    pub role: Role,
+    pub room: RoomKeys,
+    /// Numero do pedido, a crescer por sala e por lado. `None`: formato antigo.
+    pub number: Option<u64>,
+}
+
+/// Conteudo do pedido para entrar na sala, com o numero do pedido (versao 2).
+pub fn numbered_join_payload(role: Role, room: &RoomKeys, number: u64) -> Zeroizing<[u8; NUMBERED_JOIN_PAYLOAD_LEN]> {
+    let mut p = Zeroizing::new([0u8; NUMBERED_JOIN_PAYLOAD_LEN]);
+    p[..JOIN_PAYLOAD_LEN].copy_from_slice(&join_payload(role, room)[..]);
+    p[0] = 2;
+    p[JOIN_PAYLOAD_LEN..].copy_from_slice(&number.to_be_bytes());
+    p
+}
+
+/// O relay le o pedido (ja decifrado), em qualquer dos dois formatos.
+pub fn parse_join_request(p: &[u8]) -> Option<JoinRequest> {
+    let (base, number) = match (p.len(), p.first()?) {
+        (JOIN_PAYLOAD_LEN, 1) => (p, None),
+        (NUMBERED_JOIN_PAYLOAD_LEN, 2) => (&p[..JOIN_PAYLOAD_LEN], Some(u64::from_be_bytes(p[JOIN_PAYLOAD_LEN..].try_into().ok()?))),
+        _ => return None,
+    };
+    let role = Role::from_bit(base[1])?;
+    let mut room = RoomKeys { room_id: [0; ROOM_ID_LEN], relay_key: [0; 32] };
+    room.room_id.copy_from_slice(&base[2..2 + ROOM_ID_LEN]);
+    room.relay_key.copy_from_slice(&base[2 + ROOM_ID_LEN..]);
+    Some(JoinRequest { role, room, number })
+}
+
+/// Conteudo do pedido no formato antigo, sem numero (relays ainda por atualizar).
+pub fn join_payload(role: Role, room: &RoomKeys) -> Zeroizing<[u8; JOIN_PAYLOAD_LEN]> {
+    let mut p = Zeroizing::new([0u8; JOIN_PAYLOAD_LEN]);
     p[0] = 1;
     p[1] = role.bit();
     p[2..2 + ROOM_ID_LEN].copy_from_slice(&room.room_id);
     p[2 + ROOM_ID_LEN..].copy_from_slice(&room.relay_key);
     p
-}
-
-/// O relay le o pedido (ja decifrado).
-pub fn parse_join_payload(p: &[u8]) -> Option<(Role, RoomKeys)> {
-    if p.len() != JOIN_PAYLOAD_LEN || p[0] != 1 {
-        return None;
-    }
-    let role = Role::from_bit(p[1])?;
-    let mut room_id = [0u8; ROOM_ID_LEN];
-    let mut relay_key = [0u8; 32];
-    room_id.copy_from_slice(&p[2..2 + ROOM_ID_LEN]);
-    relay_key.copy_from_slice(&p[2 + ROOM_ID_LEN..]);
-    Some((role, RoomKeys { room_id, relay_key }))
 }
 
 /// Resposta do relay ao pedido de entrada.
@@ -599,6 +622,8 @@ pub struct MediaSession {
     pad: usize,
     send_counter: u64,
     replay: ReplayWindow,
+    /// O video ja foi entregue (`video`).
+    video_taken: bool,
 }
 
 impl MediaSession {
@@ -607,7 +632,7 @@ impl MediaSession {
         if !(MIN_PAD..=MAX_PAD).contains(&pad) {
             return Err(CallError::BadPad);
         }
-        Ok(MediaSession { keys, pad, send_counter: 0, replay: ReplayWindow::new() })
+        Ok(MediaSession { keys, pad, send_counter: 0, replay: ReplayWindow::new(), video_taken: false })
     }
 
     pub fn room_id(&self) -> [u8; ROOM_ID_LEN] {
@@ -622,9 +647,13 @@ impl MediaSession {
         self.keys.relay_key
     }
 
-    /// Cifra e decifra o VIDEO desta chamada (chaves e contadores proprios).
-    pub fn video(&self) -> VideoSession {
-        VideoSession {
+    /// Cifra e decifra o VIDEO desta chamada (chaves e contadores proprios). So se pode tirar
+    /// UMA vez: outra sessao com as mesmas chaves comecava o contador do zero. `None`: ja saiu.
+    pub fn video(&mut self) -> Option<VideoSession> {
+        if std::mem::replace(&mut self.video_taken, true) {
+            return None;
+        }
+        let v = VideoSession {
             room_id: self.keys.room_id,
             relay_key: self.keys.relay_key,
             send_key: self.keys.video_send_key,
@@ -632,7 +661,10 @@ impl MediaSession {
             role: self.keys.role,
             send_counter: 0,
             replay: ReplayWindow::new(),
-        }
+        };
+        self.keys.video_send_key.zeroize();
+        self.keys.video_recv_key.zeroize();
+        Some(v)
     }
 
     /// Chaves das sondas do caminho direto (para o motor; nunca saem do Rust).
@@ -930,10 +962,17 @@ mod tests {
     #[test]
     fn pedido_e_resposta_de_entrada() {
         let r = RoomKeys::derive(&[1; 32], &[3; 16]);
-        let p = join_payload(Role::Callee, &r);
-        let (role, back) = parse_join_payload(&p).unwrap();
-        assert_eq!((role, back.room_id, back.relay_key), (Role::Callee, r.room_id, r.relay_key));
-        assert!(parse_join_payload(&p[1..]).is_none());
+        // Formato antigo: sem numero. Novo: com o numero do pedido.
+        let old = parse_join_request(&join_payload(Role::Callee, &r)[..]).unwrap();
+        assert_eq!((old.role, old.room.room_id, old.room.relay_key, old.number), (Role::Callee, r.room_id, r.relay_key, None));
+        let p = numbered_join_payload(Role::Caller, &r, 7);
+        let new = parse_join_request(&p[..]).unwrap();
+        assert_eq!((new.role, new.room.room_id, new.room.relay_key, new.number), (Role::Caller, r.room_id, r.relay_key, Some(7)));
+        // Tamanho e versao tem de bater certo.
+        assert!(parse_join_request(&p[1..]).is_none() && parse_join_request(&p[..JOIN_PAYLOAD_LEN]).is_none() && parse_join_request(&[]).is_none());
+        let mut v1_len_v2 = p;
+        v1_len_v2[0] = 1;
+        assert!(parse_join_request(&v1_len_v2[..]).is_none());
         let ok = join_ok(&r, true);
         assert_eq!(parse_join_ok(&r, &ok), Some(true));
         assert_eq!(parse_join_ok(&r, &join_ok(&r, false)), Some(false));
@@ -1015,9 +1054,18 @@ mod tests {
     }
 
     #[test]
+    fn video_so_se_tira_uma_vez() {
+        let (mut a, _) = pair(64);
+        assert!(a.video().is_some());
+        assert!(a.video().is_none(), "a segunda sessao repetia os contadores");
+        // O audio nao muda.
+        assert!(a.seal(b"voz").is_ok());
+    }
+
+    #[test]
     fn video_ida_e_volta_com_enchimento_a_256() {
-        let (a, b) = pair(64);
-        let (mut va, mut vb) = (a.video(), b.video());
+        let (mut a, mut b) = pair(64);
+        let (mut va, mut vb) = (a.video().unwrap(), b.video().unwrap());
         for (n, plain) in [(0usize, 256usize), (10, 256), (254, 256), (255, 512), (700, 768), (1000, 1024), (VIDEO_MAX_BODY, VIDEO_MAX_PLAIN)] {
             let body = vec![n as u8; n];
             let p = va.seal(&body).unwrap();
@@ -1036,7 +1084,7 @@ mod tests {
     #[test]
     fn video_e_audio_nao_se_misturam() {
         let (mut a, mut b) = pair(128);
-        let (mut va, mut vb) = (a.video(), b.video());
+        let (mut va, mut vb) = (a.video().unwrap(), b.video().unwrap());
         let v = va.seal(b"imagem").unwrap();
         let au = a.seal(b"voz").unwrap();
         // Chaves e formatos diferentes: um nunca abre como o outro.
@@ -1055,8 +1103,8 @@ mod tests {
         let ok = va.seal(b"y").unwrap();
         assert!(parse_video_header(&ok[..ok.len() - 1]).is_none());
         // Outra resposta (outra chamada na mesma sala): outra chave de video.
-        let c = MediaSession::new(CallKeys::derive(&[1; 32], &[9; 32], &[3; 16], Role::Callee), 64).unwrap();
-        assert_eq!(c.video().open(&ok), Err(CallError::Decrypt));
+        let mut c = MediaSession::new(CallKeys::derive(&[1; 32], &[9; 32], &[3; 16], Role::Callee), 64).unwrap();
+        assert_eq!(c.video().unwrap().open(&ok), Err(CallError::Decrypt));
     }
 
     #[test]

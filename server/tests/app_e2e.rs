@@ -586,6 +586,8 @@ async fn recomecar_sessao_com_conta_apagada_nao_insiste() {
 async fn recuperar_com_muitos_contactos_no_limite_de_bundles() {
     let mut cfg = fast_cfg();
     cfg.fetch_bundle_rate = qt_server::limits::Rate { burst: 8, per_minute: 600 }; // 10 por segundo
+    // Criar 30 contas (com as provas) demora: as ligacoes ja abertas nao podem fechar entretanto.
+    cfg.idle_timeout = std::time::Duration::from_secs(300);
     let relay = TestRelay::start(cfg).await;
     let mut a = Telemovel::novo("ana", &relay.url);
     a.criar_conta().await;

@@ -102,6 +102,9 @@ fn ficheiro_a_dois_chega_com_nome_e_tipo() {
     a.c.attachment_uploaded(b.cid(), m.message_id.clone()).unwrap();
     route(&a, &[&b]);
 
+    // Ainda um convite: nao entra na lista de descargas. Depois de aceite, entra.
+    assert!(b.c.attachments_pending_download().unwrap().is_empty());
+    b.c.call_contacts_sync(vec![a.cid()]).unwrap();
     let pend = b.c.attachments_pending_download().unwrap();
     assert_eq!(pend.len(), 1);
     assert_eq!(pend[0].message_id, m.message_id);

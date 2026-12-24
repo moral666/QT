@@ -14,7 +14,7 @@
 use crate::identity::{bundle_signed_message, verify_bundle_v4, BundleV4};
 use crate::primitives::{dh, hkdf_derive, verify_signature, DhKeyPair, SigningKeyPair};
 use sha2::{Digest, Sha256};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 use ed25519_dalek::{Signature, VerifyingKey};
 use ml_kem::kem::{Decapsulate, Encapsulate};
 use ml_kem::{Ciphertext, Encoded, EncodedSizeUser, KemCore, MlKem768};
@@ -176,13 +176,13 @@ pub fn pqxdh_initiate(
 
     let ephemeral = DhKeyPair::generate();
 
-    let dh1 = dh(&my_identity.private, &their_bundle.signed_pre_key)?;
-    let dh2 = dh(&ephemeral.private, &their_bundle.identity_key)?;
-    let dh3 = dh(&ephemeral.private, &their_bundle.signed_pre_key)?;
+    let dh1 = Zeroizing::new(dh(&my_identity.private, &their_bundle.signed_pre_key)?);
+    let dh2 = Zeroizing::new(dh(&ephemeral.private, &their_bundle.identity_key)?);
+    let dh3 = Zeroizing::new(dh(&ephemeral.private, &their_bundle.signed_pre_key)?);
     let dh4 = their_bundle
         .one_time_pre_key
         .as_ref()
-        .map(|opk| dh(&ephemeral.private, opk))
+        .map(|opk| dh(&ephemeral.private, opk).map(Zeroizing::new))
         .transpose()?;
 
     let (pq_ciphertext, pq_shared_secret) =
@@ -191,16 +191,16 @@ pub fn pqxdh_initiate(
             .encapsulate(&mut OsRng)
             .map_err(|_| PqxdhError::KemFailure)?;
 
-    let mut combined = Vec::with_capacity(32 * 5);
-    combined.extend_from_slice(&dh1);
-    combined.extend_from_slice(&dh2);
-    combined.extend_from_slice(&dh3);
+    let mut combined = Zeroizing::new(Vec::with_capacity(32 * 5));
+    combined.extend_from_slice(&*dh1);
+    combined.extend_from_slice(&*dh2);
+    combined.extend_from_slice(&*dh3);
     if let Some(d4) = dh4 {
-        combined.extend_from_slice(&d4);
+        combined.extend_from_slice(&*d4);
     }
     combined.extend_from_slice(pq_shared_secret.as_slice());
 
-    let derived = hkdf_derive(&combined, &[], b"PQXDH_v1", 32);
+    let derived = Zeroizing::new(hkdf_derive(&combined, &[], b"PQXDH_v1", 32));
     let mut shared_secret = [0u8; 32];
     shared_secret.copy_from_slice(&derived);
 
@@ -216,26 +216,26 @@ pub fn pqxdh_respond(
     their_ephemeral_pub: &PublicKey,
     pq_ciphertext: &Ciphertext<MlKem768>,
 ) -> Result<[u8; 32], PqxdhError> {
-    let dh1 = dh(&my_signed_pre_key.private, their_identity_pub)?;
-    let dh2 = dh(&my_identity.private, their_ephemeral_pub)?;
-    let dh3 = dh(&my_signed_pre_key.private, their_ephemeral_pub)?;
-    let dh4 = my_one_time_pre_key.map(|opk| dh(&opk.private, their_ephemeral_pub)).transpose()?;
+    let dh1 = Zeroizing::new(dh(&my_signed_pre_key.private, their_identity_pub)?);
+    let dh2 = Zeroizing::new(dh(&my_identity.private, their_ephemeral_pub)?);
+    let dh3 = Zeroizing::new(dh(&my_signed_pre_key.private, their_ephemeral_pub)?);
+    let dh4 = my_one_time_pre_key.map(|opk| dh(&opk.private, their_ephemeral_pub).map(Zeroizing::new)).transpose()?;
 
     let pq_shared_secret = my_pq_pre_key
         .decapsulation_key
         .decapsulate(pq_ciphertext)
         .map_err(|_| PqxdhError::KemFailure)?;
 
-    let mut combined = Vec::with_capacity(32 * 5);
-    combined.extend_from_slice(&dh1);
-    combined.extend_from_slice(&dh2);
-    combined.extend_from_slice(&dh3);
+    let mut combined = Zeroizing::new(Vec::with_capacity(32 * 5));
+    combined.extend_from_slice(&*dh1);
+    combined.extend_from_slice(&*dh2);
+    combined.extend_from_slice(&*dh3);
     if let Some(d4) = dh4 {
-        combined.extend_from_slice(&d4);
+        combined.extend_from_slice(&*d4);
     }
     combined.extend_from_slice(pq_shared_secret.as_slice());
 
-    let derived = hkdf_derive(&combined, &[], b"PQXDH_v1", 32);
+    let derived = Zeroizing::new(hkdf_derive(&combined, &[], b"PQXDH_v1", 32));
     let mut shared_secret = [0u8; 32];
     shared_secret.copy_from_slice(&derived);
     Ok(shared_secret)

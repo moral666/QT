@@ -111,9 +111,13 @@ async fn next_bin(ws: &mut Ws) -> Vec<u8> {
     }
 }
 
+fn from_hex(s: &str) -> Vec<u8> {
+    (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect()
+}
+
 impl AppLink {
     async fn connect(qt: &Arc<QtClient>, relay: &Relay) -> AppLink {
-        let noise = qt.relay_noise_session().unwrap();
+        let noise = qt.relay_noise_session(from_hex(&relay.pin)).unwrap();
         let (mut ws, _) = tokio_tungstenite::connect_async(&relay.url).await.unwrap();
         while !noise.is_finished() {
             ws.send(Message::Binary(noise.write_step().unwrap())).await.unwrap();

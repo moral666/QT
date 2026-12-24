@@ -167,7 +167,7 @@ struct AndroidLink {
 }
 
 async fn android_connect(qt: &Arc<QtClient>, url: &str) -> AndroidLink {
-    let noise = qt.relay_noise_session().unwrap();
+    let noise = qt.relay_noise_session_unverified().unwrap();
     let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
     while !noise.is_finished() {
         let out = noise.write_step().unwrap();
@@ -236,7 +236,7 @@ async fn caminho_android_ws_noise_codec_end_to_end() {
     assert!(matches!(lb.rpc(bob.qt.relay_request_ack(ids).unwrap()).await, RelayResponse::Ack));
 
     // Bob reinicia, reabre o storage e liga-se de novo (nova sessao Noise, mesma chave estatica persistida)
-    let static_before = bob.qt.relay_noise_session().unwrap();
+    let static_before = bob.qt.relay_noise_session_unverified().unwrap();
     drop(static_before);
     bob.restart();
     drop(lb);
@@ -267,8 +267,35 @@ async fn android_pinning_chave_estatica_do_relay_exposta() {
     let relay = TestRelay::start(fast_cfg()).await;
     let a = user("alice3", KA);
     let l = android_connect(&a.qt, &relay.url).await;
-    // A app pode comparar com a chave de relay que embebeu (pinning).
     assert_eq!(l.noise.remote_static_public_key().unwrap(), relay.static_public);
+}
+
+/// A chave do relay e conferida no nucleo, ao ler a resposta dele. Com outra chave, a app nao
+/// chega a ter a terceira mensagem do handshake (a que leva a identidade) para enviar.
+#[tokio::test]
+async fn android_so_se_identifica_ao_relay_com_a_chave_esperada() {
+    let relay = TestRelay::start(fast_cfg()).await;
+    let a = user("alice4", KA);
+    let first_answer = |noise: Arc<NoiseSession>| {
+        let url = relay.url.clone();
+        async move {
+            let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+            ws.send(Message::Binary(noise.write_step().unwrap())).await.unwrap();
+            let Message::Binary(b) = ws.next().await.unwrap().unwrap() else { panic!("frame") };
+            (noise.read_step(b), noise)
+        }
+    };
+    let (read, noise) = first_answer(a.qt.relay_noise_session(relay.static_public.clone()).unwrap()).await;
+    read.unwrap();
+    noise.write_step().unwrap();
+    assert!(noise.is_finished());
+
+    let other = qt_transport::generate_static_keypair().unwrap().public;
+    let (read, noise) = first_answer(a.qt.relay_noise_session(other).unwrap()).await;
+    let e = read.unwrap_err().to_string();
+    assert!(e.contains("chave do relay diferente"), "{e}");
+    assert!(noise.write_step().is_err() && !noise.is_finished() && noise.handshake_hash().is_err());
+    assert!(a.qt.relay_noise_session(vec![]).is_err(), "a chave e obrigatoria");
 }
 
 /// Entrega imediata, pelo caminho exato das apps: o Bob tem uma segunda ligacao so

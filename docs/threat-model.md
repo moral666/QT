@@ -51,6 +51,13 @@ Cada linha indica o mecanismo e **o teste que o demonstra** (corre com
 | Cópia do ficheiro da base de dados | SQLCipher com chave binária de 32 bytes vinda do Android Keystore; sem cabeçalho SQLite em claro. O histórico de mensagens é guardado **só** dentro da base cifrada (com `secure_delete`), nunca em claro | `storage/tests/storage_extended.rs::texto_das_mensagens_nunca_fica_em_claro_no_ficheiro` |
 | Lixo / entradas malformadas | Todas as entradas de rede e disco devolvem erro (sem `unwrap` em caminhos de rede/cripto); limites de tamanho | `sessao_inexistente_e_lixo_nao_fazem_panic`, `limites_e_validacao_de_entrada`, fuzz do estado em `forward_secrecy.rs` |
 | Vídeo das chamadas passa pelo servidor (o operador vê quando e quanto vídeo cada sala envia; custo) | Desde a 0.9.53 o vídeo nunca passa pelo relay; nas chamadas a dois só vai pela ligação direta entre contactos mútuos (a mesma regra do áudio). O relay das chamadas nunca encaminha vídeo: deita-o fora e responde "sem vídeo pelo relay" às apps antigas | `call_relay::tests::video_nunca_passa_e_quem_envia_ouve_sem_video`, `call/tests/video_e2e.rs::video_so_pelo_direto_e_nunca_pelo_relay`, `direto_que_cai_pausa_o_video_e_volta` |
+| Outro servidor faz-se passar pelo relay | A chave estática do relay é comparada no núcleo logo a seguir à 2.ª mensagem do Noise; se não for a esperada, a 3.ª (com a chave do cliente) não sai | `outra_chave_para_antes_da_terceira_mensagem`, `android_so_se_identifica_ao_relay_com_a_chave_esperada` |
+| Início de sessão antigo volta a aparecer | Cada cabeçalho PQXDH só abre uma sessão; o resumo fica enquanto as chaves existirem, mesmo com o contacto apagado | `um_cabecalho_antigo_nao_troca_a_sessao_atual`, `apagar_o_contacto_nao_esquece_a_sessao_dele` |
+| Public ID com uma metade errada (convite, lista de grupo ou de chamada) | A segunda metade só se usa, em denúncias e envios, depois de confirmada com o bundle assinado desse ID | `a_segunda_metade_do_id_so_se_usa_depois_de_confirmada` |
+| Pedido de entrada antigo muda o endereço de um lado da chamada | Número crescente por sala e por lado; o relay só aceita um maior do que o último | `pedidos_de_entrada_com_numero_so_contam_uma_vez`, `pedido_antigo_so_vale_para_quem_nunca_entrou_com_numero` |
+| Desconhecido ocupa a linha ou gasta dados | Ofertas de chamada só de contactos; anexos só se descarregam de conversas aceites; reenvio com limite por contacto | `quem_nao_e_contacto_nao_toca_nem_ocupa_a_linha`, `ficheiro_a_dois_chega_com_nome_e_tipo`, `reenvio_por_contacto_tem_limite_e_nao_perde_nada` |
+| Membros de um grupo com listas diferentes sem darem por isso | Cada mensagem leva a versão e um resumo da lista; quem está atrasado recebe a atual | `quem_ficou_para_tras_recebe_a_lista_atual`, `duas_mudancas_ao_mesmo_tempo_acabam_na_mesma_lista` |
+| Membro de um grupo interfere com mensagens, id ou versão do grupo | Id do grupo ligado a quem o criou; mensagens com o mesmo id ficam as duas; saltos grandes de versão recusados; quem saiu só volta se aceitar | `o_id_de_um_grupo_novo_pertence_a_quem_o_criou`, `duas_mensagens_com_o_mesmo_id_ficam_as_duas`, `saltos_grandes_de_versao_sao_recusados`, `quem_saiu_so_volta_se_aceitar` |
 
 ### 3.1 Segurança pós-quântica: o que exatamente se afirma
 
@@ -133,14 +140,15 @@ e depois alimenta a root key do Double Ratchet.
   qual responde mais depressa, sem TLS nem nenhum pedido. Os dois relays ficam a ver o IP de quem cria
   a conta nesse momento, sem nada da conta.
 * **Chamadas de grupo (desde a 0.9.62):** até 5 pessoas de um grupo, cifradas ponta a ponta como as
-  chamadas a dois. As apps só aceitam pedidos de membros do grupo e ignoram os contactos bloqueados.
+  chamadas a dois. As apps só aceitam pedidos de membros do grupo e ignoram os contactos bloqueados;
+  bloquear alguém durante a chamada fecha logo a ligação com essa pessoa.
   O nome que cada pessoa escolhe para a chamada é livre: um membro do grupo que não está nos teus
   contactos pode escolher o nome de um contacto teu. Limitações em `known-limitations.md` (47).
 * **Spam / abuso:** qualquer conta registada pode enfileirar mensagens para
   qualquer `user_id` registado (limite de 1000 mensagens por fila; desde a 0.9.17
   o relay recusa escritas de contas sem registo). Desde a 0.9.3 há limites por
   conta (300 envelopes por minuto) e uma prova de trabalho ao criar conta (alguns
-  segundos de CPU), mas um atacante com muitas máquinas continua a conseguir criar
+  segundos de CPU; o relay verifica primeiro uma prova leve, que quase não lhe custa), mas um atacante com muitas máquinas continua a conseguir criar
   contas. Desde 5/11/2026 há também limites em bytes por conta e por fila, um teto de
   contas novas por relay e limites mais baixos nas primeiras 24 horas de cada conta
   (lista em `protocol-spec.md`, secção 11). Não há consentimento de contacto no relay. Desde a 0.9.18 há denúncias
@@ -169,10 +177,17 @@ e depois alimenta a root key do Double Ratchet.
   do enquadramento Noise + JSON). Imagens e GIFs até 25 MiB vão cifrados por
   ficheiro, com o tamanho arredondado; o relay vê o tamanho aproximado e quem
   envia e descarrega cada ficheiro (ver `known-limitations.md`, 36).
-* **Zeroização parcial:** o segredo inicial e a chave de storage são
-  zeroizados nos caminhos controlados pelo QT; as chaves privadas das
-  dependências (`x25519-dalek`, `ml-kem`) e cópias feitas pela JVM/alocador
-  não são garantidamente limpas.
+* **Zeroização parcial:** as chaves de identidade, das prekeys, das sessões (incluindo
+  as das mensagens puladas), das chamadas, as 12 palavras, o segredo inicial e a chave de storage
+  são limpos da memória nos caminhos controlados pelo QT (testes `limpeza_memoria` em `core/` e
+  `storage/`, que veem os blocos de memória libertados). As cópias internas das dependências (por
+  exemplo a da chave Noise dentro do `snow`), do SQLite, da JVM e do iOS não são garantidamente
+  limpas.
+* **Grupos criados até à 1.1.x** não têm o id ligado a quem os criou: continuam a funcionar com as
+  regras antigas. Nos novos, se quem criou já saiu e o convite vem de outro administrador, vale a
+  palavra desse administrador.
+* **Relay com apps antigas:** enquanto o relay aceitar pedidos das apps até à 1.1.x, os lados que
+  entram numa chamada sem número e os registos sem prova leve têm só as proteções anteriores.
 * **Reinício de sessão incompleto:** uma sessão nova e autêntica é adotada
   automaticamente (sessões cruzadas, contacto que apagou e voltou a
   escrever), mas falta o caso em que quem apagou o contacto recebe primeiro

@@ -1,0 +1,238 @@
+//! As duas metades de um QT Public ID: a chave de identidade (X25519), que a sessao cifrada prova,
+//! e a chave de assinatura (Ed25519), que da o endereco no relay e identifica a conta numa
+//! denuncia. A segunda chega muitas vezes escrita por outros (convite, lista de um grupo), por isso
+//! so se usa depois de confirmada com o bundle assinado desse ID: a assinatura, feita com a segunda
+//! metade, cobre a primeira.
+//!
+//! * `start_session` confirma sozinho (ja verifica o bundle).
+//! * Para os outros (`public_ids_to_confirm`), a app pede o bundle ao relay e chama
+//!   `confirm_public_id`.
+//! * Sem confirmacao nao ha denuncia nem envio (`relay_request_report`, `relay_request_send_item`).
+//!   Nas bases ate a 1.1.x nao se sabe quem ja foi confirmado: os contactos dessa altura continuam a
+//!   receber envios como antes, ate serem confirmados.
+
+use crate::client::{bad, contact_to_identity, hex, parse_public_id, PeerBundle, QtClient, QtError};
+use crate::history::OutboxItem;
+use qt_core::identity;
+use qt_storage as st;
+
+/// `signer:<contacto>` = a chave de assinatura confirmada (32 bytes).
+const KV_SIGNER: &str = "signer:";
+/// `signer_old:<contacto>`: ja havia sessao antes de haver confirmacoes.
+const KV_OLD_CONTACT: &str = "signer_old:";
+const KV_SEEDED: &str = "signer_seeded";
+
+/// Erro de quem ainda nao foi confirmado: a app pede o bundle e chama `confirm_public_id`.
+pub const UNCONFIRMED: &str = "public_id_unconfirmed";
+
+pub(crate) fn signer(c: &st::rusqlite::Connection, contact_id: &str) -> Result<Option<[u8; 32]>, QtError> {
+    Ok(st::kv_get(c, &format!("{KV_SIGNER}{contact_id}"))?.and_then(|v| v.try_into().ok()))
+}
+
+/// O bundle deste contacto foi verificado contra o Public ID dele.
+pub(crate) fn save_signer(c: &st::rusqlite::Connection, contact_id: &str, signing: &[u8; 32]) -> Result<(), QtError> {
+    st::kv_set(c, &format!("{KV_SIGNER}{contact_id}"), signing)?;
+    Ok(st::kv_delete(c, &format!("{KV_OLD_CONTACT}{contact_id}"))?)
+}
+
+pub(crate) fn forget_contact(c: &st::rusqlite::Connection, contact_id: &str) -> Result<(), QtError> {
+    st::kv_delete(c, &format!("{KV_SIGNER}{contact_id}"))?;
+    Ok(st::kv_delete(c, &format!("{KV_OLD_CONTACT}{contact_id}"))?)
+}
+
+/// O Public ID esta confirmado (as duas metades)?
+pub(crate) fn is_confirmed(c: &st::rusqlite::Connection, public_id: &str) -> Result<bool, QtError> {
+    let (dh, sign) = parse_public_id(public_id)?;
+    Ok(signer(c, &hex(&dh))? == Some(sign))
+}
+
+/// Endereco no relay para um envelope da outbox. Confirmado: o que ficou provado, seja qual for o
+/// que a app deu ou o que veio na lista de uma chamada de grupo.
+pub(crate) fn relay_id_for(c: &st::rusqlite::Connection, item: &OutboxItem, given: String) -> Result<String, QtError> {
+    let contact_id = &item.contact_id;
+    if let Some(s) = signer(c, contact_id)? {
+        return Ok(hex(&s));
+    }
+    // Aviso a quem ja apaguei (`delete_contact_notify`): o endereco dele ficou no item.
+    if let (Some(relay), None) = (&item.relay_id, st::load_session(c, contact_id)?) {
+        return Ok(relay.clone());
+    }
+    if st::kv_get(c, &format!("{KV_OLD_CONTACT}{contact_id}"))?.is_some() {
+        return Ok(given);
+    }
+    Err(bad(UNCONFIRMED))
+}
+
+/// Ao abrir uma base de antes disto: quem ja tem sessao continua a receber envios.
+pub(crate) fn seed(c: &st::rusqlite::Connection) -> Result<(), QtError> {
+    if st::kv_get(c, KV_SEEDED)?.is_some() {
+        return Ok(());
+    }
+    let tx = c.unchecked_transaction()?;
+    tx.execute("INSERT OR IGNORE INTO kv (k, v) SELECT ?1 || contact_id, x'01' FROM sessions", [KV_OLD_CONTACT])?;
+    st::kv_set(&tx, KV_SEEDED, &[1])?;
+    Ok(tx.commit()?)
+}
+
+#[uniffi::export]
+impl QtClient {
+    /// As duas metades deste Public ID ja foram confirmadas? Se nao, antes de lhe enviar alguma
+    /// coisa ou de o denunciar: pedir o bundle (`relay_request_fetch_bundle` com
+    /// `relay_id_of_public_id`) e chamar `confirm_public_id`.
+    pub fn public_id_confirmed(&self, public_id: String) -> Result<bool, QtError> {
+        let c = self.lock()?;
+        is_confirmed(&c, &public_id)
+    }
+
+    /// Antes de esvaziar a outbox: os Public IDs de quem tem la envelopes e falta confirmar. A app
+    /// passa os dos contactos dela (valem mais do que os outros); os membros dos grupos e quem esta
+    /// na chamada de grupo ja estao aqui. Para cada um: pedir o bundle e `confirm_public_id`.
+    pub fn public_ids_to_confirm(&self, contact_public_ids: Vec<String>) -> Result<Vec<String>, QtError> {
+        let c = self.lock()?;
+        let mut waiting = std::collections::BTreeSet::new();
+        for e in st::messages::outbox_all(&c)? {
+            let known = signer(&c, &e.contact_id)?.is_some()
+                || st::kv_get(&c, &format!("{KV_OLD_CONTACT}{}", e.contact_id))?.is_some()
+                || st::load_session(&c, &e.contact_id)?.is_none();
+            if !known {
+                waiting.insert(e.contact_id);
+            }
+        }
+        if waiting.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut ids = contact_public_ids;
+        ids.extend(crate::client::relock(&self.group_calls).roster());
+        ids.extend(crate::groups::members_of_active(&c)?);
+        ids.retain(|pid| crate::groups::member_cid(pid).is_some_and(|cid| waiting.remove(&cid)));
+        Ok(ids)
+    }
+
+    /// Confirma `public_id` com o bundle que o relay deu para ele. `InvalidBundle`: o ID mistura
+    /// duas contas, ou o bundle nao e dele: nao usar este ID. Um ID ja confirmado so muda para um
+    /// contacto guardado (o ID que a pessoa aceitou vale mais do que o da lista de um grupo).
+    pub fn confirm_public_id(&self, public_id: String, bundle: PeerBundle) -> Result<(), QtError> {
+        let (id_pub, sign_pub) = parse_public_id(&public_id)?;
+        let v4 = owned_bundle(&id_pub, &sign_pub, &bundle)?;
+        identity::verify_bundle_v4(&v4).map_err(|_| QtError::InvalidBundle)?;
+        let contact_id = hex(&id_pub);
+        let _ = contact_to_identity(&contact_id)?;
+        let c = self.lock()?;
+        if signer(&c, &contact_id)?.is_some_and(|s| s != sign_pub) && !crate::call::is_contact(&c, &contact_id)? {
+            return Err(QtError::InvalidBundle);
+        }
+        let tx = c.unchecked_transaction()?;
+        save_signer(&tx, &contact_id, &sign_pub)?;
+        Ok(tx.commit()?)
+    }
+}
+
+/// O bundle, se for mesmo do dono destas duas chaves (falta verificar a assinatura).
+pub(crate) fn owned_bundle(id_pub: &[u8; 32], sign_pub: &[u8; 32], bundle: &PeerBundle) -> Result<identity::BundleV4, QtError> {
+    if bundle.identity_public != id_pub || bundle.signing_public != sign_pub || bundle.pq_pre_key_public.len() != qt_core::pqxdh::PQ_PUBLIC_KEY_LEN {
+        return Err(QtError::InvalidBundle);
+    }
+    Ok(identity::BundleV4 {
+        identity: *id_pub,
+        signing: *sign_pub,
+        signed_pre_key_id: bundle.signed_pre_key_id,
+        signed_pre_key: bundle.signed_pre_key_public.as_slice().try_into().map_err(|_| QtError::InvalidBundle)?,
+        created_at: bundle.created_at,
+        signature: bundle.signed_pre_key_signature.as_slice().try_into().map_err(|_| QtError::InvalidBundle)?,
+        pq_pre_key_id: bundle.pq_pre_key_id,
+        pq_pre_key: bundle.pq_pre_key_public.clone(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::{peer_bundle_from_relay_bytes, PublicIdentity};
+    use std::sync::Arc;
+
+    fn client(name: &str) -> (Arc<QtClient>, PublicIdentity) {
+        let p = format!("/tmp/qt_peerids_{name}_{}.sqlite", std::process::id());
+        let _ = std::fs::remove_file(&p);
+        let c = QtClient::open(p, vec![9; 32]).unwrap();
+        let id = c.create_identity().unwrap();
+        (c, id)
+    }
+
+    fn bundle(c: &QtClient) -> PeerBundle {
+        peer_bundle_from_relay_bytes(c.publishable_bundle().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_segunda_metade_do_id_so_se_usa_depois_de_confirmada() {
+        let ((a, a_id), (b, b_id), (o, o_id)) = (client("a"), client("b"), client("o"));
+        let (a_cid, b_cid) = (hex(&a_id.identity_public), hex(&b_id.identity_public));
+        // A abre a sessao com o ID verificado de B: fica logo confirmado.
+        a.start_session(b_id.public_id.clone(), bundle(&b)).unwrap();
+        assert!(a.public_id_confirmed(b_id.public_id.clone()).unwrap());
+        a.send_text(b_cid, "ola".into()).unwrap();
+        for i in a.outbox().unwrap() {
+            // Confirmado: vai para o endereco provado, mesmo que a app de outro.
+            let req = String::from_utf8(a.relay_request_send_item(o_id.relay_id.clone(), i.clone()).unwrap()).unwrap();
+            assert!(req.contains(&b_id.relay_id) && !req.contains(&o_id.relay_id));
+            b.receive_sealed(i.blob).unwrap();
+        }
+        // B so tem o ID que A mandou no convite: por confirmar, nada sai nem se denuncia.
+        b.send_text(a_cid.clone(), "ola".into()).unwrap();
+        let item = b.outbox().unwrap().remove(0);
+        let unconfirmed = |r: Result<Vec<u8>, QtError>| assert!(r.unwrap_err().to_string().contains(UNCONFIRMED));
+        unconfirmed(b.relay_request_send_item(a_id.relay_id.clone(), item.clone()));
+        // Nem com o endereco que veio na lista de uma chamada de grupo.
+        unconfirmed(b.relay_request_send_item(a_id.relay_id.clone(), OutboxItem { relay_id: Some(o_id.relay_id.clone()), ..item.clone() }));
+        unconfirmed(b.sealed_report(&a_id.public_id, &[], "spam", &[1; 32]));
+
+        // Um ID com a metade de outra conta nao se confirma com o bundle de nenhuma das duas.
+        let mixed = format!("qt1:{a_cid}{}", o_id.relay_id);
+        for bundle in [bundle(&a), bundle(&o)] {
+            assert!(matches!(b.confirm_public_id(mixed.clone(), bundle), Err(QtError::InvalidBundle)));
+        }
+        // Nem com uma assinatura estragada.
+        let mut bad_sig = bundle(&a);
+        bad_sig.signed_pre_key_signature[0] ^= 1;
+        assert!(matches!(b.confirm_public_id(a_id.public_id.clone(), bad_sig), Err(QtError::InvalidBundle)));
+        assert!(!b.public_id_confirmed(a_id.public_id.clone()).unwrap());
+
+        // A app pergunta quem falta; o ID do contacto guardado vale mais do que os outros.
+        assert!(a.public_ids_to_confirm(vec![b_id.public_id.clone()]).unwrap().is_empty());
+        assert_eq!(b.public_ids_to_confirm(vec![o_id.public_id.clone(), a_id.public_id.clone(), mixed.clone()]).unwrap(), std::slice::from_ref(&a_id.public_id));
+        assert!(b.public_ids_to_confirm(vec![]).unwrap().is_empty(), "sem saber o ID nao ha o que pedir");
+        b.confirm_public_id(a_id.public_id.clone(), bundle(&a)).unwrap();
+        assert!(b.public_ids_to_confirm(vec![a_id.public_id.clone()]).unwrap().is_empty());
+        assert!(b.public_id_confirmed(a_id.public_id.clone()).unwrap() && !b.public_id_confirmed(mixed.clone()).unwrap());
+        b.relay_request_send_item(a_id.relay_id.clone(), item).unwrap();
+        assert!(!b.sealed_report(&a_id.public_id, &[], "spam", &qt_core::primitives::DhKeyPair::generate().public.to_bytes()).unwrap().is_empty());
+        unconfirmed(b.sealed_report(&mixed, &[], "spam", &[1; 32]));
+
+        // O aviso a quem se apaga leva o endereco confirmado, mesmo depois de tudo o resto sair.
+        b.delete_contact_notify(a_cid, o_id.relay_id).unwrap();
+        let notice = b.outbox().unwrap().remove(0);
+        let req = String::from_utf8(b.relay_request_send_item(notice.relay_id.clone().unwrap(), notice).unwrap()).unwrap();
+        assert!(req.contains(&a_id.relay_id));
+        assert!(!b.public_id_confirmed(a_id.public_id).unwrap());
+    }
+
+    #[test]
+    fn contactos_de_uma_base_antiga_continuam_a_receber() {
+        let ((a, a_id), (b, b_id)) = (client("old_a"), client("old_b"));
+        a.start_session(b_id.public_id.clone(), bundle(&b)).unwrap();
+        a.send_text(hex(&b_id.identity_public), "ola".into()).unwrap();
+        for i in a.outbox().unwrap() {
+            b.receive_sealed(i.blob).unwrap();
+        }
+        b.send_text(hex(&a_id.identity_public), "ola".into()).unwrap();
+        let item = b.outbox().unwrap().remove(0);
+        // Base da 1.1.x: ha sessao e nao ha confirmacoes.
+        let c = b.lock().unwrap();
+        st::kv_delete(&c, KV_SEEDED).unwrap();
+        seed(&c).unwrap();
+        drop(c);
+        assert!(!b.public_id_confirmed(a_id.public_id.clone()).unwrap());
+        let req = String::from_utf8(b.relay_request_send_item(a_id.relay_id.clone(), item).unwrap()).unwrap();
+        assert!(req.contains(&a_id.relay_id));
+        assert!(b.sealed_report(&a_id.public_id, &[], "spam", &[1; 32]).is_err(), "denunciar exige sempre a confirmacao");
+    }
+}

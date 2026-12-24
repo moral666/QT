@@ -283,6 +283,8 @@ pub enum Limited {
     Register,
     /// Provas de trabalho verificadas, em todo o relay.
     Pow,
+    /// O mesmo, das apps antigas (sem prova leve).
+    PowOld,
     /// Contas novas, em todo o relay.
     NewAccount,
     /// Bytes em fila por conta.

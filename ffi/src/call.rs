@@ -40,8 +40,12 @@
 //!     a quem tem video (`call_video_contacts`).
 //!   * Ligamos os dois ao mesmo tempo um ao outro: fica a chamada com o call_id menor;
 //!     quem tinha a outra recebe `Ended(Cancelled)` dela e `Incoming` da que fica.
-//!   * Qualquer pessoa com sessao pode ligar (como pode escrever): e a app que decide
-//!     se toca para quem nao esta nos contactos (senao, `call_hangup` = recusar).
+//!   * So contactos (`call_contacts_sync`) fazem tocar. Uma oferta de outra pessoa e recusada
+//!     logo, sem ocupar a linha e sem evento para a app; a excecao e quem eu proprio estou a
+//!     chamar (os dois a ligar ao mesmo tempo).
+//!   * A rede muda a meio (Wi-Fi para 4G): o motor recolhe outra vez os enderecos e, se forem
+//!     outros, vai uma op 6 nova, com a mesma regra. No maximo `MAX_ADDR_LISTS` por chamada em
+//!     cada sentido. Uma app antiga so le a primeira.
 //!
 //! FORMATO: payload v1, tipo 11; `msg_id` = `call_id` (uma versao antiga da app mostra
 //! "atualiza a app" uma vez por chamada). Corpo: [1 op][16 call_id] e:
@@ -65,7 +69,7 @@ use std::net::SocketAddr;
 // `encode_addr` e os dois `may_*`: so com o motor das chamadas (`calls`).
 #[cfg_attr(not(feature = "calls"), allow(unused_imports))]
 use qt_core::call::{
-    decode_addr, encode_addr, join_payload, parse_join_ok, CallKeys, MediaSession, Role, RoomKeys, ADDR_BYTES, JOIN_KIND,
+    decode_addr, encode_addr, numbered_join_payload, parse_join_ok, CallKeys, MediaSession, Role, RoomKeys, ADDR_BYTES, JOIN_KIND,
     JOIN_PROLOGUE, MAX_PAD, MIN_PAD,
 };
 use qt_storage as st;
@@ -98,6 +102,8 @@ const V_DECLINED: u8 = 4;
 /// (`history.rs`), e 17 + 1 + 5 x 19 = 113. O motor da primeiro o IP publico.
 pub const MAX_P2P_ADDRS: usize = 5;
 const _: () = assert!(17 + 1 + MAX_P2P_ADDRS * ADDR_BYTES <= 128);
+/// Listas de enderecos por chamada, em cada sentido (uma por mudanca de rede).
+pub(crate) const MAX_ADDR_LISTS: u8 = 20;
 /// Um sinal de chamada que nao saiu neste prazo ja nao serve para nada.
 const SIGNAL_TTL_MS: i64 = 2 * 60 * 1000;
 /// Esta nos meus contactos (a lista e da app: `call_contacts_sync`).
@@ -240,6 +246,8 @@ struct Call {
     video: VideoSig,
     /// Relay das chamadas desta chamada (federacao): o de quem liga. `None`: o principal.
     relay: Option<String>,
+    /// Numero do ultimo pedido de entrada na sala deste lado (`qt_call::engine::JoinTicket`).
+    joins: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// Video desta chamada (ver o inicio do ficheiro).
@@ -285,10 +293,42 @@ struct P2p {
     ready_sent: bool,
     /// O outro lado enviou "posso".
     peer_ready: bool,
-    /// Ja enviei os meus enderecos (ou desisti: sem enderecos).
-    addrs_sent: bool,
-    /// Enderecos do outro lado a espera do motor de audio.
+    /// Os ultimos enderecos que enviei (ou desisti: sem enderecos).
+    addrs: SentAddrs,
+    /// Os ultimos enderecos do outro lado, e quantas listas ja enviou.
     peer_addrs: Option<Vec<SocketAddr>>,
+    peer_lists: u8,
+}
+
+/// Os meus enderecos ja enviados ao outro lado: so se voltam a enviar se mudarem.
+#[derive(Default)]
+pub(crate) struct SentAddrs {
+    last: Option<Vec<SocketAddr>>,
+    #[cfg_attr(not(feature = "calls"), allow(dead_code))]
+    lists: u8,
+}
+
+impl SentAddrs {
+    /// `local` e outra lista e ainda se pode enviar? Se sim, fica como a ultima enviada (vazia:
+    /// nao ha nada para enviar).
+    #[cfg_attr(not(feature = "calls"), allow(dead_code))]
+    pub(crate) fn changed(&mut self, local: &[SocketAddr]) -> bool {
+        if self.lists >= MAX_ADDR_LISTS || self.last.as_deref() == Some(local) {
+            return false;
+        }
+        self.last = Some(local.to_vec());
+        if local.is_empty() {
+            return false;
+        }
+        self.lists += 1;
+        true
+    }
+
+    /// A regra deixou de se cumprir: nesta chamada nao sai mais nenhuma.
+    fn stop(&mut self) {
+        self.lists = MAX_ADDR_LISTS;
+        self.last.get_or_insert_with(Vec::new);
+    }
 }
 
 impl Call {
@@ -550,22 +590,22 @@ fn p2p_on_answered(client: &QtClient, c: &st::rusqlite::Connection, call: &mut C
     Ok(())
 }
 
-/// Envia os meus enderecos quando os dois lados disseram "posso" e o motor ja os tem.
+/// Envia os meus enderecos quando os dois lados disseram "posso" e o motor ja os tem, e outra
+/// vez se mudarem a meio.
 fn p2p_send_addrs(client: &QtClient, c: &st::rusqlite::Connection, call: &mut Call) -> Result<(), QtError> {
     let p = &call.p2p;
-    if call.state != State::Active || !p.ready_sent || !p.peer_ready || p.addrs_sent {
+    if call.state != State::Active || !p.ready_sent || !p.peer_ready || p.addrs.lists >= MAX_ADDR_LISTS {
         return Ok(());
     }
     // A regra outra vez: pode ter mudado a meio (ex.: "sempre pelo relay" ligada).
     if !p2p_allowed(c, &call.contact)? {
-        call.p2p.addrs_sent = true;
+        call.p2p.addrs.stop();
         return Ok(());
     }
     #[cfg(feature = "calls")]
     {
         let Some(local) = call.audio.as_ref().and_then(|a| a.p2p_local_candidates()) else { return Ok(()) };
-        call.p2p.addrs_sent = true;
-        if !local.is_empty() {
+        if call.p2p.addrs.changed(&local) {
             queue(client, c, &call.contact.clone(), &encode(OP_P2P_ADDRS, &call.id, &encode_addrs(&local)), None)?;
         }
     }
@@ -672,6 +712,12 @@ pub(crate) fn on_call(
             // Ligamos os dois ao mesmo tempo um ao outro: fica a chamada com o call_id
             // menor (os dois lados decidem igual, sem trocar mensagens).
             let glare = calls.cur.as_ref().is_some_and(|k| k.state == State::Outgoing && k.contact == cid);
+            // Quem nao esta nos meus contactos nao faz tocar nem ocupa a linha.
+            if !glare && !is_contact(c, cid)? {
+                calls.remember_ended(call_id);
+                queue(client, c, cid, &encode(OP_HANGUP, &call_id, &[CallEndReason::Rejected.to_byte()]), None)?;
+                return Ok(no_change);
+            }
             if glare {
                 let mine = calls.cur.as_ref().map(|k| k.id).unwrap_or_default();
                 if mine < call_id {
@@ -713,6 +759,7 @@ pub(crate) fn on_call(
                 p2p: P2p::default(),
                 video: VideoSig::default(),
                 relay,
+                joins: Default::default(),
             });
             queue(client, c, cid, &encode(OP_RINGING, &call_id, &[]), None)?;
             calls.push(CallEvent::Incoming { call_id: id_hex, contact_id: cid.to_string() });
@@ -803,11 +850,12 @@ pub(crate) fn on_call(
         }
         OP_P2P_ADDRS if is_current => {
             let Some(call) = calls.cur.as_mut().filter(|k| k.state == State::Active) else { return Ok(no_change) };
-            // So quem disse "posso" (e continua a cumprir a regra) aceita enderecos, uma vez.
-            if !call.p2p.ready_sent || call.p2p.peer_addrs.is_some() || !p2p_allowed(c, cid)? {
+            // So quem disse "posso" (e continua a cumprir a regra) aceita enderecos.
+            if !call.p2p.ready_sent || call.p2p.peer_lists >= MAX_ADDR_LISTS || !p2p_allowed(c, cid)? {
                 return Ok(no_change);
             }
             let Some(addrs) = decode_addrs(rest) else { return Ok(no_change) };
+            call.p2p.peer_lists += 1;
             call.p2p.peer_ready = true;
             #[cfg(feature = "calls")]
             if let Some(a) = &call.audio {
@@ -849,7 +897,8 @@ pub(crate) fn start_for_call(
         return Ok(a.clone());
     }
     let cfg = crate::call_audio::engine_config(relay_url)?;
-    let join = qt_call::engine::join_packet(relay_public_key, call.role, &call.room).map_err(|_| bad("relay_public_key"))?;
+    let join = qt_call::engine::JoinTicket::numbered_from(relay_public_key, call.role, &call.room, call.joins.clone())
+        .map_err(|_| bad("relay_public_key"))?;
     let engine = qt_call::engine::CallEngine::start_pending(cfg, call.room.clone(), join).map_err(|_| QtError::Crypto)?;
     let audio = CallAudio::new(engine);
     if let Some(media) = call.media.take() {
@@ -936,6 +985,7 @@ impl QtClient {
             p2p: P2p::default(),
             video: video_sig,
             relay,
+            joins: Default::default(),
         });
         Ok(CallStart { call_id: hex(&id), item })
     }
@@ -1182,7 +1232,7 @@ impl QtClient {
             st::kv_set(&tx, &key, &[caps])?;
             n += 1;
         }
-        crate::groups::apply_invites(&tx)?;
+        crate::groups::apply_invites(self, &tx)?;
         tx.commit()?;
         drop(c);
         for cid in gone {
@@ -1214,8 +1264,10 @@ impl QtClient {
     /// Pedido para ENTRAR NA SALA do relay de chamadas (UDP 443 ou, se o UDP estiver
     /// bloqueado, a ligacao `wss://.../call`). Cifrado para a chave estatica do relay
     /// (`relay_public_key`, a do pin): o relay fica a saber a sala, nunca a conta. Pode
-    /// ser usado logo ao ligar e enquanto toca. Repetir a cada ~500 ms ate chegar a
-    /// resposta (`call_join_ok`) e depois a cada 10 s enquanto nao houver audio.
+    /// ser usado logo ao ligar e enquanto toca. Chamar de novo a cada ~500 ms ate chegar a
+    /// resposta (`call_join_ok`) e depois a cada 10 s enquanto nao houver audio: cada pedido
+    /// leva um numero maior do que o anterior e o relay so aceita cada um uma vez.
+    /// O motor de audio (`call_audio_start`) ja faz tudo isto sozinho.
     pub fn call_join_packet(&self, call_id: String, relay_public_key: Vec<u8>) -> Result<Vec<u8>, QtError> {
         let id = parse_call_id(&call_id)?;
         if relay_public_key.len() != 32 {
@@ -1226,7 +1278,8 @@ impl QtClient {
             Some(k) if k.id == id => k,
             _ => return Err(bad("call_id")),
         };
-        let payload = Zeroizing::new(join_payload(call.role, &call.room));
+        let number = call.joins.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let payload = numbered_join_payload(call.role, &call.room, number);
         let msg = qt_transport::noise_n_seal(&relay_public_key, JOIN_PROLOGUE, &payload[..]).map_err(|_| QtError::Crypto)?;
         let mut out = Vec::with_capacity(1 + msg.len());
         out.push(JOIN_KIND);
@@ -1391,7 +1444,7 @@ mod p2p_tests {
         fn state(&self) -> (bool, bool, bool, bool) {
             let calls = crate::client::relock(&self.c.calls);
             let p = &calls.cur.as_ref().expect("chamada").p2p;
-            (p.ready_sent, p.peer_ready, p.addrs_sent, p.peer_addrs.is_some())
+            (p.ready_sent, p.peer_ready, p.addrs.last.is_some(), p.peer_addrs.is_some())
         }
         /// Guarda `other` nos contactos (e anuncia o video, que o outro recebe ja aqui).
         fn add(&self, other: &Peer) {
@@ -1449,6 +1502,11 @@ mod p2p_tests {
     /// A liga, B atende. Verifica que ANTES de atender nada de "posso" nem enderecos sai, e
     /// devolve quantas mensagens B enviou ao atender.
     fn call(a: &Peer, b: &Peer) -> (Call, usize) {
+        call_with(a, b, || {})
+    }
+
+    /// Como `call`; `while_ringing` corre com o telemovel de B a tocar.
+    fn call_with(a: &Peer, b: &Peer, while_ringing: impl FnOnce()) -> (Call, usize) {
         let (a0, b0) = (a.ops_to(b).len(), b.ops_to(a).len());
         let url = "ws://127.0.0.1:9".to_string(); // sem relay: so o caminho direto funciona
         let pin = qt_transport::generate_static_keypair().unwrap().public;
@@ -1457,6 +1515,7 @@ mod p2p_tests {
         assert_eq!(deliver(a, b), 1, "so a oferta");
         assert!(matches!(b.c.call_events().unwrap()[0], CallEvent::Incoming { .. }));
         let audio_b = b.c.call_audio_start(id.clone(), url, pin).unwrap();
+        while_ringing();
         // A tocar: nenhum lado disse "posso" nem tem enderecos para dar.
         std::thread::sleep(Duration::from_millis(1700));
         a.c.call_events().unwrap();
@@ -1509,9 +1568,11 @@ mod p2p_tests {
     #[test]
     fn so_um_lado_tem_o_outro_nos_contactos_nenhum_endereco_sai() {
         let (a, b) = pair();
-        // A tem B nos contactos; A nao esta na lista de B.
-        a.add(&b);
-        let (k, on_accept) = call(&a, &b);
+        // A tem B nos contactos; B tira A da lista dele com o telemovel a tocar.
+        friends(&a, &b);
+        let (k, on_accept) = call_with(&a, &b, || {
+            b.c.call_contacts_sync(vec![]).unwrap();
+        });
         assert_eq!(on_accept, 2, "B so envia a resposta e o \"tenho video\"");
         run(&a, &b, 4, || false);
         assert_eq!(a.state(), (true, false, false, false), "A disse posso, mais nada");
@@ -1520,6 +1581,39 @@ mod p2p_tests {
         assert!(!b.ops_to(&a).contains(&OP_P2P_READY));
         assert!(!k.audio_a.stats().direct && !k.audio_b.stats().direct);
         assert!(k.audio_b.p2p_local_candidates().is_none(), "B nem recolheu enderecos");
+    }
+
+    /// A rede de A muda a meio: A anuncia o endereco novo e a ligacao direta volta por ele.
+    #[test]
+    fn mudar_de_rede_a_meio_anuncia_o_endereco_novo() {
+        let (a, b) = pair();
+        friends(&a, &b);
+        let (k, _) = call(&a, &b);
+        let direct = || k.audio_a.stats().direct && k.audio_b.stats().direct;
+        assert!(run(&a, &b, 10, direct));
+        let sent = |p: &Peer, to: &Peer| p.ops_to(to).iter().filter(|&&op| op == OP_P2P_ADDRS).count();
+        let addrs_of_a = || crate::client::relock(&b.c.calls).cur.as_ref().unwrap().p2p.peer_addrs.clone().unwrap();
+        assert!(addrs_of_a().iter().all(|x| x.ip().to_string() == "127.0.0.1"));
+
+        k.audio_a.test_change_address("127.0.0.2".parse().unwrap());
+        assert!(run(&a, &b, 10, || sent(&a, &b) == 2), "A anuncia a lista nova");
+        assert!(addrs_of_a().iter().all(|x| x.ip().to_string() == "127.0.0.2"), "{:?}", addrs_of_a());
+        assert_eq!(sent(&b, &a), 1, "B nao mudou: nao repete a dele");
+        // Direto outra vez, ja sem o caminho antigo (o socket fechou), e assim fica.
+        assert!(run(&a, &b, 15, direct), "A {:?} B {:?}", k.audio_a.stats(), k.audio_b.stats());
+        run(&a, &b, 4, || false);
+        assert!(direct() && sent(&a, &b) == 2, "A {:?} B {:?}", k.audio_a.stats(), k.audio_b.stats());
+    }
+
+    /// Uma lista igual nao se repete, e ha um maximo por chamada.
+    #[test]
+    fn listas_de_enderecos_so_quando_mudam_e_com_teto() {
+        let mut s = SentAddrs::default();
+        let at = |p: u16| vec![SocketAddr::from(([10, 0, 0, 1], p))];
+        assert!(!s.changed(&[]), "sem enderecos nao se envia nada");
+        assert!(s.changed(&at(1)) && !s.changed(&at(1)) && s.changed(&at(2)) && s.changed(&at(1)));
+        let more = (10..60).filter(|p| s.changed(&at(*p))).count();
+        assert_eq!(3 + more, MAX_ADDR_LISTS as usize);
     }
 
     /// Bloquear ou apagar o contacto a meio de uma chamada direta: o audio volta ao relay.

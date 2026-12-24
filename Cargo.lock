@@ -229,6 +229,7 @@ dependencies = [
  "bitcoin_hashes",
  "serde",
  "unicode-normalization",
+ "zeroize",
 ]
 
 [[package]]
@@ -1821,6 +1822,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]

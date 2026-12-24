@@ -221,6 +221,7 @@ fn sessoes_cruzadas_nao_perdem_anexos() {
         a.c.attachment_uploaded(b.cid(), m.message_id.clone()).unwrap();
         b.c.send_text(a.cid(), "olá do Bob".into()).unwrap();
         settle(&a, &b);
+        b.c.call_contacts_sync(vec![a.cid()]).unwrap();
         let got = b.c.messages_page(a.cid(), None, 50).unwrap();
         let att = got.iter().find(|x| x.message_id == m.message_id).expect("o anexo chegou");
         let info = att.attachment.clone().unwrap();
@@ -247,6 +248,7 @@ fn recibos_convites_e_presenca_vao_sem_campainha() {
     b.c.prepare_delivery_receipts().unwrap();
     let flags: Vec<bool> = b.c.outbox().unwrap().iter().map(|i| i.silent).collect();
     assert!(flags.contains(&false), "a mensagem toca: {flags:?}");
+    b.c.confirm_public_id(a.id.public_id.clone(), peer_bundle_from_relay_bytes(a.c.publishable_bundle().unwrap()).unwrap()).unwrap();
     let req = String::from_utf8(b.c.relay_request_send_item(a.c.relay_user_id().unwrap(), b.c.outbox().unwrap()[0].clone()).unwrap()).unwrap();
     assert!(req.contains("\"silent\""), "{req}");
 }

@@ -60,7 +60,7 @@ async fn llen(key: String) -> i64 {
 }
 
 fn register(s: &SigningKeyPair, pow: Option<u64>, keys: Option<Vec<Vec<u8>>>) -> ClientMessage {
-    ClientMessage::RegisterPreKeyBundle { user_id: uid(s), bundle_bytes: valid_bundle(s, 1), pow, one_time_pre_keys: keys }
+    ClientMessage::RegisterPreKeyBundle { user_id: uid(s), bundle_bytes: valid_bundle(s, 1), pow, pow_light: None, one_time_pre_keys: keys }
 }
 
 fn otpk(id: u32) -> Vec<u8> {
