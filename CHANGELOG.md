@@ -6,6 +6,20 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 24 de dezembro de 2026: proteções e estabilidade dos relays (sem mudanças nas apps)
+
+- **Relay (anexos):** o limite de anexos por hora passa a valer para todas as contas (300 por hora;
+  60 nas contas novas ou sem premium). A conta do espaço ocupado fica sempre certa e as escritas no
+  disco já não ocupam as tarefas que tratam das mensagens.
+- **Relay (privacidade):** as contagens por conta e por dia (anexos, denúncias e Comunidade) passam a
+  existir só em memória e recomeçam quando o relay reinicia. Apagar uma conta apaga também o que
+  restava do token de notificações, e não fica nenhuma marca do que nunca existiu.
+- **Relay (limites):** acertos nas confirmações de mensagens, nas entradas em chamadas e nos limites
+  das contas novas.
+- **Relay (entre relays):** regras mais estritas para apagar contas a pedido de outro relay, uma só
+  ligação por relay, resposta imediata a pedidos ainda desconhecidos e reservas de contas com limite.
+  As falhas passam a ser contadas nas estatísticas, só com totais. Funciona com relays por atualizar.
+
 ### 23 de dezembro de 2026: Natal solidário no site (sem mudanças nas apps nem nos relays)
 
 - **Site:** até 5 de janeiro de 2027, a página inicial convida a apoiar a Operação Nariz Vermelho

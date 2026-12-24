@@ -36,6 +36,9 @@ use tokio::sync::{mpsc, oneshot, Notify, Semaphore};
 pub const VERSAO: u32 = 1;
 /// Reserva de uma conta nova (para outro relay ou para um registo deste).
 pub const RESERVA: Duration = Duration::from_secs(60);
+/// Reservas de cada par ao mesmo tempo, no maximo. Acima disto responde "ocupado": o par regista
+/// na mesma e verifica depois, como com este relay em baixo.
+const RESERVAS_POR_PAR: usize = 5_000;
 /// Tempo maximo de uma pergunta a um par (ligacao ja aberta).
 pub const TEMPO_PERGUNTA: Duration = Duration::from_secs(2);
 /// "A conta esta no relay X": guardado 24 horas.
@@ -200,15 +203,16 @@ pub enum Pedido {
     /// lista chegam aqui (federacao fechada).
     Admin { a: AdminFed },
     /// Ao ligar: o bloqueio premium de quem pergunta. Resposta: `Bloqueio`, com o deste relay.
-    /// Fica a decisao mais recente dos dois. Um relay sem isto nao responde.
+    /// Fica a decisao mais recente dos dois. Um relay sem isto nao responde ou responde `Erro`.
     Bloqueio { on: bool, at: u64 },
-    // ----- Copias de recuperacao nos dois relays. Um relay sem isto nao responde. -----
+    // ----- Copias de recuperacao nos dois relays. Um relay sem isto nao responde ou responde `Erro`. -----
     /// A copia da conta `owner` no relay que pergunta. `Feito` se este ja a tem (fica com o
     /// prazo certo) ou tem algo mais recente; `QueroCopia` se precisa dos dados.
     ConferirCopia { owner: UserId, lookup: String, generation: String, at: u64, ttl: u64 },
     /// Uma parte dessa copia (`data` em base64). `Feito`.
     GuardarCopia { owner: UserId, lookup: String, generation: String, at: u64, ttl: u64, part: u32, parts: u32, data: String },
-    /// A copia foi apagada em `at`; com `conta`, a conta toda (apagada pelo dono). `Feito`.
+    /// A copia foi apagada em `at`; com `conta`, a conta toda (apagada pelo dono), se nao for de
+    /// quem recebe. `Feito`.
     ApagarCopia {
         owner: UserId,
         at: u64,
@@ -340,6 +344,12 @@ struct PedidoN {
     p: Pedido,
 }
 
+/// So o numero, para responder a um pedido que este relay ainda nao conhece.
+#[derive(Deserialize)]
+struct NumeroDoPedido {
+    n: u64,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct RespostaN {
     n: u64,
@@ -397,11 +407,22 @@ pub struct Par {
     vagas_anexos: Semaphore,
     /// Ha copias na fila deste par.
     por_copiar: Notify,
+    /// A ligacao aberta por este par: so ha uma. Avisada, fecha.
+    recebida: Mutex<Option<Arc<Notify>>>,
 }
 
 impl Par {
     pub fn ligado(&self) -> bool {
         self.ligado.load(Ordering::Relaxed)
+    }
+
+    /// Ligacao nova deste par: fecha a anterior e devolve o aviso desta.
+    fn receber(&self) -> Arc<Notify> {
+        let fechar = Arc::new(Notify::new());
+        if let Some(anterior) = tranca(&self.recebida).replace(fechar.clone()) {
+            anterior.notify_one();
+        }
+        fechar
     }
 }
 
@@ -445,6 +466,7 @@ impl Federacao {
                     vagas: Semaphore::new(EM_CURSO),
                     vagas_anexos: Semaphore::new(EM_CURSO_ANEXOS),
                     por_copiar: Notify::new(),
+                    recebida: Mutex::new(None),
                 })
             })
             .collect::<Vec<_>>();
@@ -602,16 +624,7 @@ impl Federacao {
             Ok(_) => {}
             Err(_) => return Resposta::Erro { motivo: "erro interno".into() },
         }
-        let mut r = tranca(&self.reservas);
-        let agora = Instant::now();
-        let origem = Origem::Par(par.to_string());
-        match r.get(id) {
-            Some((o, t)) if agora.duration_since(*t) < RESERVA && *o != origem => Resposta::Reserva { ok: false, banida: false },
-            _ => {
-                r.insert(id.to_string(), (origem, agora));
-                Resposta::Reserva { ok: true, banida: false }
-            }
-        }
+        reservar_para_par(&mut tranca(&self.reservas), par, id, Instant::now())
     }
 
     // ----- Descoberta -----
@@ -711,7 +724,11 @@ impl Federacao {
             Largar(String),
             Banida,
         }
-        let Ok(ids) = self.store.fed_por_verificar(500).await else { return (0, 0) };
+        let falhou = || crate::stats::inc(&crate::stats::STATS.fed_verify_failed);
+        let Ok(ids) = self.store.fed_por_verificar(500).await else {
+            falhou();
+            return (0, 0);
+        };
         if ids.is_empty() {
             return (0, 0);
         }
@@ -722,10 +739,15 @@ impl Federacao {
                 Ok(Estado::TenhoPorVerificar) => {}
                 Ok(_) => {
                     // Ja nao tem a conta (apagada, expirou, banida): so limpa a marca.
-                    let _ = self.store.fed_verificado(id).await;
+                    if self.store.fed_verificado(id).await.is_err() {
+                        falhou();
+                    }
                     continue;
                 }
-                Err(_) => continue,
+                Err(_) => {
+                    falhou();
+                    continue;
+                }
             }
             let mut decisao = Decisao::Verificada;
             for (nome, estados) in &respostas {
@@ -748,11 +770,14 @@ impl Federacao {
                     Some(_) => {}
                 }
             }
-            let largou = match decisao {
-                Decisao::Esperar => false,
+            let feito = match decisao {
+                Decisao::Esperar => continue,
                 Decisao::Verificada => {
-                    verificadas += usize::from(self.store.fed_verificado(id).await.is_ok());
-                    false
+                    match self.store.fed_verificado(id).await {
+                        Ok(()) => verificadas += 1,
+                        Err(_) => falhou(),
+                    }
+                    continue;
                 }
                 // A marca primeiro: se algo falhar a seguir, a volta seguinte repete.
                 Decisao::Largar(casa) => {
@@ -766,7 +791,9 @@ impl Federacao {
                     banida
                 }
             };
-            if largou {
+            if !feito {
+                falhou();
+            } else {
                 // Sem bundle aqui: fecha as ligacoes da conta; ao voltar, a app sabe onde ela esta.
                 crate::limits::UserSlot::forget_registered(id);
                 crate::limits::UserSlot::close_all(id);
@@ -784,34 +811,56 @@ impl Federacao {
     /// recuperada com o relay dela em baixo). Cada uma so sai daqui depois de o outro a guardar.
     /// Devolve quantas passou.
     pub async fn encaminhar_pendentes(&self) -> usize {
-        let Ok(ids) = self.store.fed_por_encaminhar(500).await else { return 0 };
+        // Uma por conta e por volta: a seguinte tenta outra vez.
+        let falhou = || crate::stats::inc(&crate::stats::STATS.fed_forward_failed);
+        let Ok(ids) = self.store.fed_por_encaminhar(500).await else {
+            falhou();
+            return 0;
+        };
         let mut passadas = 0;
         for id in ids {
             match self.store.is_registered(&id).await {
                 // Voltou a registar-se aqui: as mensagens sao dela aqui.
                 Ok(true) => {
-                    let _ = self.store.fed_encaminhada(&id).await;
+                    if self.store.fed_encaminhada(&id).await.is_err() {
+                        falhou();
+                    }
                     continue;
                 }
                 Ok(false) => {}
-                Err(_) => continue,
+                Err(_) => {
+                    falhou();
+                    continue;
+                }
             }
             let casa = match self.store.fed_movida(&id).await {
                 Ok(Some(c)) => c,
                 Ok(None) => {
-                    let _ = self.store.fed_encaminhada(&id).await;
+                    if self.store.fed_encaminhada(&id).await.is_err() {
+                        falhou();
+                    }
                     continue;
                 }
-                Err(_) => continue,
+                Err(_) => {
+                    falhou();
+                    continue;
+                }
             };
-            let Some(par) = self.par(&casa) else { continue };
+            // Relay que ja nao esta na lista, ou desligado: ficam aqui ate ele voltar.
+            let Some(par) = self.par(&casa) else {
+                falhou();
+                continue;
+            };
             // So sai da lista numa volta que a encontre ja vazia: apanha o que chegou entretanto.
             let mut vazia_a_partida = true;
             'fila: loop {
-                let Ok(mensagens) = self.store.peek_messages(&id, 60_000).await else { break };
+                let Ok(mensagens) = self.store.peek_messages(&id, 60_000).await else {
+                    falhou();
+                    break;
+                };
                 if mensagens.is_empty() {
-                    if vazia_a_partida {
-                        let _ = self.store.fed_encaminhada(&id).await;
+                    if vazia_a_partida && self.store.fed_encaminhada(&id).await.is_err() {
+                        falhou();
                     }
                     break;
                 }
@@ -826,9 +875,11 @@ impl Federacao {
                         jovem: false,
                     };
                     if !matches!(self.perguntar(par, pedido).await, Some(Resposta::Feito)) {
+                        falhou();
                         break 'fila;
                     }
                     if self.store.ack_messages(&id, &[m.id]).await.is_err() {
+                        falhou();
                         break 'fila;
                     }
                     passadas += 1;
@@ -949,13 +1000,14 @@ impl Federacao {
         true
     }
 
-    /// Um par diz que a copia (ou a conta) foi apagada.
-    async fn apagar_pedido(&self, owner: &str, at: u64, conta: bool) -> Result<(), crate::store::StoreError> {
+    /// Um par diz que a copia (ou a conta) foi apagada. A copia sai sempre; a conta so se nao for
+    /// deste relay, ou se passou daqui para esse par.
+    async fn apagar_pedido(&self, par: &str, owner: &str, at: u64, conta: bool) -> Result<(), crate::store::StoreError> {
         // Aqui mudou depois: fica como esta.
         if self.store.backup_state(owner).await?.at > at {
             return Ok(());
         }
-        if conta && self.store.is_registered(owner).await? {
+        if conta && (!self.store.is_registered(owner).await? || self.store.fed_movida(owner).await?.as_deref() == Some(par)) {
             self.store.delete_account(owner).await?;
             self.store.set_premium(owner, 0).await?;
             crate::limits::UserSlot::forget_registered(owner);
@@ -1104,7 +1156,10 @@ impl Federacao {
             return;
         }
         if let Some((par, _)) = self.par_do_anexo(blob_id).await {
-            let _ = self.perguntar(&par, Pedido::ApagarBlob { blob_id: blob_id.to_string() }).await;
+            if !matches!(self.perguntar(&par, Pedido::ApagarBlob { blob_id: blob_id.to_string() }).await, Some(Resposta::Feito)) {
+                // Fica la ate ao prazo dele.
+                crate::stats::inc(&crate::stats::STATS.fed_blob_delete_failed);
+            }
         }
         self.anexos.forget(blob_id);
     }
@@ -1284,7 +1339,7 @@ impl Federacao {
                 if !is_valid_user_id(&owner) || at > crate::store::now_ms() + 10 * 60 * 1000 {
                     return Resposta::Recusado { motivo: "copia invalida".into() };
                 }
-                match self.apagar_pedido(&owner, at, conta).await {
+                match self.apagar_pedido(par, &owner, at, conta).await {
                     Ok(()) => Resposta::Feito,
                     Err(_) => Resposta::Erro { motivo: "erro interno".into() },
                 }
@@ -1318,10 +1373,14 @@ impl Federacao {
                 }
                 Err(e) => Resposta::Recusado { motivo: e.to_string() },
             },
-            Pedido::ApagarBlob { blob_id } => {
-                let _ = self.store.blob_delete(&blob_id).await;
-                Resposta::Feito
-            }
+            Pedido::ApagarBlob { blob_id } => match self.store.blob_delete(&blob_id).await {
+                Err(crate::blobs::BlobError::Io(_) | crate::blobs::BlobError::Store(_)) => {
+                    crate::stats::inc(&crate::stats::STATS.fed_blob_delete_failed);
+                    Resposta::Erro { motivo: "erro interno".into() }
+                }
+                // Sem anexos neste relay ou id invalido: nao ha nada para apagar.
+                _ => Resposta::Feito,
+            },
             Pedido::LerCopia { lookup, part } => {
                 if !crate::protocol::is_hex_of_len(&lookup, 64) {
                     return Resposta::SemCopia;
@@ -1369,6 +1428,23 @@ impl Federacao {
             Err(_) => Resposta::Erro { motivo: "erro interno".into() },
         }
     }
+}
+
+/// Reserva `id` para um par: saem as que passaram do prazo e cada par tem um teto
+/// (`RESERVAS_POR_PAR`).
+fn reservar_para_par(r: &mut HashMap<UserId, (Origem, Instant)>, par: &str, id: &str, agora: Instant) -> Resposta {
+    r.retain(|_, (_, t)| agora.duration_since(*t) < RESERVA);
+    let origem = Origem::Par(par.to_string());
+    match r.get(id) {
+        Some((o, _)) if *o != origem => return Resposta::Reserva { ok: false, banida: false },
+        Some(_) => {}
+        None if r.values().filter(|(o, _)| *o == origem).count() >= RESERVAS_POR_PAR => {
+            return Resposta::Erro { motivo: "ocupado".into() }
+        }
+        None => {}
+    }
+    r.insert(id.to_string(), (origem, agora));
+    Resposta::Reserva { ok: true, banida: false }
 }
 
 // ---------------------------------------------------------------------------
@@ -1474,9 +1550,9 @@ async fn ouvir(fed: Arc<Federacao>, ouvinte: TcpListener, chave: Vec<u8>) {
         let (fed, chave) = (fed.clone(), chave.clone());
         tokio::spawn(async move {
             let _ = tcp.set_nodelay(true);
-            if let Some((s, noise, nome)) = autenticar(&fed, tcp, &chave).await {
+            if let Some((s, noise, par)) = autenticar(&fed, tcp, &chave).await {
                 drop(vaga);
-                atender(fed, s, noise, nome).await;
+                atender(fed, s, noise, par).await;
             }
         });
     }
@@ -1489,7 +1565,7 @@ async fn autenticar(
     fed: &Federacao,
     tcp: tokio::net::TcpStream,
     chave: &[u8],
-) -> Option<(Servidor, qt_transport::NoiseTransport, String)> {
+) -> Option<(Servidor, qt_transport::NoiseTransport, Arc<Par>)> {
     use qt_transport::ws_transport as ws;
     let (mut s, mut noise) = ws::server_accept_with(tcp, chave, Duration::from_secs(5)).await.ok()?;
     let remota = noise.remote_static_public_key().map(|k| k.to_vec());
@@ -1507,22 +1583,30 @@ async fn autenticar(
     }
     let ola = RespostaN { n: 0, r: Resposta::Ola { nome: fed.nome.clone(), versao: VERSAO } };
     ws::send_encrypted(&mut s, &mut noise, &enc(&ola)).await.ok()?;
-    Some((s, noise, par.nome.clone()))
+    Some((s, noise, par.clone()))
 }
 
 /// Responde aos pedidos de um par. Cada pedido corre a parte (ate `EM_CURSO` ao mesmo tempo);
-/// as respostas saem pela ordem em que ficam prontas, com o numero do pedido.
-async fn atender(fed: Arc<Federacao>, mut s: Servidor, mut noise: qt_transport::NoiseTransport, par: String) {
+/// as respostas saem pela ordem em que ficam prontas, com o numero do pedido. Cada par tem uma so
+/// ligacao: uma nova fecha a anterior (que pode ter ficado aberta depois de uma falha da rede).
+async fn atender(fed: Arc<Federacao>, mut s: Servidor, mut noise: qt_transport::NoiseTransport, par: Arc<Par>) {
     use qt_transport::ws_transport::{self as ws, Incoming};
     let (tx, mut rx) = mpsc::channel::<RespostaN>(EM_CURSO * 2);
     let vagas = Arc::new(Semaphore::new(EM_CURSO));
-    let par = Arc::new(par);
+    let fechar = par.receber();
     loop {
         tokio::select! {
+            _ = fechar.notified() => break,
             i = tokio::time::timeout(MORTA, ws::next_incoming(&mut s)) => match i {
                 Ok(Incoming::Data(f)) => {
                     let Ok(texto) = noise.decrypt(&f) else { break };
                     let Ok(PedidoN { n, p }) = serde_json::from_slice::<PedidoN>(&texto) else {
+                        // Pedido de um relay mais recente: responde logo, para ele nao ficar a espera.
+                        let Ok(NumeroDoPedido { n }) = serde_json::from_slice(&texto) else { continue };
+                        let r = RespostaN { n, r: Resposta::Erro { motivo: "pedido desconhecido".into() } };
+                        if ws::send_encrypted(&mut s, &mut noise, &enc(&r)).await.is_err() {
+                            break;
+                        }
                         continue;
                     };
                     // Mais de `EM_CURSO` ao mesmo tempo (quem pergunta nunca passa disso): recusa
@@ -1536,7 +1620,7 @@ async fn atender(fed: Arc<Federacao>, mut s: Servidor, mut noise: qt_transport::
                     };
                     let (fed, tx, par) = (fed.clone(), tx.clone(), par.clone());
                     tokio::spawn(async move {
-                        let r = fed.responder(&par, p).await;
+                        let r = fed.responder(&par.nome, p).await;
                         let _ = tx.send(RespostaN { n, r }).await;
                         drop(vaga);
                     });
@@ -1574,6 +1658,27 @@ mod tests {
         let mut http = par("b", &k);
         http.url = "ws://relay-es.sealerapp.com/fed".into();
         assert!(FedConfig { nome: "a".into(), pares: vec![http] }.validar().is_err(), "sem TLS");
+    }
+
+    #[test]
+    fn reservas_dos_pares_com_prazo_e_teto() {
+        let ok = |r: Resposta| matches!(r, Resposta::Reserva { ok: true, .. });
+        let t = Instant::now();
+        let mut r = HashMap::new();
+        r.insert("local".to_string(), (Origem::Local, t));
+        for i in 0..RESERVAS_POR_PAR {
+            assert!(ok(reservar_para_par(&mut r, "b", &format!("{i}"), t)));
+        }
+        // Cheio: ocupado (o par regista e verifica depois). Renovar uma das dele continua a dar.
+        assert!(matches!(reservar_para_par(&mut r, "b", "mais", t), Resposta::Erro { .. }));
+        assert!(ok(reservar_para_par(&mut r, "b", "0", t)));
+        // Outro par tem o teto dele, mas nao fica com o que ja esta reservado.
+        assert!(ok(reservar_para_par(&mut r, "c", "mais", t)));
+        assert!(matches!(reservar_para_par(&mut r, "c", "0", t), Resposta::Reserva { ok: false, .. }));
+        assert!(matches!(reservar_para_par(&mut r, "c", "local", t), Resposta::Reserva { ok: false, .. }));
+        // Passado o prazo saem todas.
+        assert!(ok(reservar_para_par(&mut r, "c", "0", t + RESERVA)));
+        assert_eq!(r.len(), 1);
     }
 
     #[test]

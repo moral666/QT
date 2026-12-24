@@ -73,7 +73,7 @@ pub struct CallLimits {
     pub rooms_per_ip: u32,
     /// Pedidos de entrada por IP a cada 10 s (cada um custa uma operacao X25519).
     pub joins_per_ip: u32,
-    /// Pedidos de entrada por segundo, em todo o relay.
+    /// Entradas validas por segundo, em todo o relay. So conta quem decifra bem (ver `TRIES_PER_JOIN`).
     pub joins_per_sec: u32,
     /// Pacotes por segundo de cada lado (o audio usa 50).
     pub packets_per_sec: u32,
@@ -121,6 +121,33 @@ pub struct CallStats {
     pub half_open_evicted: AtomicU64,
 }
 
+/// Pedidos que se tentam decifrar por cada entrada valida do limite `joins_per_sec`. Largo: os
+/// pedidos invalidos nao tiram lugar aos validos, mas tambem nao ocupam o processador todo.
+const TRIES_PER_JOIN: f64 = 10.0;
+
+/// Limite por segundo, com um segundo de reserva.
+struct Bucket {
+    rate: f64,
+    tokens: f64,
+    refill_at: Instant,
+}
+
+impl Bucket {
+    fn new(rate: f64) -> Self {
+        Bucket { rate, tokens: rate, refill_at: Instant::now() }
+    }
+
+    fn take(&mut self, now: Instant) -> bool {
+        self.tokens = (self.tokens + now.duration_since(self.refill_at).as_secs_f64() * self.rate).min(self.rate);
+        self.refill_at = now;
+        if self.tokens < 1.0 {
+            return false;
+        }
+        self.tokens -= 1.0;
+        true
+    }
+}
+
 struct Slot {
     ep: Endpoint,
     last_counter: Option<u64>,
@@ -150,9 +177,10 @@ pub struct CallRelay {
     rooms: HashMap<[u8; ROOM_ID_LEN], Room>,
     rooms_by_ip: HashMap<IpAddr, u32>,
     join_rate: HashMap<IpAddr, (Instant, u32)>,
-    /// Balde dos pedidos de entrada de todo o relay.
-    join_tokens: f64,
-    join_refill_at: Instant,
+    /// Entradas validas (`joins_per_sec`).
+    joins: Bucket,
+    /// Pedidos a decifrar, validos ou nao.
+    tries: Bucket,
     pub stats: Arc<CallStats>,
 }
 
@@ -179,8 +207,8 @@ impl CallRelay {
             rooms: HashMap::new(),
             rooms_by_ip: HashMap::new(),
             join_rate: HashMap::new(),
-            join_tokens: limits_joins_per_sec as f64,
-            join_refill_at: Instant::now(),
+            joins: Bucket::new(limits_joins_per_sec as f64),
+            tries: Bucket::new(limits_joins_per_sec as f64 * TRIES_PER_JOIN),
             stats: Arc::new(CallStats::default()),
         }
     }
@@ -223,17 +251,11 @@ impl CallRelay {
         if e.1 > self.limits.joins_per_ip {
             return false;
         }
-        let rate = self.limits.joins_per_sec as f64;
-        self.join_tokens = (self.join_tokens + now.duration_since(self.join_refill_at).as_secs_f64() * rate).min(rate);
-        self.join_refill_at = now;
-        if self.join_tokens < 1.0 {
-            return false;
-        }
-        self.join_tokens -= 1.0;
-        true
+        self.tries.take(now)
     }
 
-    /// Primeira parte de um pedido de entrada: os limites, antes de decifrar.
+    /// Primeira parte de um pedido de entrada: os limites, antes de decifrar. O limite de entradas
+    /// de todo o relay so se gasta depois, com pedidos validos (`join_finish`).
     pub fn join_gate(&mut self, ip: IpAddr, now: Instant) -> bool {
         let ok = self.join_allowed(ip, now);
         if !ok {
@@ -287,6 +309,9 @@ impl CallRelay {
     /// Segunda parte de um pedido de entrada (`opened` = `None`: nao decifrou).
     pub fn join_finish(&mut self, opened: Option<(Role, RoomKeys)>, from: Endpoint, ip: IpAddr, now: Instant) -> Vec<(Endpoint, Vec<u8>)> {
         let Some((role, keys)) = opened else { return self.join_refused() };
+        if !self.joins.take(now) {
+            return self.join_refused();
+        }
         if !self.rooms.contains_key(&keys.room_id) {
             let per_ip = self.rooms_by_ip.get(&ip).copied().unwrap_or(0);
             if per_ip >= self.limits.rooms_per_ip || !self.make_room() {
@@ -331,11 +356,12 @@ impl CallRelay {
         }
         let room = self.rooms.get(&room_id).expect("sala acabada de ver");
         match addr_ok(&room.relay_key, data, &seen) {
-            Some(ok) => {
+            // Como na entrada: so um pedido com a etiqueta certa conta no limite de todo o relay.
+            Some(ok) if self.joins.take(now) => {
                 self.stats.addr_answered.fetch_add(1, Relaxed);
                 vec![(from, ok.to_vec())]
             }
-            None => Vec::new(),
+            _ => Vec::new(),
         }
     }
 
@@ -735,6 +761,33 @@ mod tests {
         // Um segundo depois ha vaga outra vez.
         let (s, _) = sides(30);
         assert_eq!(r.handle(&join(&pk, &s), ep(9), ips[2], t + Duration::from_secs(1)).len(), 1);
+    }
+
+    #[test]
+    fn so_pedidos_validos_contam_no_limite_de_todo_o_relay() {
+        let (mut r, pk) = setup(CallLimits { joins_per_sec: 2, ..CallLimits::default() });
+        let outra = qt_transport::generate_static_keypair().unwrap().public;
+        let t = Instant::now();
+        let de = |i: u8| IpAddr::from([10, 0, 1, i]);
+        let (a, b) = sides(1);
+        // Pedidos que nao decifram, muito acima do limite de entradas: os validos entram na mesma.
+        for i in 0..15 {
+            assert!(r.handle(&join(&outra, &a), ep(100 + i as u16), de(i), t).is_empty());
+        }
+        assert_eq!(r.handle(&join(&pk, &a), ep(1), de(50), t).len(), 1);
+        assert_eq!(r.handle(&join(&pk, &b), ep(2), de(51), t).len(), 2);
+        // O mesmo com "que endereco ves?" de uma sala com a etiqueta errada.
+        let t = t + Duration::from_secs(1);
+        let mut errado = qt_core::call::addr_request(&a.room, 9);
+        *errado.last_mut().unwrap() ^= 1;
+        for i in 0..15 {
+            assert!(r.handle(&errado, ep(100 + i as u16), de(i), t).is_empty());
+        }
+        assert_eq!(r.handle(&qt_core::call::addr_request(&a.room, 9), ep(1), de(50), t).len(), 1);
+        // Decifrar tambem tem limite, para o audio de quem esta em chamada nao esperar.
+        let t = t + Duration::from_secs(1);
+        let aceites = (0..60).filter(|i| r.join_gate(de(*i), t)).count();
+        assert_eq!(aceites, 2 * TRIES_PER_JOIN as usize);
     }
 
     #[test]

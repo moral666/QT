@@ -92,8 +92,12 @@ pub struct ServerConfig {
     pub unregistered_life: Duration,
     /// Pedidos por ligacao sem conta.
     pub unregistered_requests: u32,
-    /// Anexos novos por hora de uma conta sem premium (0 = sem limite).
+    /// Anexos novos por hora de uma conta sem premium, ou nas primeiras 24 horas (0 = sem limite).
     pub free_blobs_per_hour: u32,
+    /// O mesmo para todas as outras contas, tambem com o bloqueio premium desligado.
+    pub blobs_per_hour: u32,
+    /// Confirmacoes de mensagens que a ligacao nao recebeu, por conta (`AckMessages`).
+    pub ack_lookup_rate: crate::limits::Rate,
     /// Perguntas a outro relay por anexos que ainda nao conhece, por conta.
     pub fed_lookup_rate: crate::limits::Rate,
     /// One-time prekeys entregues de uma conta, por hora (0 = sem limite).
@@ -143,6 +147,10 @@ impl Default for ServerConfig {
             unregistered_life: Duration::from_secs(120),
             unregistered_requests: 200,
             free_blobs_per_hour: 60,
+            blobs_per_hour: 300,
+            // As apps confirmam o que acabaram de receber na mesma ligacao: isto so acontece
+            // quando ela cai entre receber e confirmar.
+            ack_lookup_rate: crate::limits::Rate { burst: 30, per_minute: 30 },
             fed_lookup_rate: crate::limits::Rate { burst: 60, per_minute: 120 },
             otpks_per_hour: crate::federation::OTPKS_POR_HORA,
             fetch_bundle_rate: crate::limits::Rate { burst: 60, per_minute: 60 },
@@ -598,13 +606,16 @@ impl Session<'_> {
     }
 
     /// A conta desta ligacao tem bundle? Usa a marca da ligacao e so pergunta ao Redis
-    /// (`EXISTS`) quando ela nao esta posta; um sim fica guardado.
+    /// quando ela nao esta posta; um sim fica guardado, com a idade da conta.
     async fn registered(&self, store: &Store, me: &str) -> Result<bool, StoreError> {
         if self.slot.registered() {
             return Ok(true);
         }
-        let yes = store.is_registered(me).await?;
+        // A conta foi registada noutra ligacao depois de esta abrir: a idade le-se agora, para
+        // valerem os limites das contas novas.
+        let (_, yes, created_ms) = store.auth_state(me).await?;
         if yes {
+            self.slot.set_created_ms(created_ms);
             self.slot.set_registered(true);
         }
         Ok(yes)
@@ -656,6 +667,20 @@ async fn handle_client_message(
                 return err(crate::protocol::NOT_REGISTERED);
             }
             Err(e) => return internal(e),
+        }
+    }
+    // Os limites destes dependem da idade da conta: numa ligacao aberta antes do registo, ela
+    // le-se antes de os aplicar. Quem nao tem conta e recusado mais abaixo, como sempre.
+    let needs_age = matches!(
+        msg,
+        ClientMessage::SendMessage { .. }
+            | ClientMessage::RegisterPreKeyBundle { .. }
+            | ClientMessage::BlobCreate { .. }
+            | ClientMessage::BackupPut { .. }
+    );
+    if needs_age {
+        if let Err(e) = session.registered(store, me).await {
+            return internal(e);
         }
     }
     let young = session.slot.younger_than(DAY);
@@ -844,26 +869,18 @@ async fn handle_client_message(
                     Err(e) => return internal(e),
                 }
             }
-            let recipient = to.clone();
-            // Copias so para a federacao (a fila local consome as originais).
-            let fed_copy = cfg.federacao.as_ref().map(|_| (sealed_from.clone(), ciphertext.clone()));
             // Remetente ja visto com bundle nesta ligacao: nao e verificado outra vez.
             let sender = match session.slot.registered() {
                 true => crate::store::Sender::Registered,
                 false => crate::store::Sender::Check(me),
             };
             let new_sender = session.slot.younger_than(WEEK);
-            let local = store.enqueue_seats(sender, to, sealed_from, ciphertext, new_sender).await;
-            if local.is_ok() {
-                session.slot.set_registered(true);
-            }
+            let local = store.enqueue_seats(sender, &to, &sealed_from, &ciphertext, new_sender).await;
             // Federacao (fase 2): destinatario que nao esta neste relay (ou que apagou a conta
             // AQUI e pode existir noutro). So para quem esta registado neste relay.
-            if let (Some(fed), Some((sf, ct)), Err(StoreError::RecipientUnknown | StoreError::RecipientDeleted)) =
-                (&cfg.federacao, &fed_copy, &local)
-            {
+            if let (Some(fed), Err(StoreError::RecipientUnknown | StoreError::RecipientDeleted)) = (&cfg.federacao, &local) {
                 if matches!(local, Err(StoreError::RecipientUnknown)) || matches!(session.registered(store, me).await, Ok(true)) {
-                    match fed.entregar(&recipient, sf, ct, silent, wake, new_sender).await {
+                    match fed.entregar(&to, &sealed_from, &ciphertext, silent, wake, new_sender).await {
                         crate::federation::Entrega::Entregue => {
                             stats::inc(&STATS.sends);
                             stats::inc(&STATS.fed_out);
@@ -885,15 +902,15 @@ async fn handle_client_message(
                     // Tempo de entrega: so conta se o destinatario estava ligado (app
                     // aberta). Com a app fechada mediria quanto tempo a pessoa demorou
                     // a abri-la, nao quanto o servico demorou a entregar.
-                    if crate::waiters::is_online(&recipient) {
+                    if crate::waiters::is_online(&to) {
                         crate::latency::queued(id);
                     }
                     // Entrega imediata: acorda o destinatario se estiver a espera (WaitMessages).
-                    crate::waiters::wake(&recipient);
+                    crate::waiters::wake(&to);
                     // App fechada (ninguem a espera): campainha pela Google (FCM), vazia.
                     // Recibos, reacoes e presenca (`silent`) nao tocam. Chamadas: campainha marcada.
                     if !silent || wake.is_some() {
-                        crate::push::after_enqueue(store, &recipient, wake).await;
+                        crate::push::after_enqueue(store, &to, wake).await;
                     }
                     ServerMessage::Ack
                 }
@@ -921,14 +938,17 @@ async fn handle_client_message(
                 return err("so podes apagar a tua propria conta");
             }
             match store.delete_account(&user_id).await {
-                Ok(()) => {
+                Ok(existia) => {
                     crate::limits::UserSlot::forget_registered(&user_id);
-                    let _ = store.delete_backup(&user_id).await;
+                    let tinha_copia = store.delete_backup(&user_id).await.unwrap_or(true);
                     let _ = store.set_premium(&user_id, 0).await;
-                    if let Some(fed) = &cfg.federacao {
+                    // Sem copia nao ha nada para apagar nos outros relays.
+                    if let (Some(fed), true) = (&cfg.federacao, tinha_copia) {
                         fed.copia_mudou(&user_id).await;
                     }
-                    stats::inc(&STATS.accounts_deleted);
+                    if existia {
+                        stats::inc(&STATS.accounts_deleted);
+                    }
                     ServerMessage::Ack
                 }
                 Err(e) => internal(e),
@@ -980,12 +1000,21 @@ async fn handle_client_message(
                 Err(e) => internal(e),
             }
         }
-        ClientMessage::AckMessages { user_id, ids } => {
+        ClientMessage::AckMessages { user_id, mut ids } => {
             if user_id != me {
                 return err("so podes confirmar a tua propria fila");
             }
             if ids.len() > MAX_ACK_IDS {
                 return err("demasiados ids");
+            }
+            // Ids que esta ligacao nao recebeu obrigam a ler o inicio da fila: poucas vezes por
+            // minuto. Acima disso confirma so os que recebeu (os outros voltam a ser entregues).
+            let recebido = |id: &u64| session.delivered.iter().any(|(k, _)| k == id);
+            let limitado = !ids.iter().all(recebido)
+                && !crate::limits::allow(crate::limits::Limited::AckLookup, me, cfg.ack_lookup_rate);
+            if limitado {
+                ids.retain(recebido);
+                stats::limitado(&STATS.limited_ack);
             }
             match store.ack_known(&user_id, &ids, &mut session.delivered).await {
                 Ok(removed) => {
@@ -995,6 +1024,9 @@ async fn handle_client_message(
                     if !session.read && !removed.is_empty() && session.slot.younger_than(MONTH) {
                         session.read = true;
                         let _ = store.mark_read(me).await;
+                    }
+                    if limitado {
+                        return err(crate::protocol::RATE_LIMITED);
                     }
                     ServerMessage::Ack
                 }
@@ -1015,9 +1047,11 @@ async fn handle_client_message(
                 Err(e) => internal(e),
                 Ok(false) if size > crate::protocol::FREE_BLOB_MAX => err(crate::protocol::PREMIUM_REQUIRED),
                 Ok(premium) => {
-                    // Sem premium: limites proprios, para o espaco nunca faltar a quem paga.
+                    // Sem premium: limites proprios, para o espaco nunca faltar a quem paga. Com o
+                    // bloqueio desligado `premium` e verdadeiro para todos, por isso ha sempre limite.
                     let free = !premium || young;
-                    if free && !crate::limits::allow_per_hour(crate::limits::Limited::BlobCreate, me, cfg.free_blobs_per_hour) {
+                    let por_hora = if free { cfg.free_blobs_per_hour } else { cfg.blobs_per_hour };
+                    if !crate::limits::allow_per_hour(crate::limits::Limited::BlobCreate, me, por_hora) {
                         stats::limitado(&STATS.limited_blob);
                         return err(crate::protocol::RATE_LIMITED);
                     }
@@ -1408,8 +1442,8 @@ async fn handle_client_message(
             }
         }
         ClientMessage::BackupDelete => match store.delete_backup(me).await {
-            Ok(()) => {
-                if let Some(fed) = &cfg.federacao {
+            Ok(havia) => {
+                if let (Some(fed), true) = (&cfg.federacao, havia) {
                     fed.copia_mudou(me).await;
                 }
                 ServerMessage::Ack

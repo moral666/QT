@@ -185,7 +185,7 @@ e depois alimenta a root key do Double Ratchet.
   só foto e medalha, sem nome nem ID, e é o mesmo que qualquer utilizador vê no ecrã. A
   autenticidade não depende desta chave: o índice é assinado com a chave das medalhas, que nunca
   sai do PC do operador. O relay vê o número da lista, quando cada conta a pede e quantas fotos
-  pede, e que contas enviaram uma foto (só pelo contador diário, sem ligar a conta ao envio).
+  pede, e que contas enviaram uma foto (só no momento e na contagem do dia, em memória).
   Quem tem uma foto de perfil igual nos contactos e na Comunidade pode ser reconhecido por um
   contacto que já a conhece; por isso entram só pessoas com medalha, que o Nuno avisa fora da app.
 * **Verificação de identidade fora de banda:** o QT Public ID tem de ser

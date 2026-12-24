@@ -640,3 +640,119 @@ async fn conta_nova_no_relay_mais_proximo_que_aceita() {
     assert_eq!((onde.as_str(), tentados), ("b", vec!["a".to_string()]));
     drop(fa);
 }
+
+/// Uma mensagem grande chega igual a quem esta neste relay e a quem esta noutro.
+#[tokio::test]
+async fn conteudo_igual_no_relay_local_e_noutro() {
+    let (_a, _fa, ua, _b, _fb, ub) = par_federado().await;
+    let (_, mut alice) = conta(&ua).await;
+    for url in [&ua, &ub] {
+        let (s, mut c) = conta(url).await;
+        let sealed_from: Vec<u8> = (0..90).collect();
+        let ciphertext: Vec<u8> = (0..10_000u32).map(|i| (i % 251) as u8).collect();
+        ack(alice
+            .request(ClientMessage::SendMessage {
+                to: uid(&s),
+                sealed_from: sealed_from.clone(),
+                ciphertext: ciphertext.clone(),
+                silent: false,
+                wake: None,
+            })
+            .await
+            .unwrap());
+        let m = c.fetch_messages().await.unwrap();
+        assert_eq!(m.len(), 1);
+        assert!(m[0].sealed_from == sealed_from && m[0].ciphertext == ciphertext, "chegou diferente");
+    }
+}
+
+/// Ligacao `/fed` aberta a mao, como a de um par.
+struct ParAMao {
+    ws: qt_transport::ws_transport::ClientWsStream,
+    noise: qt_transport::NoiseTransport,
+}
+
+impl ParAMao {
+    async fn ligar(url: &str, nome: &str, chave: &[u8]) -> Self {
+        let (ws, noise) = qt_transport::ws_transport::client_connect(url, chave).await.unwrap();
+        let mut p = ParAMao { ws, noise };
+        let r = p.pedir(&format!(r#"{{"n":0,"p":{{"Ola":{{"nome":"{nome}","versao":1}}}}}}"#)).await.unwrap();
+        assert!(r.contains("Ola"), "{r}");
+        p
+    }
+
+    /// A resposta, ou `None` se a ligacao fechou.
+    async fn pedir(&mut self, json: &str) -> Option<String> {
+        use qt_transport::ws_transport as ws;
+        ws::send_encrypted(&mut self.ws, &mut self.noise, json.as_bytes()).await.ok()?;
+        self.receber(Duration::from_secs(10)).await
+    }
+
+    async fn receber(&mut self, tempo: Duration) -> Option<String> {
+        let r = qt_transport::ws_transport::receive_encrypted_timeout(&mut self.ws, &mut self.noise, tempo).await.ok()?;
+        Some(String::from_utf8(r).unwrap())
+    }
+}
+
+/// O relay a, com um par b que so se liga a mao.
+async fn com_par_a_mao() -> (Lado, Arc<Federacao>, String, Vec<u8>) {
+    let mut a = Lado::novo("a").await;
+    let mut b = Lado::novo("b").await;
+    let url = a.como_par().url;
+    let fa = a.arrancar(vec![b.como_par()]);
+    drop(b.ouvinte.take());
+    (a, fa, url, b.chave.private.clone())
+}
+
+#[tokio::test]
+async fn pedido_desconhecido_recebe_logo_um_erro() {
+    let (_a, _fa, url, chave) = com_par_a_mao().await;
+    let mut p = ParAMao::ligar(&url, "b", &chave).await;
+    // Pedidos de um relay mais recente, com e sem dados.
+    let erro = |n: u32| format!(r#"{{"n":{n},"r":{{"Erro":{{"motivo":"pedido desconhecido"}}}}}}"#);
+    assert_eq!(p.pedir(r#"{"n":7,"p":{"PedidoDoFuturo":{"x":1}}}"#).await.unwrap(), erro(7));
+    assert_eq!(p.pedir(r#"{"n":8,"p":"OutroDoFuturo"}"#).await.unwrap(), erro(8));
+    // A ligacao continua a servir para os que conhece.
+    assert_eq!(p.pedir(r#"{"n":9,"p":{"OndeEsta":{"ids":[]}}}"#).await.unwrap(), r#"{"n":9,"r":{"Aqui":{"estados":[]}}}"#);
+}
+
+#[tokio::test]
+async fn uma_so_ligacao_por_par() {
+    let (_a, _fa, url, chave) = com_par_a_mao().await;
+    let mut velha = ParAMao::ligar(&url, "b", &chave).await;
+    let pergunta = r#"{"n":1,"p":{"OndeEsta":{"ids":[]}}}"#;
+    assert!(velha.pedir(pergunta).await.is_some());
+    let mut nova = ParAMao::ligar(&url, "b", &chave).await;
+    assert!(nova.pedir(pergunta).await.is_some());
+    let inicio = std::time::Instant::now();
+    assert!(velha.receber(Duration::from_secs(20)).await.is_none());
+    assert!(inicio.elapsed() < Duration::from_secs(5), "a anterior devia fechar logo");
+    assert!(nova.pedir(pergunta).await.is_some(), "a nova continua");
+}
+
+/// Com o Redis em baixo, as voltas e os pedidos de apagar contam a falha em vez de a esconderem.
+#[tokio::test]
+async fn falhas_do_redis_ficam_contadas() {
+    use qt_server::stats::STATS;
+    let (mut a, b) = (Lado::novo("a").await, Lado::novo("b").await);
+    let mut morto = Store::with_prefix("redis://127.0.0.1:1", &a.prefix).unwrap();
+    let mut anexos = qt_server::BlobConfig::new(std::env::temp_dir().join(format!("qt-fed-anexos-{}", a.prefix)));
+    anexos.min_free_bytes = 0;
+    morto.enable_blobs(anexos).unwrap();
+    a.store = Arc::new(morto);
+    let url = a.como_par().url;
+    let fa = a.arrancar(vec![b.como_par()]);
+    let le = |c: &std::sync::atomic::AtomicU64| c.load(Ordering::Relaxed);
+    let antes = (le(&STATS.fed_verify_failed), le(&STATS.fed_forward_failed), le(&STATS.fed_blob_delete_failed));
+    assert_eq!(fa.verificar_pendentes().await, (0, 0));
+    assert_eq!(fa.encaminhar_pendentes().await, 0);
+    let mut p = ParAMao::ligar(&url, "b", &b.chave.private).await;
+    let r = p.pedir(&format!(r#"{{"n":1,"p":{{"ApagarBlob":{{"blob_id":"{}"}}}}}}"#, "ab".repeat(16))).await.unwrap();
+    assert!(r.contains("Erro"), "{r}");
+    assert!(le(&STATS.fed_verify_failed) > antes.0);
+    assert!(le(&STATS.fed_forward_failed) > antes.1);
+    assert!(le(&STATS.fed_blob_delete_failed) > antes.2);
+    // Na linha das contagens, sem nada das contas.
+    let linha = qt_server::stats::take_line(&STATS).unwrap();
+    assert!(linha.contains("fed_apagar_anexo_falhou="), "{linha}");
+}

@@ -115,7 +115,7 @@ async fn relay_completo_com_a_lista_de_comandos_de_producao() {
     assert_eq!(store.pop_one_time_prekey(&alice).await.unwrap(), Some(vec![3; 36]));
     assert_eq!(store.pop_one_time_prekey(&alice).await.unwrap(), None);
 
-    // Anexos: todos os comandos novos (HMSET, HSET, HGET, HGETALL, DEL, INCRBY, DECRBY).
+    // Anexos: todos os comandos novos (HMSET, HSET, HGET, HGETALL, DEL).
     let (id, token) = store.blob_create(&alice, 5).await.unwrap();
     let b64 = base64::engine::general_purpose::STANDARD.encode([7u8; 5]);
     assert!(store.blob_put(&id, &token, 0, &b64).await.unwrap().complete);
@@ -124,8 +124,8 @@ async fn relay_completo_com_a_lista_de_comandos_de_producao() {
     store.sweep_blobs().await.unwrap();
     store.blob_delete(&id).await.unwrap();
     assert!(matches!(store.blob_info(&id).await, Err(qt_server::blobs::BlobError::NotFound)));
-    // Quota diaria ultrapassada: recusado, e os bytes reservados voltam ao contador
-    // (DECRBY). Se nao voltassem, o pedido pequeno a seguir tambem seria recusado.
+    // Quota diaria ultrapassada: recusado, sem gastar nada. Se gastasse, o pedido pequeno a
+    // seguir tambem seria recusado.
     assert!(matches!(store.blob_create(&alice, 2000).await, Err(qt_server::blobs::BlobError::Quota)));
     assert!(store.blob_create(&alice, 5).await.is_ok());
 
@@ -281,7 +281,8 @@ async fn federacao_com_a_lista_de_comandos_de_producao() {
     assert_eq!(store.fed_estado(&id).await.unwrap(), Estado::NaoTenho);
     assert_eq!(store.get_push_token(&id).await.unwrap(), None);
     assert!(store.fed_por_verificar(10).await.unwrap().is_empty());
-    store.delete_account(&id).await.unwrap();
+    store.register_bundle(id.clone(), vec![1]).await.unwrap();
+    assert!(store.delete_account(&id).await.unwrap());
     assert_eq!(store.fed_estado(&id).await.unwrap(), Estado::Apagada);
     store.ban(&id).await.unwrap();
     assert_eq!(store.fed_estado(&id).await.unwrap(), Estado::Banida);

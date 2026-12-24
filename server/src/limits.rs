@@ -293,8 +293,10 @@ pub enum Limited {
     Egress,
     /// Paginas de mensagens entregues a uma conta.
     Fetch,
-    /// Anexos novos de uma conta sem premium.
+    /// Anexos novos de uma conta.
     BlobCreate,
+    /// Confirmacoes de mensagens que a ligacao nao recebeu (obrigam a ler o inicio da fila).
+    AckLookup,
     /// Perguntas a outro relay por anexos que ninguem conhece.
     FedLookup,
     /// One-time prekeys entregues de uma conta.
@@ -402,6 +404,68 @@ pub fn charge_daily(kind: Limited, key: &str, rate: DailyRate, cost: u64) -> boo
     take(kind, key, rate.per_day as f64, rate.per_day as f64 / 86_400.0, cost as f64, true)
 }
 
+// ---------------------------------------------------------------- contagens do dia
+//
+// O que cada conta ja fez hoje, so em memoria: nada disto vai para o Redis nem para o historico
+// dele. Um reinicio do relay recomeca a contagem.
+
+/// O que se conta por conta e por dia.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Diario {
+    /// Bytes de anexos novos.
+    Anexos,
+    Denuncias,
+    /// Envios da Comunidade.
+    Comunidade,
+}
+
+#[derive(Default)]
+struct Hoje {
+    dia: u64,
+    gasto: HashMap<(Diario, String), u64>,
+}
+
+/// Contagens do dia atual (UTC). Quando o dia muda, saem todas.
+#[derive(Default)]
+pub struct Diarios(Mutex<Hoje>);
+
+impl Diarios {
+    /// Gasta `custo` do limite de hoje. `false`: passava de `max` (nada e gasto).
+    pub fn gastar(&self, tipo: Diario, conta: &str, custo: u64, max: u64) -> bool {
+        self.gastar_em(crate::store::today(), tipo, conta, custo, max)
+    }
+
+    fn gastar_em(&self, dia: u64, tipo: Diario, conta: &str, custo: u64, max: u64) -> bool {
+        let mut h = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if h.dia != dia {
+            *h = Hoje { dia, gasto: HashMap::new() };
+        }
+        let chave = (tipo, conta.to_string());
+        let total = h.gasto.get(&chave).copied().unwrap_or(0).saturating_add(custo);
+        if total > max {
+            return false;
+        }
+        h.gasto.insert(chave, total);
+        true
+    }
+
+    /// O pedido falhou depois de contado: devolve o que gastou.
+    pub fn devolver(&self, tipo: Diario, conta: &str, custo: u64) {
+        let mut h = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = h.gasto.get_mut(&(tipo, conta.to_string())) {
+            *n = n.saturating_sub(custo);
+        }
+    }
+
+    /// Conta apagada: esquece o que ela fez hoje.
+    pub fn esquecer(&self, conta: &str) {
+        let mut h = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        for tipo in [Diario::Anexos, Diario::Denuncias, Diario::Comunidade] {
+            h.gasto.remove(&(tipo, conta.to_string()));
+        }
+    }
+}
+
 // ------------------------------------------------------------------- memoria do Redis
 
 /// Memoria do Redis usada, em percentagem de `maxmemory` (0 = desconhecida). Atualizada pelo
@@ -456,6 +520,21 @@ mod rate_tests {
         assert!(charge_daily(Limited::Egress, &user, rate, 50));
         assert!(!charge_daily(Limited::Egress, &user, rate, 150), "acabou");
         assert!(!charge_daily(Limited::Egress, &user, rate, 0), "continua sem fichas");
+    }
+
+    #[test]
+    fn contagens_do_dia_so_em_memoria() {
+        let d = Diarios::default();
+        assert!(d.gastar_em(10, Diario::Anexos, "a", 600, 1_000));
+        assert!(!d.gastar_em(10, Diario::Anexos, "a", 600, 1_000), "passava do limite");
+        assert!(d.gastar_em(10, Diario::Anexos, "a", 400, 1_000), "o recusado nao gastou nada");
+        assert!(d.gastar_em(10, Diario::Denuncias, "a", 1, 1) && d.gastar_em(10, Diario::Anexos, "b", 1_000, 1_000), "contas e tipos a parte");
+        d.devolver(Diario::Anexos, "a", 400);
+        assert!(d.gastar_em(10, Diario::Anexos, "a", 400, 1_000));
+        d.esquecer("a");
+        assert!(d.gastar_em(10, Diario::Denuncias, "a", 1, 1), "conta apagada recomeca");
+        assert!(d.gastar_em(11, Diario::Anexos, "b", 1_000, 1_000), "dia novo");
+        assert_eq!(d.0.lock().unwrap().gasto.len(), 1, "as contagens de ontem sairam");
     }
 
     #[test]

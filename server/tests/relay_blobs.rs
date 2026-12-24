@@ -232,3 +232,106 @@ async fn limpeza_apaga_expirados_e_orfaos_e_nao_mexe_no_resto() {
     assert!(dir.join("LEIA-ME.txt").exists(), "ficheiros que nao sao anexos ficam");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+fn store_com(tag: &str, c: BlobConfig) -> Store {
+    let mut s = Store::with_prefix("redis://127.0.0.1:6379", &format!("t-{tag}-{}", rand_u32())).unwrap();
+    s.enable_blobs(c).unwrap();
+    s
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn espaco_certo_com_envios_apagados_e_limpezas_ao_mesmo_tempo() {
+    let dir = tmpdir("contador");
+    let s = std::sync::Arc::new(store_com("contador", cfg(dir.clone())));
+    let mut tarefas = Vec::new();
+    for t in 0..8u64 {
+        let s = s.clone();
+        tarefas.push(tokio::spawn(async move {
+            let (dono, free) = (format!("{t:064x}"), t % 2 == 0);
+            for _ in 0..25 {
+                let (id, _) = s.blob_create_as(&dono, 1_000, free).await.unwrap();
+                // Apagado duas vezes ao mesmo tempo: so conta uma.
+                let (a, b) = tokio::join!(s.blob_delete(&id), s.blob_delete(&id));
+                a.unwrap();
+                b.unwrap();
+            }
+            s.blob_create_as(&dono, 1_000, free).await.unwrap().0
+        }));
+    }
+    let limpezas = {
+        let s = s.clone();
+        tokio::spawn(async move {
+            loop {
+                s.sweep_blobs().await.unwrap();
+            }
+        })
+    };
+    let mut ficam = Vec::new();
+    for t in tarefas {
+        ficam.push(t.await.unwrap());
+    }
+    limpezas.abort();
+    let _ = limpezas.await;
+    assert_eq!(s.blobs_reserved(), 8_000);
+    assert_eq!(s.sweep_blobs().await.unwrap(), (0, 8_000));
+    for id in &ficam {
+        s.blob_delete(id).await.unwrap();
+    }
+    assert_eq!(s.blobs_reserved(), 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn espaco_recontado_ao_arrancar() {
+    let dir = tmpdir("arranque");
+    let prefix = format!("t-arranque-{}", rand_u32());
+    let abrir = || {
+        let mut s = Store::with_prefix("redis://127.0.0.1:6379", &prefix).unwrap();
+        s.enable_blobs(cfg(dir.clone())).unwrap();
+        s
+    };
+    let (id, _) = abrir().blob_create(&"a".repeat(64), 700).await.unwrap();
+    let s = abrir();
+    assert_eq!(s.blobs_reserved(), 0);
+    assert_eq!(s.sweep_blobs().await.unwrap(), (0, 700));
+    s.blob_delete(&id).await.unwrap();
+    assert_eq!(s.blobs_reserved(), 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Um disco lento nao para o relay: o ficheiro e trocado por um FIFO, onde a escrita fica a espera
+/// de quem leia, e o resto (numa so thread) tem de continuar a andar.
+#[cfg(unix)]
+#[tokio::test]
+async fn escrita_de_anexos_nao_para_o_relay() {
+    use std::io::Read;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let dir = tmpdir("lento");
+    let s = store_com("lento", cfg(dir.clone()));
+    let (id, token) = s.blob_create(&"a".repeat(64), 1_000).await.unwrap();
+    let fifo = dir.join(&id);
+    std::fs::remove_file(&fifo).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    let voltas = std::sync::Arc::new(AtomicU32::new(0));
+    let v = voltas.clone();
+    let relogio = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            v.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    let leitor = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        let mut lido = Vec::new();
+        std::fs::File::open(fifo).unwrap().read_to_end(&mut lido).unwrap();
+        lido
+    });
+    let st = s.blob_put(&id, &token, 0, &b64(&[5; 400])).await.unwrap();
+    let andou = voltas.load(Ordering::Relaxed);
+    relogio.abort();
+    assert_eq!((st.received, st.complete), (400, false));
+    assert_eq!(leitor.join().unwrap(), vec![5; 400]);
+    assert!(andou >= 10, "o relay parou durante a escrita: {andou}");
+    assert_eq!(s.blob_info(&id).await.unwrap().size, 1_000);
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -536,6 +536,7 @@ Limites de uso (`server/src/limits.rs`, omissão; só contagens em memória, sem
 | Filas | a parte final (200 mensagens, 20 % dos bytes) fica para contas com mais de 7 dias; conta que nunca confirmou nada: 7 dias em vez de 30 |
 | Cópias | uma por acabar por conta: a seguinte apaga a anterior |
 | Anexos sem acesso alargado | 20 MB/dia, 60 por hora, 25 % do espaço |
+| Anexos das outras contas | 300 por hora |
 | Anexos | envio parado 15 min perde o lugar; cada um serve até 15 vezes o seu tamanho |
 | Notificações | 1 a cada 10 s; depois de 500 num dia, 1 por minuto |
 | Redis acima de 80 % da memória | contas novas fechadas; contas com menos de 24 h não escrevem |
@@ -679,7 +680,8 @@ conversas a dois; nos grupos o relay apaga-o ao fim de 24 h, ver secao 15).
 registo no Redis com TTL de 24 h (`size`, hash do token, completo/incompleto) e
 limpeza do disco de 10 em 10 minutos. Nao fica registado quem criou cada
 ficheiro. Limites: 27 MiB por ficheiro, espaco total configuravel, espaco minimo livre
-no disco (1 GiB por omissao) e bytes enviados por utilizador por dia (contador `blobquota:<user>:<dia>`, 2 dias).
+no disco (1 GiB por omissao), anexos novos por conta e por hora, e bytes enviados por conta e por dia (contagem
+so em memoria, que recomeca quando o relay reinicia).
 
 **No telemovel.** Os ficheiros ficam cifrados em `<base de dados>.anexos/`, com
 nomes derivados de `SHA-256("QT-ATT-FILE" || conversa || msg_id)`; a chave fica
@@ -1188,8 +1190,7 @@ operador: o relay guarda-a sem a conseguir ler e sem saber quem denunciou.
 - **Relay** (`SubmitReport { sealed }`): só contas registadas, até 10 por conta e por dia, até
   5 000 guardadas (as últimas 2 000 vagas ficam para contas com mais de 30 dias). De uma conta com
   menos de 7 dias, a resposta é `Ack` e nada fica guardado. Fica `{p}:report:{id}` = `[8 recebida_em ms][denúncia]` com TTL de 30 dias. O
-  contador diário `{p}:reportday:{conta}:{dia}` (TTL 2 dias) é o único sítio onde aparece quem
-  denunciou, e não diz qual denúncia.
+  limite por dia conta-se só em memória: nada no Redis diz quem denunciou.
 - **Operador:** a ferramenta autentica-se com a chave Ed25519 do operador. Só essa conta faz
   `AdminListReports { after }` (resposta `Reports { reports, more }`), `AdminDeleteReport { id }`,
   `AdminBan { user_id }`, `AdminUnban { user_id }` e `AdminListBans` (resposta `Bans`); as outras
@@ -1367,7 +1368,8 @@ continuam a fazer os mesmos pedidos ao seu relay.
 * Cópia de recuperação (desde 26/11/2026 fica em todos os relays): `BackupPut` é feito no relay da
   conta, que depois a passa aos pares com `ConferirCopia { owner, lookup, generation, at, ttl }` →
   `QueroCopia` (seguem as partes em `GuardarCopia`) ou `Feito` (o par já a tem, com o prazo acertado,
-  ou tem algo mais recente). Apagar, apagar a conta e banir: `ApagarCopia { owner, at, conta }`. `at`
+  ou tem algo mais recente). Apagar, apagar a conta e banir: `ApagarCopia { owner, at, conta }` (o par apaga
+  a cópia; a conta, só se não for dele ou se passou dele para quem pede). `at`
   é a hora da última alteração (`bkat:<conta>`): ganha a mais recente, uma cópia velha nunca passa por
   cima de uma nova nem volta depois de apagada. O que falta enviar a cada par fica numa lista
   (`bksync:<par>`, tentada quando o par liga e de 30 em 30 s). 60 s depois de arrancar e uma vez por
@@ -1445,8 +1447,8 @@ avatar por omissão com a medalha. Código: `core/src/community.rs`, `ffi/src/co
   mudanças, no máximo uma vez por semana.
 - **Relay, envios:** `CommunitySubmit { sealed }` (base64). Só contas registadas; até 3 por conta e
   por dia (`COMMUNITY_LIMIT`); até 2 000 guardados. Fica `{p}:csub:{id}` = `[8 recebido_em ms]
-  [envio]` com TTL de 30 dias, sem o ID de quem enviou (como as denúncias; o contador diário
-  `{p}:csubday:{conta}:{dia}` não diz qual envio é de quem).
+  [envio]` com TTL de 30 dias, sem o ID de quem enviou (como nas denúncias, o limite por dia
+  conta-se só em memória).
 - **Operador:** `AdminListCommunity { after }` → `CommunitySubmissions { items, more }`,
   `AdminDeleteCommunity { id }`, `AdminCommunityKeep { hashes }` (até 200; renova 8 dias às fotos
   que já lá estão) → `CommunityMissing { hashes }`, `AdminCommunityPhoto { hash, data }` (o relay

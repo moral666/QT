@@ -60,6 +60,8 @@ pub struct Stats {
     pub limited_backup: AtomicU64,
     pub limited_blob: AtomicU64,
     pub limited_community: AtomicU64,
+    /// Confirmacoes de mensagens que esta ligacao nao recebeu.
+    pub limited_ack: AtomicU64,
     /// One-time prekeys entregues com um bundle.
     pub otpks_served: AtomicU64,
     /// Escritas recusadas (envio, token, anexo) a contas sem bundle no relay.
@@ -73,6 +75,12 @@ pub struct Stats {
     pub fed_lookups: AtomicU64,
     /// Federacao: entregas que falharam porque o outro relay nao respondeu.
     pub fed_unavailable: AtomicU64,
+    /// Federacao: anexos que nao se conseguiram apagar, aqui a pedido de outro relay ou la.
+    pub fed_blob_delete_failed: AtomicU64,
+    /// Federacao: contas por verificar que ficaram para a volta seguinte por uma falha.
+    pub fed_verify_failed: AtomicU64,
+    /// Federacao: contas com mensagens por encaminhar que ficaram para a volta seguinte.
+    pub fed_forward_failed: AtomicU64,
     /// Contas novas registadas e recusadas (teto do relay ou memoria).
     pub accounts_new: AtomicU64,
     pub accounts_new_refused: AtomicU64,
@@ -131,6 +139,7 @@ pub static STATS: Stats = Stats {
     limited_backup: AtomicU64::new(0),
     limited_blob: AtomicU64::new(0),
     limited_community: AtomicU64::new(0),
+    limited_ack: AtomicU64::new(0),
     otpks_served: AtomicU64::new(0),
     not_registered: AtomicU64::new(0),
     recipient_unknown: AtomicU64::new(0),
@@ -138,6 +147,9 @@ pub static STATS: Stats = Stats {
     fed_in: AtomicU64::new(0),
     fed_lookups: AtomicU64::new(0),
     fed_unavailable: AtomicU64::new(0),
+    fed_blob_delete_failed: AtomicU64::new(0),
+    fed_verify_failed: AtomicU64::new(0),
+    fed_forward_failed: AtomicU64::new(0),
     accounts_new: AtomicU64::new(0),
     accounts_new_refused: AtomicU64::new(0),
     pow_limited: AtomicU64::new(0),
@@ -217,6 +229,10 @@ pub fn take_line(s: &Stats) -> Option<String> {
         ("limite_copias", t(&s.limited_backup)),
         ("limite_anexos", t(&s.limited_blob)),
         ("limite_comunidade", t(&s.limited_community)),
+        ("limite_confirmacoes", t(&s.limited_ack)),
+        ("fed_apagar_anexo_falhou", t(&s.fed_blob_delete_failed)),
+        ("fed_verificar_falhou", t(&s.fed_verify_failed)),
+        ("fed_encaminhar_falhou", t(&s.fed_forward_failed)),
     ];
     let active = s.active.load(Relaxed);
     if active == 0 && v.iter().all(|(_, n)| *n == 0) {

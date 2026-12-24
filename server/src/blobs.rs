@@ -17,16 +17,17 @@
 //!
 //! Privacidade: o `blob_id` e uma capacidade de 128 bits (quem o conhece pode ler
 //! e apagar). O relay NAO guarda quem criou cada ficheiro: so o hash do token de
-//! escrita. Para limitar abusos guarda, durante 2 dias, quantos bytes cada
-//! utilizador enviou por dia (`blobquota:<user>:<dia>`), sem ligacao aos ficheiros.
+//! escrita. Para limitar abusos conta, so em memoria, quantos bytes cada utilizador
+//! enviou hoje (`limits::Diarios`), sem ligacao aos ficheiros.
 
+use crate::limits::Diario;
 use crate::store::{Store, StoreError};
 use base64::Engine;
 use redis::AsyncCommands;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 use thiserror::Error;
 
 /// Bytes de ficheiro por pedido/resposta. Em base64 dentro do JSON fica com
@@ -80,16 +81,13 @@ impl BlobConfig {
 
 pub(crate) struct Blobs {
     cfg: BlobConfig,
-    /// Bytes reservados no disco (tamanho declarado de cada ficheiro).
-    /// Recalculado por `sweep_blobs`.
-    used: AtomicU64,
-    /// A parte de `used` de contas sem premium.
-    used_free: AtomicU64,
+    /// Espaco reservado no disco, ficheiro a ficheiro. `sweep_blobs` acerta-o com o disco.
+    espaco: Mutex<Espaco>,
     /// Bytes ja entregues de cada anexo (so em memoria).
     served: std::sync::Mutex<std::collections::HashMap<String, u64>>,
     /// As escritas sao curtas (40 KB); uma de cada vez evita dois pedidos a
     /// escrever no mesmo ficheiro ao mesmo tempo.
-    write_lock: tokio::sync::Mutex<()>,
+    write_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Debug, Error)]
@@ -166,15 +164,18 @@ impl Blobs {
         b.create(&cfg.dir)?;
         Ok(Self {
             cfg,
-            used: AtomicU64::new(0),
-            used_free: AtomicU64::new(0),
+            espaco: Default::default(),
             served: Default::default(),
-            write_lock: tokio::sync::Mutex::new(()),
+            write_lock: Default::default(),
         })
     }
 
     fn path(&self, id: &str) -> PathBuf {
         self.cfg.dir.join(id)
+    }
+
+    fn espaco(&self) -> std::sync::MutexGuard<'_, Espaco> {
+        self.espaco.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Conta `bytes` entregues do anexo. `false`: ja passou do limite de descargas.
@@ -193,12 +194,43 @@ impl Blobs {
     }
 }
 
-/// Subtrai sem passar abaixo de zero (ciclo compare-and-swap: igual em qualquer versao do Rust,
-/// sem o `fetch_update` que o Rust novo da como antiquado).
-fn sub_saturating(c: &AtomicU64, n: u64) {
-    let mut current = c.load(Ordering::SeqCst);
-    while let Err(actual) = c.compare_exchange_weak(current, current.saturating_sub(n), Ordering::SeqCst, Ordering::SeqCst) {
-        current = actual;
+/// Espaco reservado por cada ficheiro (tamanho declarado; `true` = conta sem premium) e as somas.
+/// Cada ficheiro entra e sai uma so vez, sempre com o trinco fechado: largar um anexo enquanto a
+/// limpeza corre nunca desacerta a conta.
+#[derive(Default)]
+struct Espaco {
+    reservas: std::collections::HashMap<String, (u64, bool)>,
+    total: u64,
+    /// A parte de `total` de contas sem premium.
+    gratis: u64,
+}
+
+impl Espaco {
+    /// `false`: nao cabe em `max` ou, sem premium, em `max_gratis` (nada fica reservado).
+    fn reservar(&mut self, id: &str, size: u64, free: bool, max: u64, max_gratis: u64) -> bool {
+        if self.total.saturating_add(size) > max || (free && self.gratis.saturating_add(size) > max_gratis) {
+            return false;
+        }
+        self.por(id, size, free);
+        true
+    }
+
+    fn por(&mut self, id: &str, size: u64, free: bool) {
+        self.largar(id);
+        self.reservas.insert(id.to_string(), (size, free));
+        self.total += size;
+        if free {
+            self.gratis += size;
+        }
+    }
+
+    fn largar(&mut self, id: &str) {
+        if let Some((size, free)) = self.reservas.remove(id) {
+            self.total -= size;
+            if free {
+                self.gratis -= size;
+            }
+        }
     }
 }
 
@@ -206,7 +238,6 @@ struct Meta {
     size: u64,
     token_hash: String,
     complete: bool,
-    free: bool,
 }
 
 impl Store {
@@ -216,7 +247,7 @@ impl Store {
 
     /// Bytes reservados para anexos neste momento.
     pub fn blobs_reserved(&self) -> u64 {
-        self.blobs.as_ref().map_or(0, |b| b.used.load(Ordering::SeqCst))
+        self.blobs.as_ref().map_or(0, |b| b.espaco().total)
     }
 
     fn blob_key(&self, id: &str) -> String {
@@ -234,7 +265,6 @@ impl Store {
             size,
             token_hash: m.get("token").cloned().unwrap_or_default(),
             complete: m.get("complete").map(|v| v == "1").unwrap_or(false),
-            free: m.get("free").map(|v| v == "1").unwrap_or(false),
         })
     }
 
@@ -252,33 +282,20 @@ impl Store {
         if free_bytes(&blobs.cfg.dir).is_some_and(|free| free < size.saturating_add(blobs.cfg.min_free_bytes)) {
             return Err(BlobError::NoSpace);
         }
-        let prev = blobs.used.fetch_add(size, Ordering::SeqCst);
-        if prev.saturating_add(size) > blobs.cfg.max_total_bytes {
-            blobs.used.fetch_sub(size, Ordering::SeqCst);
-            return Err(BlobError::NoSpace);
+        let mut conn = self.connection().await?;
+        let max_dia = if free { blobs.cfg.max_free_user_bytes_per_day } else { blobs.cfg.max_user_bytes_per_day };
+        if !self.diarios.gastar(Diario::Anexos, owner, size, max_dia) {
+            return Err(BlobError::Quota);
         }
-        if free {
-            let share = blobs.cfg.max_total_bytes / 100 * blobs.cfg.free_share_pct;
-            let prev = blobs.used_free.fetch_add(size, Ordering::SeqCst);
-            if prev.saturating_add(size) > share {
-                blobs.used_free.fetch_sub(size, Ordering::SeqCst);
-                blobs.used.fetch_sub(size, Ordering::SeqCst);
-                return Err(BlobError::NoSpace);
-            }
-        }
-        let release = |e: BlobError| {
-            blobs.used.fetch_sub(size, Ordering::SeqCst);
-            if free {
-                blobs.used_free.fetch_sub(size, Ordering::SeqCst);
-            }
-            e
-        };
-        let mut conn = self.connection().await.map_err(|e| release(e.into()))?;
-        let day = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() / 86_400).unwrap_or(0);
-        let qkey = format!("{}:blobquota:{}:{}", self.key_prefix, owner, day);
-
         let id = random_hex16();
         let token = random_hex16();
+        let path = blobs.path(&id);
+        let desfazer = |e: BlobError| {
+            apagado(&path);
+            blobs.espaco().largar(&id);
+            self.diarios.devolver(Diario::Anexos, owner, size);
+            e
+        };
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -286,15 +303,14 @@ impl Store {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        opts.open(blobs.path(&id)).map_err(|e| release(e.into()))?;
-        // Quota do dia e registo do anexo num so pedido ao Redis (antes eram quatro, um a
-        // um). Se a quota passar do limite, desfaz: devolve os bytes ao contador (DECRBY) e
-        // apaga o registo, que ninguem chegou a ver (o id e o token nao sairam daqui).
+        // O ficheiro antes da reserva: uma reserva sem ficheiro e sempre uma sobra (`sweep_blobs`).
+        opts.open(&path).map_err(|e| desfazer(e.into()))?;
+        let max_gratis = blobs.cfg.max_total_bytes / 100 * blobs.cfg.free_share_pct;
+        if !blobs.espaco().reservar(&id, size, free, blobs.cfg.max_total_bytes, max_gratis) {
+            return Err(desfazer(BlobError::NoSpace));
+        }
         let key = self.blob_key(&id);
-        let res: Result<(u64,), redis::RedisError> = redis::pipe()
-            .incr(&qkey, size)
-            .expire(&qkey, 2 * 86_400)
-            .ignore()
+        redis::pipe()
             .hset_multiple(
                 &key,
                 &[
@@ -307,22 +323,9 @@ impl Store {
             .ignore()
             .expire(&key, blobs.cfg.ttl.min(UNFINISHED_TTL).as_secs() as i64)
             .ignore()
-            .query_async(&mut conn)
-            .await;
-        match res {
-            // Erro do Redis: nao se sabe que comandos correram, por isso o contador nao e
-            // mexido (como antes, quando o EXPIRE falhava depois do INCRBY).
-            Err(e) => {
-                let _ = std::fs::remove_file(blobs.path(&id));
-                return Err(release(e.into()));
-            }
-            Ok((total,)) if total > if free { blobs.cfg.max_free_user_bytes_per_day } else { blobs.cfg.max_user_bytes_per_day } => {
-                let _: Result<(), _> = redis::pipe().decr(&qkey, size).ignore().del(&key).ignore().query_async(&mut conn).await;
-                let _ = std::fs::remove_file(blobs.path(&id));
-                return Err(release(BlobError::Quota));
-            }
-            Ok(_) => {}
-        }
+            .query_async::<_, ()>(&mut conn)
+            .await
+            .map_err(|e| desfazer(e.into()))?;
         Ok((id, token))
     }
 
@@ -345,30 +348,21 @@ impl Store {
         if end > meta.size {
             return Err(BlobError::BadSize);
         }
-        let _guard = blobs.write_lock.lock().await;
-        let path = blobs.path(id);
-        let current = match std::fs::metadata(&path) {
-            Ok(m) => m.len(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(BlobError::NotFound),
-            Err(e) => return Err(e.into()),
-        };
-        if end <= current {
-            return Ok(BlobStatus { size: meta.size, received: current, complete: current == meta.size });
-        }
-        if offset != current {
-            return Err(BlobError::BadOffset);
-        }
-        {
-            use std::io::Write;
-            let mut f = std::fs::OpenOptions::new().append(true).open(&path)?;
-            f.write_all(&data)?;
-            if end == meta.size {
-                f.sync_all()?;
-            }
-        }
+        // Fora das threads do relay: o `sync_all` de um ficheiro grande pode demorar. O trinco vai
+        // com a tarefa, que acaba mesmo que a ligacao caia a meio.
+        let trinco = blobs.write_lock.clone().lock_owned().await;
+        let (path, size) = (blobs.path(id), meta.size);
+        let (_trinco, escrita) = tokio::task::spawn_blocking(move || {
+            let r = acrescentar(&path, offset, &data, size);
+            (trinco, r)
+        })
+        .await
+        .map_err(|_| tarefa())?;
+        let (received, escreveu) = escrita?;
+        let complete = received == size;
         let mut conn = self.connection().await?;
         let key = self.blob_key(id);
-        if end == meta.size {
+        if complete && (escreveu || !meta.complete) {
             // Acabou de chegar: fica o prazo inteiro a espera de quem o descarregue.
             redis::pipe()
                 .hset(&key, "complete", "1")
@@ -377,17 +371,21 @@ impl Store {
                 .ignore()
                 .query_async::<_, ()>(&mut conn)
                 .await?;
-        } else {
+        } else if escreveu {
             conn.expire::<_, ()>(&key, blobs.cfg.ttl.min(UNFINISHED_TTL).as_secs() as i64).await?;
         }
-        Ok(BlobStatus { size: meta.size, received: end, complete: end == meta.size })
+        Ok(BlobStatus { size, received, complete })
     }
 
     /// Quantos bytes ja chegaram (para retomar um envio interrompido).
     pub async fn blob_info(&self, id: &str) -> Result<BlobStatus, BlobError> {
         let blobs = self.blobs()?;
         let meta = self.blob_meta(id).await?;
-        let received = std::fs::metadata(blobs.path(id)).map(|m| m.len()).map_err(|_| BlobError::NotFound)?;
+        let path = blobs.path(id);
+        let received = tokio::task::spawn_blocking(move || std::fs::metadata(path).map(|m| m.len()))
+            .await
+            .map_err(|_| tarefa())?
+            .map_err(|_| BlobError::NotFound)?;
         Ok(BlobStatus { size: meta.size, received, complete: meta.complete && received == meta.size })
     }
 
@@ -415,7 +413,7 @@ impl Store {
             Ok(buf)
         })
         .await
-        .map_err(|_| BlobError::Io(std::io::Error::other("tarefa")))?
+        .map_err(|_| tarefa())?
         .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { BlobError::NotFound } else { BlobError::Io(e) })?;
         Ok((meta.size, data))
     }
@@ -427,28 +425,22 @@ impl Store {
         if !is_valid_blob_id(id) {
             return Err(BlobError::BadRequest);
         }
-        let meta = match self.blob_meta(id).await {
-            Ok(m) => Some((m.size, m.free)),
-            Err(BlobError::NotFound) => None,
-            Err(e) => return Err(e),
-        };
         let mut conn = self.connection().await?;
-        let removed: u64 = conn.del(self.blob_key(id)).await?;
-        let _ = std::fs::remove_file(blobs.path(id));
+        conn.del::<_, ()>(self.blob_key(id)).await?;
         blobs.forget_served(id);
-        if let (Some((size, free)), 1) = (meta, removed) {
-            sub_saturating(&blobs.used, size);
-            if free {
-                sub_saturating(&blobs.used_free, size);
-            }
+        // O ficheiro antes do espaco: a limpeza so conta ficheiros que ainda existem.
+        if apagado(&blobs.path(id)) {
+            blobs.espaco().largar(id);
         }
         Ok(())
     }
 
     /// Limpeza periodica: apaga ficheiros expirados ou sem registo no Redis e
-    /// recalcula o espaco ocupado. Devolve (ficheiros apagados, bytes reservados).
+    /// acerta o espaco ocupado com o disco. Devolve (ficheiros apagados, bytes reservados).
     pub async fn sweep_blobs(&self) -> Result<(u64, u64), BlobError> {
         let blobs = self.blobs()?;
+        // Reservas anteriores a listagem: as que ja nao tiverem ficheiro saem no fim.
+        let antes: Vec<String> = blobs.espaco().reservas.keys().cloned().collect();
         let entries: Vec<(String, PathBuf, Duration)> = {
             let mut v = Vec::new();
             for e in std::fs::read_dir(&blobs.cfg.dir)? {
@@ -469,8 +461,6 @@ impl Store {
         };
         let mut conn = self.connection().await?;
         let mut removed = 0u64;
-        let mut used = 0u64;
-        let mut used_free = 0u64;
         let mut alive = std::collections::HashSet::new();
         for (id, path, age) in entries {
             let key = self.blob_key(&id);
@@ -478,20 +468,28 @@ impl Store {
             let too_old = age > blobs.cfg.ttl + blobs.cfg.grace;
             let orphan = size.is_none() && age >= blobs.cfg.grace;
             if too_old || orphan {
-                if remove(&path) {
+                if apagado(&path) {
                     removed += 1;
+                    blobs.espaco().largar(&id);
                 }
                 let _: u64 = conn.del(&key).await?;
             } else {
-                used += size.unwrap_or(0);
-                if free.as_deref() == Some("1") {
-                    used_free += size.unwrap_or(0);
+                if let Some(size) = size {
+                    // So falta aqui o que ja ca estava quando o relay arrancou.
+                    let mut espaco = blobs.espaco();
+                    if !espaco.reservas.contains_key(&id) && path.exists() {
+                        espaco.por(&id, size, free.as_deref() == Some("1"));
+                    }
                 }
                 alive.insert(id);
             }
         }
-        blobs.used.store(used, Ordering::SeqCst);
-        blobs.used_free.store(used_free, Ordering::SeqCst);
+        for id in antes.iter().filter(|id| !alive.contains(*id)) {
+            if !blobs.path(id).exists() {
+                blobs.espaco().largar(id);
+            }
+        }
+        let used = blobs.espaco().total;
         blobs.served.lock().unwrap_or_else(|e| e.into_inner()).retain(|id, _| alive.contains(id));
         Ok((removed, used))
     }
@@ -516,8 +514,40 @@ pub(crate) fn free_bytes(_dir: &Path) -> Option<u64> {
     None
 }
 
-fn remove(path: &Path) -> bool {
-    std::fs::remove_file(path).is_ok()
+/// Apaga o ficheiro. Verdadeiro se ja nao existe.
+fn apagado(path: &Path) -> bool {
+    match std::fs::remove_file(path) {
+        Ok(()) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+fn tarefa() -> BlobError {
+    BlobError::Io(std::io::Error::other("tarefa"))
+}
+
+/// Acrescenta `data` ao ficheiro, que tem de acabar em `offset`. Devolve quantos bytes ficaram e
+/// se escreveu alguma coisa (um bloco que ja tinha chegado nao muda nada).
+fn acrescentar(path: &Path, offset: u64, data: &[u8], size: u64) -> Result<(u64, bool), BlobError> {
+    use std::io::Write;
+    let current = match std::fs::metadata(path) {
+        Ok(m) => m.len(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(BlobError::NotFound),
+        Err(e) => return Err(e.into()),
+    };
+    let end = offset + data.len() as u64;
+    if end <= current {
+        return Ok((current, false));
+    }
+    if offset != current {
+        return Err(BlobError::BadOffset);
+    }
+    let mut f = std::fs::OpenOptions::new().append(true).open(path)?;
+    f.write_all(data)?;
+    if end == size {
+        f.sync_all()?;
+    }
+    Ok((end, true))
 }
 
 #[cfg(test)]

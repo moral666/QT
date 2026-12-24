@@ -126,6 +126,9 @@ async fn relay(nome: &str, n: u32, cfg: FedConfig, chave: Vec<u8>, ouvinte: TcpL
     let prefix = format!("copias-{}-{n}-{nome}", std::process::id());
     let mut st = Store::with_prefix("redis://127.0.0.1:6379", &prefix).unwrap();
     enable_test_backups(&mut st, &prefix);
+    let mut anexos = qt_server::BlobConfig::new(std::env::temp_dir().join(format!("qt-anexos-{prefix}")));
+    anexos.min_free_bytes = 0;
+    st.enable_blobs(anexos).unwrap();
     let store = Arc::new(st);
     cfg.validar().unwrap();
     let fed = Federacao::arrancar(cfg, store.clone(), chave, ouvinte);
@@ -344,8 +347,9 @@ async fn apagar_a_conta_apaga_nos_dois() {
     esperar_copia(&d.b, &lookup, None).await;
 }
 
-#[tokio::test]
-async fn apagar_a_conta_no_outro_relay_com_o_dela_parado() {
+/// A conta e do relay a, que esta parado; o dono apaga-a no b. Devolve o estado dela no a depois
+/// de ele voltar e a copia de la ter saido. `movida`: marca no a de que a conta passou para esse.
+async fn apagada_no_b_com_o_a_parado(movida: Option<&str>) -> Estado {
     let d = Dois::novos().await;
     let (alice, mut c) = conta(&d.a).await;
     let id = uid(&alice);
@@ -356,17 +360,47 @@ async fn apagar_a_conta_no_outro_relay_com_o_dela_parado() {
     d.cortar().await;
     let mut no_b = ligar(&d.b.url, &alice).await;
     ack(registar_em(&mut no_b, &alice).await);
+    if let Some(casa) = movida {
+        d.a.store.fed_marcar_movida(&id, casa).await.unwrap();
+    }
     ack(no_b.request(ClientMessage::DeleteAccount { user_id: id.clone() }).await.unwrap());
     d.repor().await;
     d.b.fed.copia_mudou(&id).await;
+    // A conta sai antes da copia: quando a copia ja nao esta, o pedido foi todo tratado.
     esperar_copia(&d.a, &lookup, None).await;
-    for _ in 0..100 {
-        if d.a.store.fed_estado(&id).await.unwrap() == Estado::Apagada {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("a conta continua no relay dela");
+    d.a.store.fed_estado(&id).await.unwrap()
+}
+
+#[tokio::test]
+async fn um_par_nao_apaga_uma_conta_deste_relay() {
+    assert_eq!(apagada_no_b_com_o_a_parado(None).await, Estado::Tenho, "so a copia sai");
+    assert_eq!(apagada_no_b_com_o_a_parado(Some("c")).await, Estado::Tenho, "passou para outro relay, nao para o b");
+}
+
+#[tokio::test]
+async fn um_par_apaga_a_conta_que_passou_para_ele() {
+    assert_eq!(apagada_no_b_com_o_a_parado(Some("b")).await, Estado::Apagada);
+}
+
+#[tokio::test]
+async fn falhas_com_um_par_em_baixo_ficam_contadas() {
+    use qt_server::stats::STATS;
+    let d = Dois::novos().await;
+    let dono = uid(&SigningKeyPair::generate());
+    // Um anexo do a, que o b ja sabe onde esta, e uma mensagem no b por passar ao a.
+    let (anexo, _) = d.a.store.blob_create(&dono, 10).await.unwrap();
+    assert!(d.b.fed.info_anexo(&anexo).await.is_some());
+    d.b.store.register_bundle(dono.clone(), vec![1]).await.unwrap();
+    d.b.store.enqueue(qt_server::store::Sender::Registered, dono.clone(), vec![1], vec![2; 10]).await.unwrap();
+    d.b.store.fed_marcar_movida(&dono, "a").await.unwrap();
+    d.b.store.fed_largar(&dono).await.unwrap();
+    d.cortar().await;
+    let antes = (STATS.fed_blob_delete_failed.load(Ordering::Relaxed), STATS.fed_forward_failed.load(Ordering::Relaxed));
+    d.b.fed.apagar_anexo(&anexo).await;
+    assert_eq!(d.b.fed.encaminhar_pendentes().await, 0);
+    assert!(STATS.fed_blob_delete_failed.load(Ordering::Relaxed) > antes.0);
+    assert!(STATS.fed_forward_failed.load(Ordering::Relaxed) > antes.1);
+    assert_eq!(d.b.store.peek_messages(&dono, 60_000).await.unwrap().len(), 1, "a mensagem fica para a volta seguinte");
 }
 
 #[tokio::test]

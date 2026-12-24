@@ -11,6 +11,7 @@
 //! Escolhido deliberadamente sem serde/JSON para evitar overhead e
 //! dependências extra - é só concatenação de bytes com um prefixo de tamanho.
 
+use crate::limits::Diario;
 use crate::protocol::UserId;
 use redis::AsyncCommands;
 use thiserror::Error;
@@ -34,7 +35,7 @@ pub const PUSH_TTL_SECONDS: u64 = BUNDLE_TTL_SECONDS;
 
 /// Quanto tempo o relay se lembra de que uma conta foi apagada (para recusar
 /// mensagens para ela, em vez de as guardar 30 dias sem ninguem as ir buscar).
-/// So guarda o `user_id` (a chave publica), nada mais.
+/// So guarda o `user_id` (a chave publica), nada mais, e so de contas que existiram aqui.
 pub const DELETED_TTL_SECONDS: u64 = 60 * 60 * 24 * 30;
 
 /// Denuncias (cifradas para o operador): apagadas sozinhas ao fim de 30 dias.
@@ -63,6 +64,9 @@ const ID_BLOCK: u64 = 1000;
 const PEEK_FIRST: isize = 16;
 /// ...e, se couberem todas na pagina, ate este total (o limite de sempre).
 const PEEK_MAX: isize = 100;
+/// Ate onde se procura uma mensagem confirmada por uma ligacao que nao a recebeu: a maior pagina
+/// que o relay le de uma vez (a dos envios para outro relay; a das apps e mais pequena).
+const ACK_WINDOW_BYTES: usize = 60_000;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -129,7 +133,7 @@ pub const BACKUP_TTL_SECONDS: i64 = 60 * 60 * 24 * 90;
 /// Partes de uma copia a meio do envio: 1 hora.
 const BACKUP_STAGE_TTL_SECONDS: i64 = 60 * 60;
 
-fn today() -> u64 {
+pub(crate) fn today() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 86_400).unwrap_or(0)
 }
 
@@ -163,6 +167,8 @@ pub struct Store {
     pub(crate) backups: Option<crate::backups::Backups>,
     /// Bloco de ids reservado no Redis: (proximo, fim exclusivo). Ver `ID_BLOCK`.
     ids: tokio::sync::Mutex<(u64, u64)>,
+    /// Anexos, denuncias e envios da Comunidade de cada conta hoje (so em memoria).
+    pub(crate) diarios: crate::limits::Diarios,
 }
 
 impl Store {
@@ -180,6 +186,7 @@ impl Store {
             blobs: None,
             backups: None,
             ids: tokio::sync::Mutex::new((0, 0)),
+            diarios: Default::default(),
         })
     }
 
@@ -379,43 +386,44 @@ impl Store {
         Ok(())
     }
 
-    /// Apaga tudo o que o relay guarda deste utilizador: bundle, fila de mensagens
-    /// e contagem de anexos (de hoje e de ontem; os anexos em si nao estao ligados
-    /// a quem os enviou e apagam-se sozinhos em 24 horas). Fica so a marca de conta
+    /// Apaga tudo o que o relay guarda deste utilizador: bundle, fila de mensagens, token
+    /// de notificacoes (e de quem ele e) e as contagens de hoje. Os anexos em si nao estao
+    /// ligados a quem os enviou e apagam-se sozinhos em 24 horas. Fica so a marca de conta
     /// apagada, durante `DELETED_TTL_SECONDS`.
-    pub async fn delete_account(&self, user_id: &str) -> Result<(), StoreError> {
+    /// Falso: nao havia nada desta conta neste relay, e nada fica gravado.
+    pub async fn delete_account(&self, user_id: &str) -> Result<bool, StoreError> {
         let mut conn = self.connection().await?;
         let p = &self.key_prefix;
-        let day = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() / 86_400)
-            .unwrap_or(0);
-        redis::pipe()
-            .del(format!("{p}:bundle:{user_id}"))
-            .ignore()
-            .del(format!("{p}:otpk:{user_id}"))
-            .ignore()
-            .del(format!("{p}:queue:{user_id}"))
-            .ignore()
-            .del(self.queue_bytes_key(user_id))
-            .ignore()
-            .del(self.age_key(user_id))
-            .ignore()
-            .del(self.never_read_key(user_id))
-            .ignore()
-            .del(format!("{p}:push:{user_id}"))
-            .ignore()
-            .del(format!("{p}:blobquota:{user_id}:{day}"))
-            .ignore()
-            .del(format!("{p}:blobquota:{user_id}:{}", day.saturating_sub(1)))
-            .ignore()
-            .set(self.deleted_key(user_id), 1u8)
+        let keys = [
+            format!("{p}:bundle:{user_id}"),
+            format!("{p}:otpk:{user_id}"),
+            format!("{p}:queue:{user_id}"),
+            self.queue_bytes_key(user_id),
+            self.age_key(user_id),
+            self.never_read_key(user_id),
+            format!("{p}:push:{user_id}"),
+        ];
+        let mut check = redis::pipe();
+        for k in &keys {
+            check.exists(k);
+        }
+        let found: Vec<bool> = check.query_async(&mut conn).await?;
+        self.diarios.esquecer(user_id);
+        if !found.contains(&true) {
+            return Ok(false);
+        }
+        self.set_push_token(user_id, None).await?;
+        let mut pipe = redis::pipe();
+        for k in &keys {
+            pipe.del(k).ignore();
+        }
+        pipe.set(self.deleted_key(user_id), 1u8)
             .ignore()
             .expire(self.deleted_key(user_id), DELETED_TTL_SECONDS as i64)
             .ignore()
             .query_async::<_, ()>(&mut conn)
             .await?;
-        Ok(())
+        Ok(true)
     }
 
     /// Chave "de quem e este token" (o token so aparece como SHA-256).
@@ -534,13 +542,14 @@ impl Store {
     }
 
     /// Como `enqueue`. `new_sender`: conta com menos de 7 dias, que nao usa a parte final da fila
-    /// (fica para quem ja escrevia antes).
+    /// (fica para quem ja escrevia antes). Nao fica com o conteudo: se a conta nao estiver neste
+    /// relay, quem chama ainda o tem para o passar a outro, sem copias.
     pub async fn enqueue_seats(
         &self,
         from: Sender<'_>,
-        to: UserId,
-        sealed_from: Vec<u8>,
-        ciphertext: Vec<u8>,
+        to: &str,
+        sealed_from: &[u8],
+        ciphertext: &[u8],
         new_sender: bool,
     ) -> Result<u64, StoreError> {
         self.enqueue_inner(from, to, sealed_from, ciphertext, new_sender).await
@@ -549,7 +558,7 @@ impl Store {
     /// Mensagem vinda de outro relay da federacao (`federation.rs`): quem envia esta registado
     /// LA (o outro relay ja verificou e aplicou os limites dele); aqui so o destinatario conta.
     pub async fn enqueue_from_peer(&self, to: UserId, sealed_from: Vec<u8>, ciphertext: Vec<u8>, new_sender: bool) -> Result<u64, StoreError> {
-        self.enqueue_inner(Sender::Peer, to, sealed_from, ciphertext, new_sender).await
+        self.enqueue_inner(Sender::Peer, &to, &sealed_from, &ciphertext, new_sender).await
     }
 
     /// Poe a mensagem na fila numa so ida ao Redis: as verificacoes (conta apagada,
@@ -571,23 +580,22 @@ impl Store {
         sealed_from: Vec<u8>,
         ciphertext: Vec<u8>,
     ) -> Result<u64, StoreError> {
-        self.enqueue_inner(from, to, sealed_from, ciphertext, false).await
+        self.enqueue_inner(from, &to, &sealed_from, &ciphertext, false).await
     }
 
     async fn enqueue_inner(
         &self,
         from: Sender<'_>,
-        to: UserId,
-        sealed_from: Vec<u8>,
-        ciphertext: Vec<u8>,
+        to: &str,
+        sealed_from: &[u8],
+        ciphertext: &[u8],
         new_sender: bool,
     ) -> Result<u64, StoreError> {
         let mut conn = self.connection().await?;
         let key = format!("{}:queue:{}", self.key_prefix, to);
         let id = self.next_id(&mut conn).await?;
-        let entry = encode_entry(id, &sealed_from, &ciphertext);
-        drop((sealed_from, ciphertext));
-        let bytes_key = self.queue_bytes_key(&to);
+        let entry = encode_entry(id, sealed_from, ciphertext);
+        let bytes_key = self.queue_bytes_key(to);
         let entry_len = entry.len() as i64;
         let (max_msgs, max_bytes) = if new_sender {
             (MAX_QUEUED_MESSAGES_PER_USER as i64 * NEW_SENDER_QUEUE_PCT / 100, MAX_QUEUED_BYTES_PER_USER * NEW_SENDER_QUEUE_PCT / 100)
@@ -596,13 +604,13 @@ impl Store {
         };
 
         let mut pipe = redis::pipe();
-        pipe.llen(&key).exists(self.deleted_key(&to)).exists(self.bundle_key(&to)).ttl(&key);
+        pipe.llen(&key).exists(self.deleted_key(to)).exists(self.bundle_key(to)).ttl(&key);
         if let Sender::Check(f) = from {
             pipe.exists(self.bundle_key(f));
         }
         pipe.rpush(&key, &entry).expire(&key, QUEUE_TTL_SECONDS).ignore();
         pipe.incr(&bytes_key, entry_len).expire(&bytes_key, QUEUE_TTL_SECONDS).ignore();
-        pipe.exists(self.never_read_key(&to));
+        pipe.exists(self.never_read_key(to));
         let v: Vec<redis::Value> = pipe.query_async(&mut conn).await?;
         let at = |i: usize| v.get(i).ok_or_else(|| redis::RedisError::from((redis::ErrorKind::TypeError, "resposta curta")));
         let len_before: usize = redis::from_redis_value(at(0)?)?;
@@ -721,7 +729,9 @@ impl Store {
     /// O cliente confirma o que acabou de ler, que esta no INICIO da fila: le so
     /// essas entradas (antes lia a fila inteira a cada confirmacao, o que ficava
     /// mais lento quanto maior a fila) e apaga-as todas num so pedido ao Redis.
-    /// So se alguma nao estiver no inicio e que procura no resto da fila.
+    /// So se alguma nao estiver logo no inicio e que procura no que cabe numa pagina
+    /// (`ACK_WINDOW_BYTES`), e nunca na fila inteira: o que ja foi entregue esta sempre ai,
+    /// porque a fila so perde mensagens do inicio. Um id desconhecido e ignorado.
     /// LREM apaga a entrada exata: duas confirmacoes ao mesmo tempo (ex.: uma
     /// ligacao antiga e a nova) nunca apagam mensagens por confirmar.
     pub async fn ack_messages(&self, user_id: &str, ids: &[u64]) -> Result<usize, StoreError> {
@@ -800,20 +810,15 @@ impl Store {
                 }
             }
         }
-        // A fila tem mais entradas para la das que lemos: procura as que faltam.
+        // A fila tem mais entradas para la das que lemos: procura as que faltam, so ate onde uma
+        // entrega chega.
         if !wanted.is_empty() && scanned == first {
-            let rest: Vec<Vec<u8>> = conn.lrange(&key, scanned as isize, -1).await?;
-            for raw in rest {
-                if wanted.is_empty() {
-                    break;
-                }
-                if let Some(m) = decode_entry(&raw) {
-                    if wanted.remove(&m.id) {
-                        freed += raw.len() as i64;
-                        pipe.lrem(&key, 1, raw);
-                        pending += 1;
-                        order.push(m.id);
-                    }
+            for (m, raw) in self.peek_messages_raw(user_id, ACK_WINDOW_BYTES).await? {
+                if wanted.remove(&m.id) {
+                    freed += raw.len() as i64;
+                    pipe.lrem(&key, 1, raw);
+                    pending += 1;
+                    order.push(m.id);
                 }
             }
         }
@@ -833,8 +838,6 @@ impl Store {
 //   {p}:csub:{id}               [8 recebido_em ms BE][envio selado], TTL 30 dias
 //   {p}:csubs                   lista dos ids (os que expiraram saem ao listar)
 //   {p}:csub_seq                contador dos ids
-//   {p}:csubday:{conta}:{dia}   envios de hoje desta conta (TTL 2 dias). Como nas denuncias,
-//                               e o unico sitio com a conta, e nao diz qual envio e dela.
 //   {p}:cver                    numero da lista atual, TTL 8 dias
 //   {p}:cindex                  indice cifrado, TTL 8 dias
 //   {p}:cphoto:{hash}           foto cifrada, TTL 8 dias (renovado em cada lista que a usa;
@@ -844,17 +847,11 @@ impl Store {
     pub async fn submit_community(&self, sender: &str, sealed: Vec<u8>, old_account: bool) -> Result<u64, StoreError> {
         let mut conn = self.connection().await?;
         let p = &self.key_prefix;
-        let day_key = format!("{p}:csubday:{sender}:{}", today());
-        let (count, stored): (u64, usize) = redis::pipe()
-            .incr(&day_key, 1u64)
-            .expire(&day_key, 2 * 86_400)
-            .ignore()
-            .llen(format!("{p}:csubs"))
-            .query_async(&mut conn)
-            .await?;
-        if count > MAX_COMMUNITY_SUBMITS_PER_DAY {
+        // Quem enviou so se conta em memoria (`limits::Diarios`): nada no Redis liga a conta ao envio.
+        if !self.diarios.gastar(Diario::Comunidade, sender, 1, MAX_COMMUNITY_SUBMITS_PER_DAY) {
             return Err(StoreError::CommunityLimit);
         }
+        let stored: usize = conn.llen(format!("{p}:csubs")).await?;
         if stored >= if old_account { MAX_COMMUNITY_STORED } else { MAX_COMMUNITY_STORED - RESERVED_COMMUNITY } {
             return Err(StoreError::CommunityFull);
         }
@@ -996,8 +993,6 @@ impl Store {
 //   {p}:report:{id}            [8 recebida_em ms BE][denuncia cifrada], TTL 30 dias
 //   {p}:reports                lista dos ids (os que expiraram saem ao listar)
 //   {p}:report_seq             contador dos ids
-//   {p}:reportday:{conta}:{dia} denuncias feitas hoje por esta conta (TTL 2 dias). E o
-//                              unico sitio onde aparece quem denuncia, e nao diz qual.
 //   {p}:ban:{conta}            conta banida (sem TTL)
 //   {p}:bans                   lista das contas banidas
 impl Store {
@@ -1005,17 +1000,11 @@ impl Store {
     pub async fn submit_report(&self, reporter: &str, sealed: Vec<u8>, old_account: bool) -> Result<u64, StoreError> {
         let mut conn = self.connection().await?;
         let p = &self.key_prefix;
-        let day_key = format!("{p}:reportday:{reporter}:{}", today());
-        let (count, stored): (u64, usize) = redis::pipe()
-            .incr(&day_key, 1u64)
-            .expire(&day_key, 2 * 86_400)
-            .ignore()
-            .llen(format!("{p}:reports"))
-            .query_async(&mut conn)
-            .await?;
-        if count > MAX_REPORTS_PER_DAY {
+        // Quem denuncia so se conta em memoria (`limits::Diarios`): nada no Redis o liga a denuncia.
+        if !self.diarios.gastar(Diario::Denuncias, reporter, 1, MAX_REPORTS_PER_DAY) {
             return Err(StoreError::ReportLimit);
         }
+        let stored: usize = conn.llen(format!("{p}:reports")).await?;
         if stored >= if old_account { MAX_REPORTS_STORED } else { MAX_REPORTS_STORED - RESERVED_REPORTS } {
             return Err(StoreError::ReportsFull);
         }
@@ -1366,10 +1355,16 @@ impl Store {
     }
 
     /// Apaga a copia desta conta (pedido da app, conta apagada ou banida).
-    pub async fn delete_backup(&self, owner: &str) -> Result<(), StoreError> {
+    /// Falso: nao havia copia, e nada fica gravado.
+    pub async fn delete_backup(&self, owner: &str) -> Result<bool, StoreError> {
+        let mut conn = self.connection().await?;
+        if !conn.exists::<_, bool>(format!("{}:bkof:{owner}", self.key_prefix)).await? {
+            return Ok(false);
+        }
         // Fica a marca de apagada, para os outros relays a apagarem tambem.
         self.bk_bump(owner, BACKUP_TTL_SECONDS).await?;
-        self.delete_backup_files(owner).await
+        self.delete_backup_files(owner).await?;
+        Ok(true)
     }
 
     pub(crate) async fn delete_backup_files(&self, owner: &str) -> Result<(), StoreError> {
