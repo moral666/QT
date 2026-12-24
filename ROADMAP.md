@@ -76,6 +76,9 @@ está feito; este ficheiro mostra o que vem a seguir.
   voltar, a conta regressa e as mensagens que chegaram entretanto vão atrás.
 - **Religar quando a rede muda** (1.1.2, 02/12/2026): ao passar de Wi-Fi para dados móveis, ou
   quando a rede volta, a app liga-se logo outra vez ao relay e retoma o que ficou por enviar.
+- **Convites de grupo e bloqueio nas chamadas** (1.2.0, 24/12/2026): quem saiu de um grupo só volta
+  se aceitar o convite, a app confirma o ID de cada pessoa antes de enviar, e, com o bloqueio da app
+  ativo, durante uma chamada só se veem os controlos dela.
 
 ## A seguir: tornar isto usável no dia a dia
 

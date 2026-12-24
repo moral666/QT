@@ -1,6 +1,6 @@
 # SEALER para Android (Kotlin / Jetpack Compose)
 
-**Versão 1.1.2, em acesso antecipado.** A 1.1.2 foi testada a 02/12/2026 com versões anteriores, sem erros. A 0.9.16 foi testada a 20/10/2026 com a app iPhone 0.9.15, sem erros (ver `docs/field-tests.md`); a 0.9.22 foi testada a 22/10/2026 (bloqueio da app, apps recentes e recuperação da conta); a 0.9.31 a 23/10/2026 (pedidos dos testadores e as dez línguas), sem erros.
+**Versão 1.2.0, em acesso antecipado.** A 1.2.0 foi testada a 24/12/2026 (mensagens, mensagens de voz, ficheiros e chamadas) e a 1.1.2 a 02/12/2026 com versões anteriores, sem erros. A 0.9.16 foi testada a 20/10/2026 com a app iPhone 0.9.15, sem erros (ver `docs/field-tests.md`); a 0.9.22 foi testada a 22/10/2026 (bloqueio da app, apps recentes e recuperação da conta); a 0.9.31 a 23/10/2026 (pedidos dos testadores e as dez línguas), sem erros.
 Toda a criptografia está no Rust (`libqt_ffi.so`); o Kotlin só move bytes e desenha ecrãs.
 No telemóvel a app chama-se **SEALER**. O identificador na Play Store é `sealer.app` (desde a 0.9.0; antes `pt.qt.app`); o código Kotlin continua no pacote `pt.qt.app`.
 

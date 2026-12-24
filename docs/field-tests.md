@@ -10,6 +10,13 @@ uso real**. A resistência a um atacante está descrita à parte, em
 
 ---
 
+## 24 de dezembro de 2026: Android 1.2.0 (núcleo novo)
+
+Testado pelo Nuno, com a app *release*: mensagens, mensagens de voz, ficheiros e chamadas, **sem
+erros**. A 1.2.0 do iPhone não entrou neste teste.
+
+---
+
 ## 2 de dezembro de 2026: Android 1.1.2 (religar quando a rede muda)
 
 Testado pelo Nuno, com a app *release*, a falar com telemóveis em versões anteriores. Todas as

@@ -23,8 +23,8 @@ x86_64 (<https://rustsec.org/advisories/RUSTSEC-2026-0620>).
 
 ## Já corrigido
 
-- **`snow`** (RUSTSEC-2026-0626): passou à 0.9.7 em 11 de dezembro. A app 1.1.2 e os relays já
-  instalados foram compilados com a 0.9.6; a correção chega na próxima atualização. O risco é baixo:
+- **`snow`** (RUSTSEC-2026-0626): passou à 0.9.7 em 11 de dezembro. A app 1.2.0 e os relays
+  atualizados a 24 de dezembro já a têm; as apps até à 1.1.2 ainda levam a 0.9.6. O risco é baixo:
   o código larga a sessão ao primeiro erro do handshake, e o formato na rede é o mesmo.
 - **`tokio`, `rustix` e `libsqlite3-sys`** (avisos de 14 de novembro): corrigidos. O SQLCipher
   embutido (4.20, com SQLite 3.54.1) já traz a correção do RUSTSEC-2026-0459.
