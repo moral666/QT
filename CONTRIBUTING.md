@@ -51,7 +51,7 @@ sudo apt install redis-server libsqlcipher-dev cmake
 redis-server --daemonize yes
 cargo test --workspace                          # tudo (precisa do Redis)
 cargo test -p qt_core --features pq             # só o núcleo criptográfico
-cargo clippy --workspace --all-targets -- -D warnings
+./scripts/clippy.sh                             # o mesmo que o CI corre (--fix corrige sozinho)
 ```
 
 A verificação de vulnerabilidades em dependências (`cargo audit`) corre à
@@ -60,6 +60,6 @@ parte, todos os dias, em `.github/workflows/dependencias.yml`.
 ## Antes de cada commit
 
 - [ ] `cargo test --workspace` passa
-- [ ] `cargo clippy` sem avisos
+- [ ] `./scripts/clippy.sh` passa
 - [ ] Se mexeu em `core/`, os testes foram acrescentados ou atualizados
 - [ ] A mensagem do commit explica o *porquê*, não só o *quê*

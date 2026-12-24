@@ -18,10 +18,40 @@ on:
       - "docs/**"
       - "**.md"
 
+permissions:
+  contents: read
+
+env:
+  # Sem informacao de debug: compila mais depressa e a cache fica mais pequena.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
 jobs:
+  # A parte dos testes: corre ao mesmo tempo e diz logo se ha alguma coisa.
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar toolchain Rust
+        uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          components: clippy
+
+      # Guarda as dependencias ja compiladas. So o main grava; os pull requests aproveitam.
+      - name: Cache do Rust
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: scripts/clippy.sh (o mesmo que se corre no PC)
+        run: ./scripts/clippy.sh
+
   test-workspace:
     name: Testar workspace (core + transport + server + demo)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     services:
       redis:
         image: redis
@@ -35,23 +65,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Versao fixa em todos os workflows: um Rust novo traz regras novas do clippy e punha o
-      # CI vermelho sem ninguem ter mexido no codigo. Subir de versao e uma mudanca a parte.
+      # Versao fixa em todos os workflows. Subir de versao e uma mudanca a parte.
       - name: Instalar toolchain Rust
         uses: dtolnay/rust-toolchain@1.100.0
+
+      # Guarda as dependencias ja compiladas. So o main grava; os pull requests aproveitam.
+      - name: Cache do Rust
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          components: clippy
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # O SQLCipher (crate storage) é compilado a partir do código-fonte, como nas apps
       # (feature bundled-sqlcipher). Antes instalava-se o libsqlcipher-dev com o apt, e o CI
       # falhava sempre que as máquinas do GitHub não chegavam aos servidores do Ubuntu.
 
       - name: cargo test --workspace (sem PQXDH)
-        run: cargo test --workspace --features qt_storage/bundled-sqlcipher --verbose
+        # Sem parar na primeira falha: uma corrida mostra todas.
+        run: cargo test --workspace --no-fail-fast --features qt_storage/bundled-sqlcipher
 
       - name: cargo test (core com PQXDH, exige Rust 1.81+)
         working-directory: core
-        run: cargo test --features pq --verbose
+        run: cargo test --no-fail-fast --features pq
 
       - name: Gerar e testar bindings FFI (Python)
         # Os testes Python usam a API antiga (bytes de chaves na FFI), que so
@@ -64,9 +98,6 @@ jobs:
           cp target/debug/libqt_ffi.so ffi/bindings/
           python3 ffi/tests/test_ffi_bindings.py
           python3 ffi/tests/test_noise_session.py
-
-      - name: cargo clippy (lint estrito)
-        run: cargo clippy --workspace --all-targets --features qt_storage/bundled-sqlcipher -- -D warnings
 
   # TODO: adicionar jobs de build reprodutível (Nix) e build Android/iOS
   # quando essas camadas existirem.

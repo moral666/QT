@@ -22,6 +22,9 @@ on:
       - "ffi/**"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   ios:
     name: Compilar (sem assinar)
@@ -34,6 +37,12 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: aarch64-apple-ios
+
+      # Guarda as dependencias ja compiladas. So o main grava; os pull requests aproveitam.
+      - name: Cache do Rust
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: XcodeGen e cmake
         run: |
