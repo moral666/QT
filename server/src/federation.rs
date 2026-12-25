@@ -2,7 +2,7 @@
 //!
 //! So relays da lista `/etc/qt/federacao.json` (escrita pelo operador) falam entre si.
 //! O ID das contas nao muda (a chave Ed25519): cada relay pergunta aos outros onde esta
-//! uma conta e guarda a resposta EM MEMORIA (nunca no Redis, que vai para as copias).
+//! uma conta e guarda a resposta EM MEMORIA (nunca no disco, que vai para as copias).
 //! Uma conta so existe num relay: ao registar uma conta nova, o relay reserva-a nos outros.
 //!
 //! Ligacao: `wss://<par>/fed` (HAProxy, so dos IPs dos pares) -> `127.0.0.1:9446`. Noise_XX
@@ -159,7 +159,7 @@ impl FedConfig {
 /// Resposta a um pedido que este relay nao conhece (o par e mais recente).
 const PEDIDO_DESCONHECIDO: &str = "pedido desconhecido";
 
-/// O que um relay sabe de uma conta (so do seu proprio Redis).
+/// O que um relay sabe de uma conta (so da sua propria base).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Estado {
     Tenho,
@@ -654,7 +654,7 @@ impl Federacao {
 
     // ----- Descoberta -----
 
-    /// Onde esta esta conta: primeiro o Redis local, depois a cache, depois os pares.
+    /// Onde esta esta conta: primeiro a base deste relay, depois a cache, depois os pares.
     pub async fn onde_esta(&self, id: &str) -> Onde {
         self.onde_estao(&[id.to_string()]).await.pop().unwrap_or(Onde::Incerto)
     }
@@ -1419,7 +1419,10 @@ impl Federacao {
                 match self.store.get_bundle(&id).await {
                     Ok(Some(bundle)) => {
                         let otpk = if crate::limits::allow_per_hour(crate::limits::Limited::Otpk, &id, OTPKS_POR_HORA) {
-                            self.store.pop_one_time_prekey(&id).await.ok().flatten()
+                            match self.store.pop_one_time_prekey(&id).await {
+                                Ok(k) => k,
+                                Err(_) => return Resposta::Erro { motivo: "erro interno".into() },
+                            }
                         } else {
                             None
                         };

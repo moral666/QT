@@ -15,8 +15,8 @@
 # Com varios nomes, o primeiro e o principal (o que as apps novas usam) e todos tem
 # certificado. Os nomes ficam em /etc/qt/domains: sem argumentos, o script volta a usa-los.
 #
-# Pode ser corrido de novo (atualiza o codigo e recompila); a password do Redis
-# e a chave Noise do relay sao mantidas.
+# Pode ser corrido de novo (atualiza o codigo e recompila); a password do Redis, a chave Noise
+# do relay e a chave das contas (/etc/qt/contas-chave) sao mantidas.
 #
 # Antes: Security Group com entrada so em 22 (o teu IP), 80 e 443 TCP, e 443 UDP (chamadas).
 # Nunca 6379/9443/9445/9446.
@@ -30,6 +30,10 @@ SRC=/opt/qt-src
 # A mesma versao do CI (.github/workflows): o que corre no relay e o que foi testado.
 RUST=1.100.0
 ENV_FILE=/etc/qt/relay.env
+# Contas e mensagens a espera, no disco, e a chave delas (docs/deploy-wss.md).
+DADOS=/var/lib/qt/dados
+CHAVE=/etc/qt/contas-chave
+ESTE=$(sha256sum "$0" 2>/dev/null | cut -d' ' -f1 || true)
 
 [ "$(id -u)" -eq 0 ] || { echo "Corre com sudo."; exit 1; }
 log() { printf '\n\033[1;34m>>> %s\033[0m\n' "$*"; }
@@ -53,7 +57,8 @@ log "Nomes publicos do relay: $DOMAINS (principal: $DOMAIN)"
 log "A instalar pacotes (Redis, HAProxy, certbot, ferramentas de compilacao)"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
-apt-get install -y -q build-essential pkg-config git curl ca-certificates redis-server haproxy certbot python3 socat
+# perl: para compilar o OpenSSL do SQLCipher (as contas no disco).
+apt-get install -y -q build-essential perl pkg-config git curl ca-certificates redis-server haproxy certbot python3 socat
 
 # ---------- 1b. Servicos que nao fazem falta num relay (memoria e CPU) ----------
 # Desligados a mao a 18/10/2026; aqui ficam para cada EC2 nova vir igual.
@@ -131,19 +136,58 @@ if [ -d "$SRC/.git" ]; then
 else
   git clone --depth 1 --branch "$BRANCH" "$REPO" "$SRC"
 fi
+# O codigo novo pode trazer este script mudado: continua-se com o dele, para instalar tudo da
+# mesma versao.
+if [ "$(sha256sum "$SRC/deploy/aws/setup-ec2.sh" | cut -d' ' -f1)" != "$ESTE" ]; then
+  log "O script mudou com o codigo novo: a continuar com o novo"
+  exec bash "$SRC/deploy/aws/setup-ec2.sh" "$@"
+fi
 
-log "A compilar o relay (release; pode demorar 5-15 min numa instancia pequena)"
+log "A compilar o relay (release; pode demorar 5-25 min numa instancia pequena, mais da primeira vez)"
 # --locked: exatamente as versoes do Cargo.lock, as que o CI testou.
 cargo "+$RUST" build --release --locked --manifest-path "$SRC/Cargo.toml" -p qt_server --bin relay_server --bin call_relay
 
-# ---------- 4. Utilizador e binario ----------
+# ---------- 4. Utilizador, chave das contas e binario ----------
 id qt >/dev/null 2>&1 || useradd --system --home /var/lib/qt --shell /usr/sbin/nologin qt
 install -d -o qt -g qt -m 700 /var/lib/qt
+# Contas e mensagens a espera (SQLCipher).
+install -d -o qt -g qt -m 700 "$DADOS"
 # Copias de recuperacao (cifradas pelas apps).
 install -d -o qt -g qt -m 700 /var/lib/qt/copias
 # Estado publico (tempo medio de entrega), servido em /estado.json: so este ficheiro, nada mais.
 install -d -o qt -g qt -m 755 /var/lib/qt-estado
 install -d -o root -g qt -m 750 /etc/qt
+# A chave das contas cria-se uma so vez, antes de haver contas no disco. So o root a le; o systemd
+# entrega-a ao relay (qt-relay.service). Se faltar com contas ja gravadas, outra nao as abria.
+if [ ! -e "$CHAVE" ]; then
+  for F in contas.db filas.db base-criada; do
+    [ ! -e "$DADOS/$F" ] || { echo "Ha contas em $DADOS mas falta a chave delas, $CHAVE. Repoe a copia da chave que guardaste fora do relay (docs/deploy-wss.md). Nada mudou no relay."; exit 1; }
+  done
+  log "A criar a chave das contas ($CHAVE)"
+  ( umask 377; head -c 32 /dev/urandom > "$CHAVE.novo" )
+  sync "$CHAVE.novo"
+  mv "$CHAVE.novo" "$CHAVE"
+  sync /etc/qt
+fi
+chown root:root "$CHAVE"
+chmod 400 "$CHAVE"
+[ "$(stat -c %s "$CHAVE")" = 32 ] || { echo "$CHAVE devia ter 32 bytes. Repoe a copia da chave que guardaste fora do relay (docs/deploy-wss.md). Nada mudou no relay."; exit 1; }
+
+# O relay para aqui e volta a arrancar no fim da seccao 6: so com o programa, o servico, o Redis e o
+# relay.env da mesma versao. Se o script falhar pelo meio, arranca na mesma, com o que houver.
+arrancar_relay() {
+  systemctl reset-failed qt-relay 2>/dev/null || true
+  systemctl start qt-relay
+}
+cp "$SRC/deploy/systemd/qt-relay.service" /etc/systemd/system/qt-relay.service
+systemctl daemon-reload
+trap arrancar_relay EXIT
+systemctl stop qt-relay
+# O ultimo programa que tinha as contas no Redis fica em qt-relay.redis, para o
+# `base.sh voltar-ao-redis`.
+if [ -f /usr/local/bin/qt-relay ] && ! grep -qa voltar-ao-redis /usr/local/bin/qt-relay; then
+  cp -p /usr/local/bin/qt-relay /usr/local/bin/qt-relay.redis
+fi
 # O programa que estava a correr fica em *.anterior, para voltar atras sem compilar (ver
 # docs/deploy-wss.md). Correr o script outra vez com o mesmo codigo nao o substitui.
 instalar() {
@@ -155,6 +199,11 @@ instalar() {
 }
 instalar "$SRC/target/release/relay_server" /usr/local/bin/qt-relay
 instalar "$SRC/target/release/call_relay" /usr/local/bin/qt-call-relay
+# Um programa que tem as contas no Redis nunca fica em qt-relay.anterior: posto a correr sem o
+# `base.sh voltar-ao-redis`, arrancava sem conta nenhuma.
+if [ -f /usr/local/bin/qt-relay.anterior ] && ! grep -qa voltar-ao-redis /usr/local/bin/qt-relay.anterior; then
+  rm -f /usr/local/bin/qt-relay.anterior
+fi
 
 # ---------- 5. Redis: so localhost + ACL ----------
 log "A configurar o Redis (so 127.0.0.1, utilizador com ACL minima)"
@@ -207,6 +256,8 @@ V_BLOB_DAILY=$(env_val RELAY_BLOB_USER_DAILY_MB 1024)
 V_BLOB_FREE=$(env_val RELAY_BLOB_MIN_FREE_MB 1024)
 V_BLOB_FREE_DAILY=$(env_val RELAY_BLOB_FREE_DAILY_MB 20)
 V_BACKUP_FREE=$(env_val RELAY_BACKUP_MIN_FREE_MB 2048)
+V_QUEUE_TOTAL=$(env_val RELAY_QUEUE_MAX_TOTAL_MB 1024)
+V_DB_FREE=$(env_val RELAY_DB_MIN_FREE_MB 2048)
 V_NEW_ACCOUNTS=$(env_val RELAY_NEW_ACCOUNTS_PER_MIN 30)
 V_UNREGISTERED=$(env_val RELAY_MAX_UNREGISTERED 2000)
 umask 027
@@ -224,6 +275,10 @@ RELAY_BLOB_MIN_FREE_MB=$V_BLOB_FREE
 RELAY_BLOB_FREE_DAILY_MB=$V_BLOB_FREE_DAILY
 # Copias de recuperacao em /var/lib/qt/copias: abaixo deste espaco livre nao se gravam copias novas.
 RELAY_BACKUP_MIN_FREE_MB=$V_BACKUP_FREE
+# Contas e mensagens a espera em /var/lib/qt/dados: todas as filas juntas, e o espaco livre abaixo
+# do qual nao se aceitam contas novas (quem ja tem conta continua).
+RELAY_QUEUE_MAX_TOTAL_MB=$V_QUEUE_TOTAL
+RELAY_DB_MIN_FREE_MB=$V_DB_FREE
 # Contas novas por minuto neste relay (rajada de 300). Acima disto as apps passam ao relay seguinte.
 RELAY_NEW_ACCOUNTS_PER_MIN=$V_NEW_ACCOUNTS
 # Ligacoes autenticadas de quem ainda nao tem conta aqui.
@@ -314,10 +369,10 @@ else
 fi
 chown root:qt "$ENV_FILE"
 chmod 640 "$ENV_FILE"
-cp "$SRC/deploy/systemd/qt-relay.service" /etc/systemd/system/qt-relay.service
 systemctl daemon-reload
 systemctl enable qt-relay >/dev/null 2>&1
-systemctl restart qt-relay
+arrancar_relay
+trap - EXIT
 
 # Relay das chamadas: processo a parte (UDP publico, sem acesso as contas nem ao Redis). Usa a
 # chave Noise que o qt-relay criou no primeiro arranque; espera por ela.
@@ -559,7 +614,7 @@ systemctl restart haproxy
 log "Verificacao"
 sleep 3
 systemctl is-active --quiet redis-server && echo "  Redis: ativo"   || { echo "  Redis: FALHOU (journalctl -u redis-server)"; exit 1; }
-systemctl is-active --quiet qt-relay     && echo "  Relay: ativo"   || { echo "  Relay: FALHOU (journalctl -u qt-relay)"; exit 1; }
+bash "$SRC/deploy/aws/base.sh" esperar && echo "  Relay: ativo" || { echo "  Relay: FALHOU"; exit 1; }
 systemctl is-active --quiet haproxy      && echo "  HAProxy: ativo" || { echo "  HAProxy: FALHOU (journalctl -u haproxy)"; exit 1; }
 systemctl is-active --quiet qt-estado    && echo "  Estado: ativo"  || echo "  Estado: FALHOU (journalctl -u qt-estado); o resto funciona"
 systemctl is-active --quiet qt-call-relay && echo "  Chamadas: ativo" || echo "  Chamadas: FALHOU (journalctl -u qt-call-relay); as mensagens funcionam"
@@ -602,6 +657,9 @@ cat <<EOF
 
  Na app (URL do relay):   wss://$DOMAIN
  Chave publica (pinning): ${PIN:-<ver: sudo journalctl -u qt-relay | grep pinning>}
+
+ Chave das contas: $CHAVE. Guarda uma copia fora do relay: sem ela, as contas
+ nao se conseguem ler (docs/deploy-wss.md).
 
  Certificado TLS: $( [ "$CERT_OK" = yes ] && echo "OK" || echo "ainda nao - confirma que as portas 80 e 443 estao abertas no Security Group e ve: sudo journalctl -u haproxy" )
 

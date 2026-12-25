@@ -4,8 +4,9 @@
 #
 # Processo a parte do relay das mensagens: precisa de receber UDP da Internet (o
 # qt-relay so fala com localhost), mas nao tem acesso as contas: nao le /etc/qt/relay.env
-# (onde esta a password do Redis das contas) nem fala com o Redis. So le a chave Noise do relay
-# (a do pin, para abrir os pedidos de entrada nas salas). Nada em disco, sem registos com IPs.
+# (onde esta a password do Redis) nem a base das contas, e nao fala com o Redis. So le a chave
+# Noise do relay (a do pin, para abrir os pedidos de entrada nas salas). Nada em disco, sem
+# registos com IPs.
 
 [Unit]
 Description=QT relay das chamadas, so voz (UDP 443, salas anonimas)
@@ -42,7 +43,7 @@ PrivateDevices=yes
 ProtectSystem=strict
 ProtectHome=yes
 ReadOnlyPaths=/var/lib/qt
-InaccessiblePaths=-/etc/qt -/var/lib/qt/anexos -/var/lib/qt/copias
+InaccessiblePaths=-/etc/qt -/var/lib/qt/anexos -/var/lib/qt/copias -/var/lib/qt/dados
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes

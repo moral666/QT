@@ -129,7 +129,7 @@ pub struct UserSlot {
     /// federacao larga-la limpa a marca em todas as ligacoes da conta (`forget_registered`);
     /// banir fecha-as (`close_all`). `false` quer dizer "verificar", nao "sem conta".
     registered: Arc<AtomicBool>,
-    /// Quando a conta foi criada (ms desde 1970); 0 = conta antiga (sem marca no Redis).
+    /// Quando a conta foi criada (ms desde 1970); 0 = conta antiga.
     created_ms: AtomicU64,
 }
 

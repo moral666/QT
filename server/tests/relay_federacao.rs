@@ -951,15 +951,17 @@ async fn uma_so_ligacao_por_par() {
     assert!(nova.pedir(pergunta).await.is_some(), "a nova continua");
 }
 
-/// Com o Redis em baixo, as voltas e os pedidos de apagar contam a falha em vez de a esconderem.
+/// Com a base ou o Redis a falhar, as voltas e os pedidos de apagar contam a falha em vez de a
+/// esconderem.
 #[tokio::test]
-async fn falhas_do_redis_ficam_contadas() {
+async fn falhas_da_base_e_do_redis_ficam_contadas() {
     use qt_server::stats::STATS;
     let (mut a, b) = (Lado::novo("a").await, Lado::novo("b").await);
     let mut morto = Store::with_prefix("redis://127.0.0.1:1", &a.prefix).unwrap();
     let mut anexos = qt_server::BlobConfig::new(std::env::temp_dir().join(format!("qt-fed-anexos-{}", a.prefix)));
     anexos.min_free_bytes = 0;
     morto.enable_blobs(anexos).unwrap();
+    morto.sql_de_teste(false, "ALTER TABLE lista RENAME TO estragada").await.unwrap();
     a.store = Arc::new(morto);
     let url = a.como_par().url;
     let fa = a.arrancar(vec![b.como_par()]);

@@ -120,10 +120,11 @@ está feito; este ficheiro mostra o que vem a seguir.
 - [ ] **Federação, a seguir:** mais relays na Europa; mudar uma conta de relay; continuar
   a receber quando o relay de casa da conta está em baixo (hoje fica à espera que
   volte, a não ser que se recupere a conta no outro com as 12 palavras, desde a 1.1.0)
-- [ ] **Contas no disco:** passar as contas, as chaves públicas e as mensagens à espera da
-  memória (Redis) para bases de dados cifradas (SQLCipher) num disco cifrado, por fases e sem
-  mudanças nas apps. Objetivo: 500 mil contas registadas nos dois relays, com 40 GB por
-  servidor. Estudado a 30/11/2026; ainda não implementado.
+- [x] **Contas no disco** (25/12/2026): as contas, as chaves públicas e as mensagens à espera
+  passaram da memória (Redis) para bases de dados cifradas (SQLCipher) no disco de cada relay, sem
+  mudanças nas apps (`docs/deploy-wss.md`).
+- [ ] **Mais contas por relay:** com os discos de 20 GB cabem mais do dobro das de antes. Para as 500 mil
+  contas registadas nos dois relays são precisos discos maiores.
 - [ ] **Grupos maiores:** os grupos atuais (até 10 pessoas) enviam uma cópia
   cifrada a cada membro; para grupos grandes faz sentido Sender Keys ou MLS
 

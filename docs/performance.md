@@ -5,6 +5,91 @@ medido, como repetir a medição e o que ficou de fora.
 
 ---
 
+## 24 de dezembro de 2026: contas e mensagens à espera no disco
+
+As contas e as filas passam do Redis (memória) para duas bases SQLCipher no disco de cada relay, e o
+relay só responde "aceite" depois do `fsync`. Antes e depois na mesma máquina (4 vCPU, 16 GB, a mesma
+do gerador de carga), relay e Redis em `--release`.
+
+### Envio e entrega
+
+`relaybench`, mensagens de 4 KB, contas já registadas, 10 s depois de 3 s de aquecimento, entrega
+imediata (`--wait-secs 2`). O `fsync` desta máquina demora 0,2 a 0,6 ms; nos relays demora 3 ms. Por
+isso há uma terceira coluna, com 2,8 ms a mais em cada `fsync`: é a que mostra o que esperar nos relays.
+Valores p50 / p95 / p99, em ms:
+
+| Carga | | Antes (Redis) | Depois | Depois, com o `fsync` dos relays |
+|---|---|---|---|---|
+| 300 mensagens/s (300 pares) | resposta a um envio | 0,7 / 1,0 / 1,4 | 3,6 / 4,6 / 5,3 | **7,7 / 10,6 / 11,9** |
+| | ponta a ponta | 1,1 / 1,5 / 1,9 | 4,3 / 5,4 / 6,0 | **8,5 / 11,4 / 12,6** |
+| 900 mensagens/s (300 pares) | resposta a um envio | 0,7 / 1,2 / 1,7 | 3,8 / 5,6 / 9,1 | **9,5 / 15,1 / 21,5** |
+| | ponta a ponta | 1,1 / 1,8 / 2,5 | 4,7 / 6,7 / 10,9 | **11,0 / 18,0 / 25,3** |
+| 2 000 mensagens/s (400 pares) | resposta a um envio | 0,8 / 1,5 / 2,6 | 4,8 / 8,3 / 10,0 | **12,1 / 17,5 / 20,7** |
+| | ponta a ponta | 1,2 / 2,3 / 3,7 | 6,3 / 11,1 / 14,1 | **14,6 / 21,0 / 25,2** |
+| 4 000 mensagens/s (400 pares) | resposta a um envio | 1,7 / 7,3 / 17,2 | 33,8 / 66,4 / 88,9 | **43,6 / 80,5 / 101,1** |
+
+Mensagens perdidas ou repetidas: 0 em todas. A 4 000 por segundo os destinatários passam do limite de
+pedidos por minuto (antes e depois), por isso a ponta a ponta não diz nada do relay. Com os 400 pares a
+enviar sem parar, o relay aceitou 4 370 mensagens por segundo antes e 4 120 depois.
+
+Para uma pessoa a diferença não se nota: são uns 10 ms, e a rede até ao relay leva 50 a 60 ms. Em
+troca, uma mensagem aceite já não se perde se a máquina parar de repente. Com o Redis
+(`appendfsync everysec`) podia perder-se o último segundo.
+
+CPU do relay e do Redis juntos, em percentagem de um núcleo: 27 % antes e 41 % depois a 300 por segundo,
+67 % e 88 % a 900, 127 % e 161 % a 2 000. A diferença é a cifra das bases. A 2 000 mensagens por
+segundo já é mais de uma vCPU e meia, das duas que um relay tem.
+
+### Quantas escritas vão em cada grupo
+
+Uma mensagem dá duas escritas: guardar e confirmar. O relay junta numa transação (um `fsync`) as que
+chegam em 2 ms, até 200, e as que chegaram durante o `fsync` anterior. Com o `fsync` dos relays:
+
+| Mensagens por segundo | `fsync` por segundo | Escritas por grupo | Das quais, envios |
+|---|---|---|---|
+| 300 | 155 | 4 | 2 |
+| 900 | 137 a 153 | 12 a 13 | 6 a 7 |
+| 2 000 | 116 | 35 | 17 |
+| 4 000 | 45 | 137 | 89 |
+
+Com 3 ms por `fsync` e uma escrita de cada vez, um relay não passava de cerca de 300 escritas por
+segundo, ou 150 mensagens.
+
+### Memória e disco
+
+Contas com 100 one-time prekeys, token das notificações e cópia de recuperação. A memória do relay é
+medida depois de pedir o bundle e gastar uma prekey a 40 000 delas.
+
+| | 50 000 contas | 100 000 contas |
+|---|---|---|
+| Antes: memória do Redis | 405 MB | 801 MB (não cabe nos 512 MB dos relays) |
+| Antes: memória do relay | 13 MB | 13 MB |
+| Depois: memória do Redis | 7 MB | 7 MB |
+| Depois: memória do relay, ao arrancar / em uso | 17 / 52 MB | 19 / 52 MB |
+| Depois: `contas.db` | 321 MB | 642 MB |
+| Passar do Redis para o disco (o relay só abre a porta no fim) | 24 s | 46 s |
+| Memória do relay durante essa passagem | 146 MB | 261 MB |
+
+São cerca de 6,7 KB por conta no `contas.db`, contra 8 KB de memória no Redis. A cópia diária ocupa
+outro tanto, e enquanto a nova se faz há duas. Num relay o que mais espaço leva são as cópias de
+recuperação: um ficheiro de 8 a 16 KB por conta, guardado nos dois relays.
+
+### Para repetir
+
+```bash
+./scripts/relay-medir.sh disco -- --pairs 50 --rate 5 --size 4096 --secs 20 --wait-secs 2
+```
+
+O atraso a mais no `fsync` foi posto por uma biblioteca só desta medição, que não está no repositório.
+
+### O que ficou de fora
+
+- **A máquina dos relays:** a t3.small tem duas vCPU e o CPU dela pode ser limitado quando se gastam os
+  créditos. Os tempos são desta máquina, com o `fsync` dos relays imitado.
+- **TLS e rede:** como nas outras medições, o HAProxy e a rede não entram.
+
+---
+
 ## 29 de outubro de 2026: teste de carga com 32 500 pessoas
 
 Máquina limitada a 2 processadores e 1,8 GB. Pessoas ligadas ao mesmo tempo, a trocar mensagens,
@@ -225,9 +310,10 @@ Para repetir:
 
 ```bash
 redis-server --port 6390 --save '' --appendonly no --daemonize yes
+head -c 32 /dev/urandom > /tmp/contas-chave   # desde 25/12/2026 (as contas ficam em /tmp/dados)
 ulimit -n 20000
 RELAY_BIND_ADDR=127.0.0.1:9450 REDIS_URL=redis://127.0.0.1:6390 \
-  NOISE_KEY_PATH=/tmp/relay_noise_key.bin RELAY_MAX_CONNECTIONS=20000 \
+  NOISE_KEY_PATH=/tmp/relay_noise_key.bin RELAY_DB_KEY_FILE=/tmp/contas-chave RELAY_MAX_CONNECTIONS=20000 \
   RELAY_MAX_UNREGISTERED=0 RELAY_NEW_ACCOUNTS_PER_MIN=0 \
   cargo run --release -p qt_server --bin relay_server &
 # Sem conta, as ligacoes do conntest ficariam no grupo limitado: RELAY_MAX_UNREGISTERED=0 tira-o.

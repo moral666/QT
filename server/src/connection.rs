@@ -8,7 +8,7 @@
 //! - um utilizador so le/apaga a PROPRIA fila e so regista o PROPRIO bundle;
 //! - timeouts de handshake, autenticacao e inatividade;
 //! - limites de tamanho por campo; `user_id` validado (64 hex);
-//! - erros enviados ao cliente sao genericos (nunca detalhes do Redis).
+//! - erros enviados ao cliente sao genericos (nunca detalhes da base nem do Redis).
 //! - qualquer frame que nao decifre (corrompido/repetido/fora de ordem)
 //!   encerra a sessao.
 
@@ -239,11 +239,29 @@ pub async fn handle_connection_with(
             return Err(ConnectionError::AuthFailed);
         }
     };
-    // Conta banida pelo operador: recusada. Se o Redis falhar, deixa entrar (o resto dos
-    // pedidos falha na mesma e uma avaria nao deve fechar o relay a toda a gente). No mesmo
-    // pedido: a conta tem bundle? (marca da ligacao, para o `SendMessage` nao o verificar
-    // a cada mensagem nem o registo voltar a perguntar se esta banida).
-    let (banned, registered, created_ms) = store.auth_state(&user_id).await.unwrap_or((false, false, 0));
+    // Conta banida pelo operador: recusada. No mesmo pedido: a conta tem bundle? (marca da
+    // ligacao, para o `SendMessage` nao o verificar a cada mensagem nem o registo voltar a
+    // perguntar se esta banida).
+    let estado = async {
+        let estado = store.auth_state(&user_id).await?;
+        // Sem conta aqui porque afinal era de outro relay (recuperada com esse em baixo): a espera
+        // de mensagens responde logo com o nome dele, para a app mudar.
+        let movida = match &cfg.federacao {
+            Some(_) if !estado.1 => store.fed_movida(&user_id).await?,
+            _ => None,
+        };
+        Ok::<_, StoreError>((estado, movida))
+    };
+    let ((banned, registered, created_ms), movida) = match estado.await {
+        Ok(e) => e,
+        // A base falhou: fecha sem responder e a app volta a ligar daqui a pouco. Um erro aqui era
+        // definitivo para ela, e "sem conta" nao era verdade.
+        Err(_) => {
+            stats::inc(&STATS.internal_errors);
+            ws_transport::close_gracefully(&mut ws).await;
+            return Ok(());
+        }
+    };
     if banned {
         stats::inc(&STATS.auth_failed);
         reply(&mut ws, &mut noise, &err(crate::protocol::BANNED)).await?;
@@ -276,13 +294,6 @@ pub async fn handle_connection_with(
         let _ = store.renew_bundle(&user_id).await;
     }
     reply(&mut ws, &mut noise, &ServerMessage::Ack).await?;
-
-    // Sem conta aqui porque afinal era de outro relay (recuperada com esse em baixo): a espera
-    // de mensagens responde logo com o nome dele, para a app mudar.
-    let movida = match &cfg.federacao {
-        Some(_) if !registered => store.fed_movida(&user_id).await.unwrap_or(None),
-        _ => None,
-    };
 
     // ---------- Loop principal ----------
     // Pedido que chegou a meio de uma espera (WaitMessages): tratado a seguir.
@@ -505,7 +516,7 @@ async fn wait_messages(
     let notified = waiter.notify().notified();
     tokio::pin!(notified);
     notified.as_mut().enable();
-    match store.peek_messages_raw(user_id, MAX_PAGE_BYTES).await {
+    match store.peek_messages(user_id, MAX_PAGE_BYTES).await {
         Ok(raw) if !raw.is_empty() => return WaitEnd::Reply(session.page(raw)),
         Ok(raw) => {
             if let Some(casa) = &session.movida {
@@ -539,7 +550,7 @@ async fn wait_messages(
             },
         }
     }
-    let reply = match store.peek_messages_raw(user_id, MAX_PAGE_BYTES).await {
+    let reply = match store.peek_messages(user_id, MAX_PAGE_BYTES).await {
         Ok(raw) => session.page(raw),
         Err(e) => internal(e),
     };
@@ -552,10 +563,9 @@ async fn wait_messages(
 /// Estado de uma ligacao autenticada usado pelos pedidos.
 struct Session<'a> {
     slot: &'a crate::limits::UserSlot,
-    /// Entradas (id, bytes como estao no Redis) da ultima pagina entregue: a confirmacao
-    /// apaga-as logo (`Store::ack_known`), sem ler a fila outra vez. Alguns KB, so ate a
-    /// confirmacao ou a pagina seguinte; vazia (sem memoria) quando nao ha nada por confirmar.
-    delivered: Vec<(u64, Vec<u8>)>,
+    /// Ids da ultima pagina entregue: a confirmacao apaga-os logo (`Store::ack_known`), sem ver
+    /// onde estao na fila. Vazia (sem memoria) quando nao ha nada por confirmar.
+    delivered: Vec<u64>,
     /// Medicao do tempo de ida ate este telemovel (`IdaProbe`).
     probe: IdaProbe,
     /// Provas de trabalho erradas nesta ligacao.
@@ -604,21 +614,13 @@ impl Session<'_> {
         crate::limits::charge_daily(crate::limits::Limited::Egress, me, self.egress_rate(cfg), 0)
     }
 
-    /// Resposta `Messages` com a pagina, que fica guardada para a confirmacao.
-    fn page(&mut self, page: Vec<(crate::store::QueuedMessage, Vec<u8>)>) -> ServerMessage {
-        self.delivered.clear();
-        let mut msgs = Vec::with_capacity(page.len());
-        for (m, raw) in page {
-            self.delivered.push((m.id, raw));
-            msgs.push(m);
-        }
-        if self.delivered.is_empty() {
-            self.delivered = Vec::new();
-        }
-        messages(msgs)
+    /// Resposta `Messages` com a pagina; os ids ficam guardados para a confirmacao.
+    fn page(&mut self, page: Vec<crate::store::QueuedMessage>) -> ServerMessage {
+        self.delivered = page.iter().map(|m| m.id).collect();
+        messages(page)
     }
 
-    /// A conta desta ligacao tem bundle? Usa a marca da ligacao e so pergunta ao Redis
+    /// A conta desta ligacao tem bundle? Usa a marca da ligacao e so pergunta a base
     /// quando ela nao esta posta; um sim fica guardado, com a idade da conta.
     async fn registered(&self, store: &Store, me: &str) -> Result<bool, StoreError> {
         if self.slot.registered() {
@@ -730,7 +732,7 @@ async fn handle_client_message(
             }
             // Banida: ja visto na autenticacao (banir fecha as ligacoes da conta, por isso
             // continua valido). Conta nova (ou que expirou): so com prova de trabalho valida.
-            // A marca da ligacao diz se ja tem bundle; sem ela, um `EXISTS` (sem ler o bundle).
+            // A marca da ligacao diz se ja tem bundle; sem ela, pergunta-se a base (sem ler o bundle).
             let nova = match session.registered(store, me).await {
                 Ok(yes) => !yes,
                 Err(e) => return internal(e),
@@ -752,12 +754,21 @@ async fn handle_client_message(
             }
             // Conta recuperada com o relay dela em baixo: a copia esta aqui, por isso nao e uma
             // conta nova para o teto nem para os limites das primeiras 24 horas.
-            let recuperada = nova && matches!(store.backup_state(me).await, Ok(e) if e.copia.is_some());
-            // Teto de contas novas por relay: quem chega passa ao relay seguinte da lista.
+            let recuperada = match nova {
+                true => match store.backup_state(me).await {
+                    Ok(e) => e.copia.is_some(),
+                    Err(e) => return internal(e),
+                },
+                false => false,
+            };
+            // Teto de contas novas por relay, ou pouco espaco no disco: quem chega passa ao relay
+            // seguinte da lista.
             let cap = nova
                 && !recuperada
                 && cfg.novas_contas
-                && (crate::limits::redis_tight() || !crate::limits::allow(crate::limits::Limited::NewAccount, "*", cfg.new_accounts));
+                && (store.sem_espaco_para_contas()
+                    || crate::limits::redis_tight()
+                    || !crate::limits::allow(crate::limits::Limited::NewAccount, "*", cfg.new_accounts));
             if cap {
                 stats::inc(&STATS.accounts_new_refused);
             }
@@ -788,11 +799,13 @@ async fn handle_client_message(
                 (false, true) => crate::store::NewAccount::Young,
                 (false, false) => crate::store::NewAccount::No,
             };
-            let registo = store.register_full(me, bundle_bytes, one_time_pre_keys.as_deref(), age).await;
-            if registo.is_ok() && por_verificar {
-                // Algum relay nao respondeu: fica para verificar quando ele voltar (A1).
-                let _ = store.fed_marcar_por_verificar(me).await;
-            }
+            // Algum relay nao respondeu: fica para verificar quando ele voltar (A1). Antes do
+            // registo, para nunca haver aqui uma conta por verificar sem essa marca.
+            let marcada = if por_verificar { store.fed_marcar_por_verificar(me).await } else { Ok(()) };
+            let registo = match marcada {
+                Ok(()) => store.register_full(me, bundle_bytes, one_time_pre_keys.as_deref(), age).await,
+                Err(e) => Err(e),
+            };
             if let Some(fed) = fed {
                 fed.libertar(me);
             }
@@ -950,11 +963,16 @@ async fn handle_client_message(
             if user_id != me {
                 return err("so podes apagar a tua propria conta");
             }
-            match store.delete_account(&user_id).await {
-                Ok(existia) => {
-                    crate::limits::UserSlot::forget_registered(&user_id);
-                    let tinha_copia = store.delete_backup(&user_id).await.unwrap_or(true);
-                    let _ = store.set_premium(&user_id, 0).await;
+            // Uma falha a meio responde com erro, e a app volta a pedir: so se diz que esta apagada
+            // com tudo apagado.
+            let apagada = async {
+                store.set_premium(&user_id, 0).await?;
+                let existia = store.delete_account(&user_id).await?;
+                crate::limits::UserSlot::forget_registered(&user_id);
+                Ok((existia, store.delete_backup(&user_id).await?))
+            };
+            match apagada.await {
+                Ok((existia, tinha_copia)) => {
                     // Com a assinatura da conta, ela sai tambem do relay onde esteja registada.
                     let prova = Prova::do_dono(&user_id, true, at_ms, sig).filter(|_| existia || tinha_copia);
                     pedir_aos_pares(store, cfg, &user_id, prova, tinha_copia).await;
@@ -974,7 +992,7 @@ async fn handle_client_message(
                 return err("token invalido");
             }
             // Guardar um token (ate 4 KB, 90 dias) so com conta registada: chaves
-            // descartaveis enchiam o Redis. Apagar (token vazio) e sempre permitido.
+            // descartaveis enchiam o relay. Apagar (token vazio) e sempre permitido.
             if !token.is_empty() {
                 match session.registered(store, me).await {
                     Ok(true) => {}
@@ -997,7 +1015,7 @@ async fn handle_client_message(
             if user_id != me {
                 return err("so podes ler a tua propria fila");
             }
-            match store.peek_messages_raw(&user_id, MAX_PAGE_BYTES).await {
+            match store.peek_messages(&user_id, MAX_PAGE_BYTES).await {
                 Ok(raw) => session.page(raw),
                 Err(e) => internal(e),
             }
@@ -1007,7 +1025,7 @@ async fn handle_client_message(
             if user_id != me {
                 return err("so podes ler a tua propria fila");
             }
-            match store.peek_messages_raw(&user_id, MAX_PAGE_BYTES).await {
+            match store.peek_messages(&user_id, MAX_PAGE_BYTES).await {
                 Ok(raw) => session.page(raw),
                 Err(e) => internal(e),
             }
@@ -1021,7 +1039,7 @@ async fn handle_client_message(
             }
             // Ids que esta ligacao nao recebeu obrigam a ler o inicio da fila: poucas vezes por
             // minuto. Acima disso confirma so os que recebeu (os outros voltam a ser entregues).
-            let recebido = |id: &u64| session.delivered.iter().any(|(k, _)| k == id);
+            let recebido = |id: &u64| session.delivered.contains(id);
             let limitado = !ids.iter().all(recebido)
                 && !crate::limits::allow(crate::limits::Limited::AckLookup, me, cfg.ack_lookup_rate);
             if limitado {

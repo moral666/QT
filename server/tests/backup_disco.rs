@@ -1,9 +1,12 @@
-//! Copia de recuperacao no disco (`backups.rs`): o que fica onde, copias antigas que ainda estao
-//! no Redis, falhas de disco, apagar, banir e a limpeza. Precisa de um Redis em 127.0.0.1:6379.
+//! Copia de recuperacao em ficheiros (`backups.rs`): o que fica onde, copias que ainda estao na
+//! base das contas, falhas de disco, apagar, banir e a limpeza. Precisa de um Redis em
+//! 127.0.0.1:6379.
+
+mod common;
+use common::guardado;
 
 use qt_server::store::{StoreError, BACKUP_TTL_SECONDS};
 use qt_server::{BackupConfig, Store};
-use redis::AsyncCommands;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -12,7 +15,7 @@ const DAY: u64 = 86_400;
 const G1: &str = "1111111111111111";
 const G2: &str = "2222222222222222";
 
-/// Um relay de teste: prefixo no Redis e pasta de copias proprios.
+/// Um relay de teste: base e pasta de copias proprias.
 struct Lugar {
     prefix: String,
     dir: PathBuf,
@@ -32,15 +35,15 @@ impl Lugar {
     }
 
     fn store_com_minimo_livre(&self, min_free_bytes: u64) -> Store {
-        let mut s = self.store_so_redis();
+        let mut s = self.store_so_base();
         let mut cfg = BackupConfig::new(&self.dir);
         cfg.min_free_bytes = min_free_bytes;
         s.enable_backups(cfg).unwrap();
         s
     }
 
-    /// Como o relay da versao anterior: copias no Redis.
-    fn store_so_redis(&self) -> Store {
+    /// Como um relay sem a pasta das copias: ficam na base das contas.
+    fn store_so_base(&self) -> Store {
         Store::with_prefix(REDIS, &self.prefix).unwrap()
     }
 
@@ -48,21 +51,17 @@ impl Lugar {
         self.dir.join(&lookup[..2]).join(lookup)
     }
 
-    async fn redis(&self) -> redis::aio::MultiplexedConnection {
-        redis::Client::open(REDIS).unwrap().get_multiplexed_async_connection().await.unwrap()
-    }
-
     async fn existe(&self, sufixo: String) -> bool {
-        self.redis().await.exists(format!("{}:{sufixo}", self.prefix)).await.unwrap()
+        guardado::exists(format!("{}:{sufixo}", self.prefix)).await
     }
 
     async fn ttl(&self, sufixo: String) -> i64 {
-        self.redis().await.ttl(format!("{}:{sufixo}", self.prefix)).await.unwrap()
+        guardado::ttl(format!("{}:{sufixo}", self.prefix)).await
     }
 
-    /// Como se os 90 dias do indice tivessem passado (ou o Redis fosse esvaziado).
+    /// Como se os 90 dias do indice tivessem passado.
     async fn esquecer_indice(&self, lookup: &str) {
-        let _: () = self.redis().await.del(format!("{}:bkhead:{lookup}", self.prefix)).await.unwrap();
+        self.store_so_base().sql_de_teste(false, &format!("DELETE FROM copia WHERE lookup = X'{lookup}'")).await.unwrap();
     }
 }
 
@@ -100,7 +99,7 @@ fn idade_em_dias(path: &Path) -> u64 {
 }
 
 #[tokio::test]
-async fn o_conteudo_vai_para_o_disco_e_o_redis_so_fica_com_o_indice() {
+async fn o_conteudo_vai_para_um_ficheiro_e_a_base_so_fica_com_o_indice() {
     let l = Lugar::new("onde");
     let s = l.store();
     let (owner, lookup) = (id('1'), id('2'));
@@ -114,7 +113,7 @@ async fn o_conteudo_vai_para_o_disco_e_o_redis_so_fica_com_o_indice() {
         assert_eq!(std::fs::metadata(l.file(&lookup)).unwrap().permissions().mode() & 0o777, 0o600);
     }
     for i in 0..2 {
-        assert!(!l.existe(format!("bkpart:{lookup}:{G1}:{i}")).await, "parte {i} ainda na RAM");
+        assert!(!l.existe(format!("bkpart:{lookup}:{G1}:{i}")).await, "parte {i} ainda na base");
     }
     let ttl = l.ttl(format!("bkhead:{lookup}")).await;
     assert!(ttl > 89 * DAY as i64 && ttl <= BACKUP_TTL_SECONDS, "{ttl}");
@@ -135,18 +134,18 @@ async fn o_conteudo_vai_para_o_disco_e_o_redis_so_fica_com_o_indice() {
 }
 
 #[tokio::test]
-async fn copia_antiga_no_redis_le_se_na_mesma_e_passa_para_o_disco_quando_a_app_abre() {
+async fn copia_na_base_le_se_na_mesma_e_passa_para_um_ficheiro_quando_a_app_abre() {
     let l = Lugar::new("antiga");
     let (owner, lookup) = (id('1'), id('2'));
     let chunks = vec![vec![1u8; 100], vec![2u8; 50]];
-    put(&l.store_so_redis(), &owner, &lookup, G1, &chunks).await.unwrap();
+    put(&l.store_so_base(), &owner, &lookup, G1, &chunks).await.unwrap();
 
-    // Relay atualizado: le-se do Redis, ainda sem ficheiro.
+    // Relay com a pasta: le-se da base, ainda sem ficheiro.
     let s = l.store();
     assert_eq!(get(&s, &lookup).await, Some(chunks.clone()));
     assert!(!l.file(&lookup).exists());
 
-    // A app abre: passa para o disco e sai da RAM.
+    // A app abre: passa para um ficheiro e sai da base.
     s.renew_backup(&owner).await.unwrap();
     assert!(l.file(&lookup).is_file());
     for i in 0..2 {
@@ -179,8 +178,8 @@ async fn disco_cheio_nao_perde_nada() {
     assert_eq!(get(&s, &lookup).await, Some(vec![vec![1; 100]]));
     s.delete_backup(&owner).await.unwrap();
 
-    // Copia antiga no Redis que nao se consegue mover: continua no Redis.
-    put(&l.store_so_redis(), &owner, &lookup, G1, &[vec![3; 100]]).await.unwrap();
+    // Copia na base que nao se consegue mover: continua na base.
+    put(&l.store_so_base(), &owner, &lookup, G1, &[vec![3; 100]]).await.unwrap();
     assert_disco_falhou(cheio.renew_backup(&owner).await);
     assert!(l.existe(format!("bkpart:{lookup}:{G1}:0")).await);
     assert!(l.ttl(format!("bkpart:{lookup}:{G1}:0")).await > 89 * DAY as i64, "prazo renovado");
@@ -200,7 +199,7 @@ async fn dados_estragados_ou_em_falta_dao_erro_e_nunca_nao_ha_copia() {
     std::fs::remove_file(l.file(&lookup)).unwrap();
     assert_disco_falhou(s.backup_get(&lookup, 0).await);
     // Pasta das copias que deixou de servir (o relay arrancou sem ela).
-    assert_disco_falhou(l.store_so_redis().backup_get(&lookup, 0).await);
+    assert_disco_falhou(l.store_so_base().backup_get(&lookup, 0).await);
 
     // Nao se consegue escrever nem apagar: o indice fica, para tentar outra vez.
     std::fs::create_dir(l.file(&lookup)).unwrap();
@@ -259,7 +258,7 @@ async fn a_limpeza_so_apaga_o_que_esta_parado_ha_90_dias_e_sem_indice() {
     envelhecer(&l.file(&com_indice), 100);
     envelhecer(&l.file(&sem_indice), 100);
     l.esquecer_indice(&sem_indice).await;
-    // Sem indice mas recente (ex.: Redis esvaziado): fica.
+    // Sem indice mas recente (ex.: base trocada pela copia diaria): fica.
     l.esquecer_indice(&recente).await;
     let pasta = l.dir.join("aa");
     let (abandonado, a_escrever, alheio) = (pasta.join("x.tmp"), pasta.join("y.tmp"), pasta.join("LEIA-ME"));
@@ -275,14 +274,14 @@ async fn a_limpeza_so_apaga_o_que_esta_parado_ha_90_dias_e_sem_indice() {
     assert!(l.file(&recente).exists());
     assert!(!abandonado.exists());
     assert!(a_escrever.exists() && alheio.exists());
-    assert_eq!(l.store_so_redis().sweep_backups().await.unwrap(), 0);
+    assert_eq!(l.store_so_base().sweep_backups().await.unwrap(), 0);
 }
 
 /// A copia antiga a ser movida e uma nova a chegar ao mesmo tempo: ganha sempre a nova.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mover_a_antiga_nunca_passa_por_cima_de_uma_nova() {
     let l = Lugar::new("corrida");
-    let antigo = l.store_so_redis();
+    let antigo = l.store_so_base();
     let s = std::sync::Arc::new(l.store());
     let (owner, lookup) = (id('1'), id('2'));
     for round in 0..60 {

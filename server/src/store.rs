@@ -1,28 +1,30 @@
-//! Estado do servidor/relay, agora persistido em REDIS de verdade (em vez
-//! de HashMap em memória) - sobrevive a reinícios do processo, e as filas
-//! de mensagens têm TTL automático (o Redis apaga-as sozinho se ninguém as
-//! for buscar dentro do prazo, evitando acumulação indefinida de contas
-//! abandonadas).
+//! Estado do relay. As contas e as mensagens a espera estao no disco, cifradas com SQLCipher
+//! (`base.rs`: `contas.db` e `filas.db`); no Redis so fica o que e global ou curto: denuncias,
+//! Comunidade, a contagem dos anexos, as ordens do operador ja vistas, as medalhas retiradas e o
+//! interruptor do premium. As funcoes de cada parte estao aqui, em `backups.rs`, `replicas.rs`,
+//! `remocao.rs`, `blobs.rs` e `ordens.rs`.
 //!
-//! Continua "cego" quanto ao conteúdo: os bundles e os `sealed_from`/
-//! `ciphertext` são guardados como bytes opacos, exatamente como recebidos.
+//! Tudo o que e de uma conta tem um prazo (constantes abaixo): passado ele, e como se nao
+//! existisse, e a limpeza de hora a hora (`manutencao.rs`) apaga-o.
 //!
-//! Formato de cada entrada da fila: ver `encode_entry` (id + sealed_from + ciphertext).
-//! Escolhido deliberadamente sem serde/JSON para evitar overhead e
-//! dependências extra - é só concatenação de bytes com um prefixo de tamanho.
+//! Continua "cego" quanto ao conteudo: os bundles e os `sealed_from`/`ciphertext` sao guardados
+//! como bytes opacos, exatamente como recebidos.
 
+use crate::base::{BaseConfig, Disco};
+use crate::contas::{self, Dado, Id};
+use crate::filas::{self, Marca};
 use crate::limits::Diario;
 use crate::protocol::UserId;
 use redis::AsyncCommands;
+use std::sync::Arc;
 use thiserror::Error;
 
 /// Limite de mensagens em fila por utilizador - mitigação simples de DoS
 /// (encher a fila de alguém offline com lixo).
 const MAX_QUEUED_MESSAGES_PER_USER: usize = 1000;
 
-/// TTL da fila de um utilizador: 30 dias sem ser levantada, o Redis apaga-a
-/// sozinha. Consistente com a política de retenção descrita em
-/// docs/protocol-spec.md.
+/// Prazo da fila de um utilizador: 30 dias, renovado a cada mensagem que entra. Consistente com
+/// a politica de retencao descrita em docs/protocol-spec.md.
 pub const QUEUE_TTL_SECONDS: i64 = 60 * 60 * 24 * 30;
 
 /// TTL do bundle de pre-keys: as apps voltam a publica-lo sempre que abrem
@@ -55,29 +57,19 @@ pub const MAX_COMMUNITY_SUBMITS_PER_DAY: u64 = 3;
 /// Envios guardados ao mesmo tempo, no maximo (o operador apaga os tratados).
 pub const MAX_COMMUNITY_STORED: usize = 2_000;
 
-/// Ids das mensagens reservados de uma vez (`INCRBY seq`): um pedido ao Redis por cada
-/// `ID_BLOCK` mensagens em vez de um `INCR` por mensagem. Os ids so tem de ser unicos (as
-/// apps so os usam para confirmar); depois de um reinicio fica um buraco, nada mais.
-const ID_BLOCK: u64 = 1000;
-
-/// Entradas lidas do Redis por pedido de mensagens: primeiro estas...
-const PEEK_FIRST: isize = 16;
-/// ...e, se couberem todas na pagina, ate este total (o limite de sempre).
-const PEEK_MAX: isize = 100;
-/// Ate onde se procura uma mensagem confirmada por uma ligacao que nao a recebeu: a maior pagina
-/// que o relay le de uma vez (a dos envios para outro relay; a das apps e mais pequena).
-const ACK_WINDOW_BYTES: usize = 60_000;
-
 #[derive(Debug, Error)]
 pub enum StoreError {
     #[error("erro de ligação/comando Redis: {0}")]
     Redis(#[from] redis::RedisError),
+    /// A base das contas ou das filas falhou: nunca se responde "nao existe" nestes casos.
+    #[error("base de dados: {0}")]
+    Base(String),
     #[error("fila do destinatário cheia")]
     QueueFull,
     #[error("o destinatário apagou a conta")]
     RecipientDeleted,
     /// Quem envia nao tem bundle no relay (nunca registou, ou expirou ha mais de
-    /// 90 dias). Sem isto, chaves descartaveis (sem prova de trabalho) enchiam o Redis.
+    /// 90 dias). Sem isto, chaves descartaveis (sem prova de trabalho) enchiam o relay.
     #[error("o remetente nao tem conta registada")]
     SenderNotRegistered,
     /// O destinatario nao tem bundle: o ID nunca existiu (ou expirou). Sem isto,
@@ -108,8 +100,8 @@ pub enum StoreError {
     BackupDisk(std::io::Error),
 }
 
-/// Marca da idade da conta (`{p}:idade:{conta}`): existe nos primeiros 30 dias. Sem marca, a conta
-/// conta como antiga. So da a idade aproximada; nunca sai do relay.
+/// A data em que a conta foi criada guarda-se so nos primeiros 30 dias. Sem ela, a conta conta
+/// como antiga. Nunca sai do relay.
 pub const AGE_MARK_SECONDS: i64 = 60 * 60 * 24 * 30;
 /// Prazo do bundle de uma conta com menos de 24 horas. Na primeira vez que a app abrir depois
 /// disso, passa a `BUNDLE_TTL_SECONDS`.
@@ -118,20 +110,24 @@ pub const NEW_BUNDLE_TTL_SECONDS: i64 = 60 * 60 * 24 * 7;
 pub const NEW_ACCOUNT_OTPKS: usize = 20;
 /// Bytes em fila por destinatario.
 pub const MAX_QUEUED_BYTES_PER_USER: i64 = 2 * 1024 * 1024;
-/// Parte da fila (em mensagens e em bytes, de 100) ao dispor de contas com menos de 7 dias.
+/// Parte da fila (em mensagens e em bytes, de 100) e do total das filas ao dispor de contas com
+/// menos de 7 dias.
 const NEW_SENDER_QUEUE_PCT: i64 = 80;
 /// Prazo da fila de uma conta que nunca confirmou nenhuma mensagem.
 const NEVER_READ_QUEUE_TTL_SECONDS: i64 = 60 * 60 * 24 * 7;
 /// Vagas das denuncias e dos envios da Comunidade so para contas com mais de 30 dias.
 const RESERVED_REPORTS: usize = 2_000;
 const RESERVED_COMMUNITY: usize = 500;
+/// Quanto tempo `filas.db` se lembra de um banimento (ou do fim dele), para o repor se for preciso
+/// voltar a uma copia de `contas.db` (a copia nunca tem mais do que uns dias).
+const BAN_MARK_SECONDS: i64 = 60 * 60 * 24 * 30;
 /// A copia de uma conta banida fica este tempo, para o caso de o banimento ser levantado.
 pub const BANNED_BACKUP_TTL_SECONDS: i64 = 60 * 60 * 24 * 30;
 
 /// Copia de recuperacao: 90 dias, renovados quando a app abre (`renew_backup`).
 pub const BACKUP_TTL_SECONDS: i64 = 60 * 60 * 24 * 90;
 /// Partes de uma copia a meio do envio: 1 hora.
-const BACKUP_STAGE_TTL_SECONDS: i64 = 60 * 60;
+pub(crate) const BACKUP_STAGE_TTL_SECONDS: i64 = 60 * 60;
 
 pub(crate) fn today() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 86_400).unwrap_or(0)
@@ -140,6 +136,19 @@ pub(crate) fn today() -> u64 {
 pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
+
+/// As horas como vao para a base (ms).
+pub(crate) fn agora() -> i64 {
+    now_ms() as i64
+}
+
+/// O prazo que acaba daqui a `segundos`.
+pub(crate) fn daqui_a(segundos: i64) -> i64 {
+    agora().saturating_add(segundos.saturating_mul(1000))
+}
+
+/// Uma renovacao que ganhe menos do que isto (ms) nao se grava.
+pub(crate) const RENOVAR_MS: i64 = 60 * 60 * 1000;
 
 /// O bundle novo vem de outra instalacao da app? O mesmo telemovel, ao trocar a signed
 /// pre-key, sobe-lhe o numero; um telemovel novo recomeca a contagem.
@@ -163,10 +172,10 @@ pub struct Store {
     pub(crate) key_prefix: String,
     /// Anexos no disco (ver `blobs.rs`); `None` = desativados.
     pub(crate) blobs: Option<crate::blobs::Blobs>,
-    /// Copias de recuperacao no disco (ver `backups.rs`); `None` = ficam no Redis.
+    /// Copias de recuperacao em ficheiros (ver `backups.rs`); `None` = ficam em `contas.db`.
     pub(crate) backups: Option<crate::backups::Backups>,
-    /// Bloco de ids reservado no Redis: (proximo, fim exclusivo). Ver `ID_BLOCK`.
-    ids: tokio::sync::Mutex<(u64, u64)>,
+    /// Contas e filas (ver `base.rs`).
+    pub(crate) disco: Arc<Disco>,
     /// Anexos, denuncias e envios da Comunidade de cada conta hoje (so em memoria).
     pub(crate) diarios: crate::limits::Diarios,
     /// Ordens do operador, uma de cada vez (ver `ordens.rs`).
@@ -174,23 +183,38 @@ pub struct Store {
 }
 
 impl Store {
+    /// Para testes e demonstracoes: as contas e as filas ficam numa pasta temporaria.
     /// `redis_url` tipicamente `"redis://127.0.0.1:6379"`.
     pub fn new(redis_url: &str) -> Result<Self, StoreError> {
         Self::with_prefix(redis_url, "default")
     }
 
+    /// Como `new`, com outro prefixo nas chaves do Redis.
     pub fn with_prefix(redis_url: &str, key_prefix: &str) -> Result<Self, StoreError> {
         let client = redis::Client::open(redis_url)?;
-        Ok(Self {
+        Ok(Self::com(client, key_prefix, crate::base::temporaria(redis_url, key_prefix)?))
+    }
+
+    /// O relay: contas e filas em `cfg.dir`. No primeiro arranque traz para la as que estiverem no
+    /// Redis (`mudanca.rs`). Um erro aqui diz porque e que o relay nao pode arrancar.
+    pub async fn abrir(redis_url: &str, key_prefix: &str, cfg: BaseConfig) -> Result<Self, String> {
+        let client = redis::Client::open(redis_url).map_err(|_| "URL do Redis invalido".to_string())?;
+        let dir = cfg.dir.clone();
+        let disco = crate::mudanca::abrir(&client, key_prefix, cfg).await.map_err(|e| crate::base::se_disco_cheio(e, &dir))?;
+        Ok(Self::com(client, key_prefix, Arc::new(disco)))
+    }
+
+    fn com(client: redis::Client, key_prefix: &str, disco: Arc<Disco>) -> Self {
+        Self {
             client,
             shared: tokio::sync::OnceCell::new(),
             key_prefix: key_prefix.to_string(),
             blobs: None,
             backups: None,
-            ids: tokio::sync::Mutex::new((0, 0)),
+            disco,
             diarios: Default::default(),
             ordens: Default::default(),
-        })
+        }
     }
 
     /// Ativa os anexos, guardados em `cfg.dir` (criada com permissoes 0700).
@@ -224,79 +248,49 @@ impl Store {
         Ok(manager.clone())
     }
 
-    fn deleted_key(&self, user_id: &str) -> String {
-        format!("{}:deleted:{}", self.key_prefix, user_id)
-    }
-
-    fn bundle_key(&self, user_id: &str) -> String {
-        format!("{}:bundle:{}", self.key_prefix, user_id)
-    }
-
-    /// Id novo para uma mensagem: do bloco reservado; so quando o bloco acaba vai ao
-    /// Redis (`INCRBY seq ID_BLOCK`). Os ids continuam a crescer: um bloco novo vem
-    /// sempre acima dos anteriores, tambem depois de reiniciar.
-    async fn next_id(&self, conn: &mut redis::aio::ConnectionManager) -> Result<u64, StoreError> {
-        let mut block = self.ids.lock().await;
-        if block.0 >= block.1 {
-            let top: u64 = conn.incr(format!("{}:seq", self.key_prefix), ID_BLOCK).await?;
-            *block = (top + 1 - ID_BLOCK, top + 1);
-        }
-        let id = block.0;
-        block.0 += 1;
-        Ok(id)
-    }
-
-    fn age_key(&self, user_id: &str) -> String {
-        format!("{}:idade:{}", self.key_prefix, user_id)
-    }
-
-    /// Conta que ainda nao confirmou nenhuma mensagem (a fila dela dura menos).
-    fn never_read_key(&self, user_id: &str) -> String {
-        format!("{}:nunca:{}", self.key_prefix, user_id)
-    }
-
-    fn queue_bytes_key(&self, user_id: &str) -> String {
-        format!("{}:qbytes:{}", self.key_prefix, user_id)
-    }
-
-    /// Estado da conta ao autenticar, num so pedido: banida? registada (tem bundle)? criada
-    /// quando (ms; 0 = conta antiga)? `EXISTS` em vez de `GET`: nao le o bundle (~1,4 KB) so para
-    /// saber se existe.
+    /// Estado da conta ao autenticar: banida? registada (tem bundle)? criada quando (ms; 0 = conta
+    /// antiga)? Nao le o bundle (~1,4 KB) so para saber se existe.
     pub async fn auth_state(&self, user_id: &str) -> Result<(bool, bool, u64), StoreError> {
-        let mut conn = self.connection().await?;
-        let (ban, registered, age_ttl): (Option<Vec<u8>>, bool, i64) = redis::pipe()
-            .get(format!("{}:ban:{}", self.key_prefix, user_id))
-            .exists(self.bundle_key(user_id))
-            .ttl(self.age_key(user_id))
-            .query_async(&mut conn)
-            .await?;
-        let created = if age_ttl > 0 {
-            now_ms().saturating_sub((AGE_MARK_SECONDS - age_ttl.min(AGE_MARK_SECONDS)) as u64 * 1000)
-        } else {
-            0
-        };
-        Ok((ban.is_some(), registered, created))
+        let id = Id::de(user_id);
+        self.disco
+            .contas
+            .ler(move |c| {
+                let agora = agora();
+                let criada: Option<i64> = contas::ver(c, &id, Dado::Idade, agora)?;
+                Ok((contas::banida(c, &id)?, contas::registada(c, &id, agora)?, criada.map_or(0, |em| em.min(agora) as u64)))
+            })
+            .await
     }
 
     /// A conta confirmou mensagens: a fila dela passa ao prazo normal.
     pub async fn mark_read(&self, user_id: &str) -> Result<(), StoreError> {
-        let mut conn = self.connection().await?;
-        conn.del::<_, ()>(self.never_read_key(user_id)).await?;
-        drop(conn);
+        self.desmarcar(user_id, Marca::Nunca).await?;
         self.renew_bundle(user_id).await
+    }
+
+    /// Tira a marca, se a conta a tiver (sem ela, nao ha nada para gravar).
+    async fn desmarcar(&self, user_id: &str, marca: Marca) -> Result<(), StoreError> {
+        let id = Id::de(user_id);
+        let i = id.clone();
+        if self.disco.filas.ler(move |c| Ok(filas::marcada(c, &i, marca, agora())?)).await? {
+            self.disco.filas.escrever(move |c| Ok(filas::desmarcar(c, &id, marca)?)).await?;
+        }
+        Ok(())
     }
 
     /// Conta em uso: bundle e one-time prekeys passam ao prazo normal.
     pub async fn renew_bundle(&self, user_id: &str) -> Result<(), StoreError> {
-        let mut conn = self.connection().await?;
-        redis::pipe()
-            .expire(self.bundle_key(user_id), BUNDLE_TTL_SECONDS as i64)
-            .ignore()
-            .expire(format!("{}:otpk:{}", self.key_prefix, user_id), BUNDLE_TTL_SECONDS as i64)
-            .ignore()
-            .query_async::<_, ()>(&mut conn)
-            .await?;
+        let (id, prazo) = (Id::de(user_id), daqui_a(BUNDLE_TTL_SECONDS as i64));
+        let i = id.clone();
+        if self.disco.contas.ler(move |c| Ok(contas::por_renovar(c, &i, agora(), prazo - RENOVAR_MS)?)).await? {
+            self.disco.contas.escrever(move |c| Ok(contas::renovar(c, &id, agora(), prazo)?)).await?;
+        }
         Ok(())
+    }
+
+    /// Ha pouco espaco no disco: este relay nao aceita contas novas (as que tem continuam).
+    pub fn sem_espaco_para_contas(&self) -> bool {
+        self.disco.sem_espaco()
     }
 
     /// Memoria do Redis em percentagem de `maxmemory` (0 se nao houver limite). Precisa de `INFO`.
@@ -320,9 +314,9 @@ impl Store {
         Ok(conn.llen(format!("{}:reports", self.key_prefix)).await?)
     }
 
-    /// Registo completo (`RegisterPreKeyBundle`) numa so transacao (MULTI/EXEC): bundle
-    /// com TTL, desfaz uma eliminacao anterior, troca as one-time prekeys (se vierem) e le
-    /// a ligacao a copia de recuperacao (`bkof`), para a renovar a seguir so se existir.
+    /// Registo completo (`RegisterPreKeyBundle`) numa so transacao: bundle com o prazo dele,
+    /// desfaz uma eliminacao anterior, troca as one-time prekeys (se vierem) e le a ligacao a
+    /// copia de recuperacao, para a renovar a seguir so se existir.
     /// Devolve o `lookup` da copia, se houver.
     pub async fn register_full(
         &self,
@@ -331,115 +325,87 @@ impl Store {
         one_time_pre_keys: Option<&[Vec<u8>]>,
         new_account: NewAccount,
     ) -> Result<Option<String>, StoreError> {
-        let mut conn = self.connection().await?;
-        let key = self.bundle_key(user_id);
-        let young = new_account != NewAccount::No;
-        let ttl = if young { NEW_BUNDLE_TTL_SECONDS } else { BUNDLE_TTL_SECONDS as i64 };
-        // Telemovel novo (recuperacao) a registar sem lote (a app manda-o uma vez por dia e o
-        // registo que o levou pode ter ido a outro relay): as one-time prekeys que ca ficaram
-        // sao do telemovel antigo, e quem abrisse uma conversa com elas nao era lido.
-        let velhas = match one_time_pre_keys {
-            None => {
-                let anterior: Option<Vec<u8>> = conn.get(&key).await?;
-                anterior.is_some_and(|a| outra_instalacao(&a, &bundle_bytes))
-            }
-            Some(_) => false,
-        };
-        let mut pipe = redis::pipe();
-        pipe.atomic();
-        if velhas {
-            pipe.del(format!("{}:otpk:{}", self.key_prefix, user_id)).ignore();
-        }
-        pipe.set(&key, bundle_bytes).ignore();
-        pipe.expire(&key, ttl).ignore();
-        pipe.del(self.deleted_key(user_id)).ignore();
-        pipe.del(self.fed_movida_key(user_id)).ignore();
-        self.registo_agora(&mut pipe, user_id);
+        let _vez = self.disco.vez(user_id).await;
+        // Primeiro as filas: uma conta com bundle nunca tem a marca de apagada.
+        self.desmarcar(user_id, Marca::Apagada).await?;
+        let id = Id::de(user_id);
         if new_account == NewAccount::Created {
-            for k in [self.age_key(user_id), self.never_read_key(user_id)] {
-                pipe.set(&k, 1u8).ignore().expire(&k, AGE_MARK_SECONDS).ignore();
-            }
+            let i = id.clone();
+            self.disco.filas.escrever(move |c| Ok(filas::marcar(c, &i, Marca::Nunca, daqui_a(AGE_MARK_SECONDS))?)).await?;
         }
-        if let Some(keys) = one_time_pre_keys {
-            let keys = if young { &keys[..keys.len().min(NEW_ACCOUNT_OTPKS)] } else { keys };
-            let otpk = format!("{}:otpk:{}", self.key_prefix, user_id);
-            pipe.del(&otpk).ignore();
-            if !keys.is_empty() {
-                pipe.rpush(&otpk, keys).ignore().expire(&otpk, ttl).ignore();
-            }
-        }
-        pipe.get(format!("{}:bkof:{user_id}", self.key_prefix));
-        let (lookup,): (Option<String>,) = pipe.query_async(&mut conn).await?;
-        Ok(lookup)
+        let young = new_account != NewAccount::No;
+        let prekeys = one_time_pre_keys.map(|keys| if young { keys[..keys.len().min(NEW_ACCOUNT_OTPKS)].to_vec() } else { keys.to_vec() });
+        self.disco
+            .contas
+            .escrever(move |c| {
+                let agora = agora();
+                let prazo = daqui_a(if young { NEW_BUNDLE_TTL_SECONDS } else { BUNDLE_TTL_SECONDS as i64 });
+                match prekeys {
+                    Some(p) => contas::trocar_prekeys(c, &id, &p, prazo)?,
+                    // Telemovel novo (recuperacao) a registar sem lote (a app manda-o uma vez por
+                    // dia e o registo que o levou pode ter ido a outro relay): as one-time prekeys
+                    // que ca ficaram sao do telemovel antigo, e quem abrisse uma conversa com elas
+                    // nao era lido.
+                    None if contas::bundle(c, &id, agora)?.is_some_and(|a| outra_instalacao(&a, &bundle_bytes)) => {
+                        contas::trocar_prekeys(c, &id, &[], prazo)?
+                    }
+                    None => {}
+                }
+                contas::guardar_bundle(c, &id, &bundle_bytes, prazo)?;
+                contas::tirar(c, &id, Dado::Movida)?;
+                crate::remocao::registo_agora(c, &id)?;
+                if new_account == NewAccount::Created {
+                    contas::guardar(c, &id, Dado::Idade, agora, daqui_a(AGE_MARK_SECONDS))?;
+                }
+                Ok(contas::ver::<Id>(c, &id, Dado::Copia, agora)?.map(|lookup| lookup.texto()))
+            })
+            .await
     }
 
     /// Guarda (ou renova) o bundle, com `BUNDLE_TTL_SECONDS`. Publicar um bundle
     /// tambem desfaz uma eliminacao anterior (a identidade esta viva).
     pub async fn register_bundle(&self, user_id: UserId, bundle_bytes: Vec<u8>) -> Result<(), StoreError> {
-        let mut conn = self.connection().await?;
-        let key = format!("{}:bundle:{}", self.key_prefix, user_id);
-        // So comandos permitidos pelo ACL do relay (deploy/redis/qt-redis.conf):
-        // SET + EXPIRE em vez de SETEX.
-        redis::pipe()
-            .set(&key, bundle_bytes)
-            .ignore()
-            .expire(&key, BUNDLE_TTL_SECONDS as i64)
-            .ignore()
-            .del(self.deleted_key(&user_id))
-            .ignore()
-            .query_async::<_, ()>(&mut conn)
-            .await?;
-        Ok(())
+        let _vez = self.disco.vez(&user_id).await;
+        self.desmarcar(&user_id, Marca::Apagada).await?;
+        let id = Id::de(&user_id);
+        self.disco
+            .contas
+            .escrever(move |c| Ok(contas::guardar_bundle(c, &id, &bundle_bytes, daqui_a(BUNDLE_TTL_SECONDS as i64))?))
+            .await
     }
 
     /// Apaga tudo o que o relay guarda deste utilizador: bundle, fila de mensagens, token
-    /// de notificacoes (e de quem ele e) e as contagens de hoje. Os anexos em si nao estao
-    /// ligados a quem os enviou e apagam-se sozinhos em 24 horas. Fica so a marca de conta
-    /// apagada, durante `DELETED_TTL_SECONDS`.
+    /// de notificacoes e as contagens de hoje. Os anexos em si nao estao ligados a quem os
+    /// enviou e apagam-se sozinhos em 24 horas. Fica so a marca de conta apagada, durante
+    /// `DELETED_TTL_SECONDS`.
     /// Falso: nao havia nada desta conta neste relay, e nada fica gravado.
     pub async fn delete_account(&self, user_id: &str) -> Result<bool, StoreError> {
-        let mut conn = self.connection().await?;
-        let p = &self.key_prefix;
-        let keys = [
-            format!("{p}:bundle:{user_id}"),
-            format!("{p}:otpk:{user_id}"),
-            format!("{p}:queue:{user_id}"),
-            self.queue_bytes_key(user_id),
-            self.age_key(user_id),
-            self.never_read_key(user_id),
-            format!("{p}:push:{user_id}"),
-        ];
-        let mut check = redis::pipe();
-        for k in &keys {
-            check.exists(k);
-        }
-        let found: Vec<bool> = check.query_async(&mut conn).await?;
+        let vez = self.disco.vez(user_id).await;
+        let id = Id::de(user_id);
+        let (i, j) = (id.clone(), id.clone());
+        let existia = self.disco.contas.ler(move |c| Ok(contas::existe(c, &i, agora())?)).await?
+            || self.disco.filas.ler(move |c| Ok(filas::existe(c, &j, agora())?)).await?;
         self.diarios.esquecer(user_id);
-        if !found.contains(&true) {
+        if !existia {
             return Ok(false);
         }
-        self.set_push_token(user_id, None).await?;
-        let mut pipe = redis::pipe();
-        for k in &keys {
-            pipe.del(k).ignore();
-        }
-        pipe.del(self.regem_key(user_id))
-            .ignore()
-            .set(self.deleted_key(user_id), 1u8)
-            .ignore()
-            .expire(self.deleted_key(user_id), DELETED_TTL_SECONDS as i64)
-            .ignore()
-            .query_async::<_, ()>(&mut conn)
-            .await?;
+        // Primeiro a marca: se isto parar a meio, o arranque seguinte acaba de apagar a conta.
+        let disco = self.disco.clone();
+        ate_ao_fim(async move {
+            let _vez = vez;
+            let i = id.clone();
+            disco
+                .filas
+                .escrever(move |c| {
+                    filas::esvaziar(c, &i)?;
+                    filas::desmarcar(c, &i, Marca::Nunca)?;
+                    Ok(filas::marcar(c, &i, Marca::Apagada, daqui_a(DELETED_TTL_SECONDS as i64))?)
+                })
+                .await?;
+            disco.contas.escrever(move |c| Ok(contas::apagar(c, &id)?)).await
+        })
+        .await?;
         Ok(true)
-    }
-
-    /// Chave "de quem e este token" (o token so aparece como SHA-256).
-    fn push_owner_key(&self, token: &str) -> String {
-        use sha2::{Digest, Sha256};
-        let h = Sha256::digest(token.as_bytes());
-        let hex: String = h.iter().map(|b| format!("{b:02x}")).collect();
-        format!("{}:pushowner:{hex}", self.key_prefix)
     }
 
     /// Guarda (`Some`) ou apaga (`None`) o token de notificacoes do utilizador.
@@ -448,93 +414,49 @@ impl Store {
     /// (ex.: "Esqueci-me do codigo" apaga a conta so no telemovel e cria outra), essa conta
     /// deixa de o ter. Antes o telemovel continuava a tocar por chamadas para a conta antiga.
     pub async fn set_push_token(&self, user_id: &str, token: Option<&str>) -> Result<(), StoreError> {
-        let mut conn = self.connection().await?;
-        let p = &self.key_prefix;
-        let key = format!("{p}:push:{user_id}");
-        match token {
-            Some(t) => {
-                let owner_key = self.push_owner_key(t);
-                let mut pipe = redis::pipe();
-                let prev: Option<String> = conn.get(&owner_key).await?;
-                if let Some(prev) = prev.filter(|u| u != user_id) {
-                    // So se essa conta ainda tiver este token (pode ja estar noutro telemovel).
-                    let prev_key = format!("{p}:push:{prev}");
-                    let cur: Option<String> = conn.get(&prev_key).await?;
-                    if cur.as_deref() == Some(t) {
-                        pipe.del(&prev_key).ignore();
-                    }
-                }
-                pipe.set(&key, t)
-                    .ignore()
-                    .expire(&key, PUSH_TTL_SECONDS as i64)
-                    .ignore()
-                    .set(&owner_key, user_id)
-                    .ignore()
-                    .expire(&owner_key, PUSH_TTL_SECONDS as i64)
-                    .ignore()
-                    .query_async::<_, ()>(&mut conn)
-                    .await?
-            }
-            None => {
-                let cur: Option<String> = conn.get(&key).await?;
-                let mut pipe = redis::pipe();
-                if let Some(cur) = cur {
-                    let owner_key = self.push_owner_key(&cur);
-                    let owner: Option<String> = conn.get(&owner_key).await?;
-                    if owner.as_deref() == Some(user_id) {
-                        pipe.del(&owner_key).ignore();
-                    }
-                }
-                pipe.del(&key).ignore().query_async::<_, ()>(&mut conn).await?
-            }
-        }
-        Ok(())
+        let (id, token) = (Id::de(user_id), token.map(str::to_string));
+        self.disco
+            .contas
+            .escrever(move |c| match token {
+                Some(t) => Ok(contas::guardar_token(c, &id, &t, daqui_a(PUSH_TTL_SECONDS as i64))?),
+                None => Ok(contas::tirar(c, &id, Dado::Token)?),
+            })
+            .await
     }
 
     pub async fn get_push_token(&self, user_id: &str) -> Result<Option<String>, StoreError> {
-        let mut conn = self.connection().await?;
-        Ok(conn.get(format!("{}:push:{}", self.key_prefix, user_id)).await?)
+        self.disco.token(user_id).await
     }
 
-    /// Substitui as one-time prekeys do utilizador (lista no Redis, com o TTL do bundle).
+    /// Substitui as one-time prekeys do utilizador (com o prazo do bundle).
     pub async fn replace_one_time_prekeys(&self, user_id: &str, keys: &[Vec<u8>]) -> Result<(), StoreError> {
-        let mut conn = self.connection().await?;
-        let key = format!("{}:otpk:{}", self.key_prefix, user_id);
-        let mut pipe = redis::pipe();
-        pipe.atomic().del(&key).ignore();
-        if !keys.is_empty() {
-            pipe.rpush(&key, keys).ignore().expire(&key, BUNDLE_TTL_SECONDS as i64).ignore();
-        }
-        pipe.query_async::<_, ()>(&mut conn).await?;
-        Ok(())
+        let (id, keys) = (Id::de(user_id), keys.to_vec());
+        self.disco.contas.escrever(move |c| Ok(contas::trocar_prekeys(c, &id, &keys, daqui_a(BUNDLE_TTL_SECONDS as i64))?)).await
     }
 
-    /// Tira (e apaga) uma one-time prekey do utilizador, se houver. LPOP e atomico:
-    /// dois pedidos ao mesmo tempo nunca recebem a mesma.
+    /// Tira (e apaga) uma one-time prekey do utilizador, se houver. So sai daqui depois de estar
+    /// apagada no disco: a mesma nunca e entregue duas vezes, nem que o relay morra a meio.
     pub async fn pop_one_time_prekey(&self, user_id: &str) -> Result<Option<Vec<u8>>, StoreError> {
-        let mut conn = self.connection().await?;
-        Ok(conn.lpop(format!("{}:otpk:{}", self.key_prefix, user_id), None).await?)
+        let id = Id::de(user_id);
+        self.disco.contas.escrever(move |c| Ok(contas::tirar_prekey(c, &id, agora())?)).await
     }
 
     /// Quantas one-time prekeys restam (testes e estatisticas).
     pub async fn count_one_time_prekeys(&self, user_id: &str) -> Result<usize, StoreError> {
-        let mut conn = self.connection().await?;
-        Ok(conn.llen(format!("{}:otpk:{}", self.key_prefix, user_id)).await?)
+        let id = Id::de(user_id);
+        self.disco.contas.ler(move |c| Ok(contas::contar_prekeys(c, &id, agora())?)).await
     }
 
     pub async fn get_bundle(&self, user_id: &str) -> Result<Option<Vec<u8>>, StoreError> {
-        let mut conn = self.connection().await?;
-        let key = format!("{}:bundle:{}", self.key_prefix, user_id);
-        let value: Option<Vec<u8>> = conn.get(key).await?;
-        Ok(value)
+        let id = Id::de(user_id);
+        self.disco.contas.ler(move |c| Ok(contas::bundle(c, &id, agora())?)).await
     }
 
     /// A conta tem bundle publicado (passou a prova de trabalho e abriu a app nos
     /// ultimos 90 dias)? So estas contas podem escrever no relay alem do registo.
-    /// `EXISTS` em vez de ler o bundle (~1,4 KB) so para saber se existe.
     pub async fn is_registered(&self, user_id: &str) -> Result<bool, StoreError> {
-        let mut conn = self.connection().await?;
-        Ok(conn.exists(self.bundle_key(user_id)).await?)
+        let id = Id::de(user_id);
+        self.disco.contas.ler(move |c| Ok(contas::registada(c, &id, agora())?)).await
     }
 
     /// Poe uma mensagem na fila de `to`. So entre contas registadas: `from` (quem
@@ -551,7 +473,7 @@ impl Store {
 
     /// Como `enqueue`. `new_sender`: conta com menos de 7 dias, que nao usa a parte final da fila
     /// (fica para quem ja escrevia antes). Nao fica com o conteudo: se a conta nao estiver neste
-    /// relay, quem chama ainda o tem para o passar a outro, sem copias.
+    /// relay, quem chama ainda o tem para o passar a outro.
     pub async fn enqueue_seats(
         &self,
         from: Sender<'_>,
@@ -560,27 +482,18 @@ impl Store {
         ciphertext: &[u8],
         new_sender: bool,
     ) -> Result<u64, StoreError> {
-        self.enqueue_inner(from, to, sealed_from, ciphertext, new_sender).await
+        self.enqueue_inner(from, to, sealed_from.to_vec(), ciphertext.to_vec(), new_sender).await
     }
 
     /// Mensagem vinda de outro relay da federacao (`federation.rs`): quem envia esta registado
     /// LA (o outro relay ja verificou e aplicou os limites dele); aqui so o destinatario conta.
     pub async fn enqueue_from_peer(&self, to: UserId, sealed_from: Vec<u8>, ciphertext: Vec<u8>, new_sender: bool) -> Result<u64, StoreError> {
-        self.enqueue_inner(Sender::Peer, &to, &sealed_from, &ciphertext, new_sender).await
+        self.enqueue_inner(Sender::Peer, &to, sealed_from, ciphertext, new_sender).await
     }
 
-    /// Poe a mensagem na fila numa so ida ao Redis: as verificacoes (conta apagada,
-    /// destinatario e remetente registados, fila cheia) vao no MESMO pedido que a escrita
-    /// (RPUSH + EXPIRE), e se alguma falhar a entrada e retirada a seguir (LREM). Antes eram
-    /// dois pedidos seguidos (verificar, depois escrever) e um `INCR` por mensagem.
-    ///
-    /// Escrever antes de verificar e seguro: uma conta apagada ou desconhecida nao tem
-    /// ninguem a ler a fila, e numa fila cheia a entrada fica depois da posicao 1000, onde a
-    /// entrega (que le no maximo 100) nao chega. Se a fila nao existia, o LREM deixa-a vazia e
-    /// o Redis apaga-a: nao fica nada. Se ja existia (bundle expirado, conta levada para outro
-    /// relay pela federacao, fila cheia), o desfazer repoe o prazo que ela tinha (`TTL` lido no
-    /// mesmo pedido), para uma recusa nunca prolongar a vida de uma fila velha.
-    /// So comandos do ACL do relay: LLEN, EXISTS, TTL, RPUSH, EXPIRE, LREM.
+    /// Poe a mensagem na fila. As verificacoes (conta apagada, remetente e destinatario
+    /// registados, fila cheia) e a escrita vao na mesma transacao: uma recusa nao grava nada. So
+    /// responde com a mensagem ja no disco.
     pub async fn enqueue(
         &self,
         from: Sender<'_>,
@@ -588,255 +501,109 @@ impl Store {
         sealed_from: Vec<u8>,
         ciphertext: Vec<u8>,
     ) -> Result<u64, StoreError> {
-        self.enqueue_inner(from, &to, &sealed_from, &ciphertext, false).await
+        self.enqueue_inner(from, &to, sealed_from, ciphertext, false).await
     }
 
     async fn enqueue_inner(
         &self,
         from: Sender<'_>,
         to: &str,
-        sealed_from: &[u8],
-        ciphertext: &[u8],
+        sealed_from: Vec<u8>,
+        ciphertext: Vec<u8>,
         new_sender: bool,
     ) -> Result<u64, StoreError> {
-        let mut conn = self.connection().await?;
-        let key = format!("{}:queue:{}", self.key_prefix, to);
-        let id = self.next_id(&mut conn).await?;
-        let entry = encode_entry(id, sealed_from, ciphertext);
-        let bytes_key = self.queue_bytes_key(to);
-        let entry_len = entry.len() as i64;
-        let (max_msgs, max_bytes) = if new_sender {
-            (MAX_QUEUED_MESSAGES_PER_USER as i64 * NEW_SENDER_QUEUE_PCT / 100, MAX_QUEUED_BYTES_PER_USER * NEW_SENDER_QUEUE_PCT / 100)
-        } else {
-            (MAX_QUEUED_MESSAGES_PER_USER as i64, MAX_QUEUED_BYTES_PER_USER)
+        let parte = |tudo: i64| if new_sender { tudo.saturating_mul(NEW_SENDER_QUEUE_PCT) / 100 } else { tudo };
+        let limites = filas::Limites {
+            mensagens: parte(MAX_QUEUED_MESSAGES_PER_USER as i64),
+            bytes: parte(MAX_QUEUED_BYTES_PER_USER),
+            total: parte(self.disco.cfg.max_filas_bytes.min(i64::MAX as u64) as i64),
         };
-
-        let mut pipe = redis::pipe();
-        pipe.llen(&key).exists(self.deleted_key(to)).exists(self.bundle_key(to)).ttl(&key);
-        if let Sender::Check(f) = from {
-            pipe.exists(self.bundle_key(f));
-        }
-        pipe.rpush(&key, &entry).expire(&key, QUEUE_TTL_SECONDS).ignore();
-        pipe.incr(&bytes_key, entry_len).expire(&bytes_key, QUEUE_TTL_SECONDS).ignore();
-        pipe.exists(self.never_read_key(to));
-        let v: Vec<redis::Value> = pipe.query_async(&mut conn).await?;
-        let at = |i: usize| v.get(i).ok_or_else(|| redis::RedisError::from((redis::ErrorKind::TypeError, "resposta curta")));
-        let len_before: usize = redis::from_redis_value(at(0)?)?;
-        let deleted: bool = redis::from_redis_value(at(1)?)?;
-        let to_registered: bool = redis::from_redis_value(at(2)?)?;
-        let ttl_before: i64 = redis::from_redis_value(at(3)?)?;
-        let (from_registered, tail): (Option<bool>, usize) = match from {
-            Sender::Check(_) => (Some(redis::from_redis_value(at(4)?)?), 5),
-            _ => (None, 4),
+        let de = match from {
+            Sender::Check(f) => Some(Id::de(f)),
+            _ => None,
         };
-        let len_after: usize = redis::from_redis_value(at(tail)?)?;
-        let bytes_after: i64 = redis::from_redis_value(at(tail + 1)?)?;
-        let never_read: bool = redis::from_redis_value(at(tail + 2)?)?;
-
-        // Por esta ordem: "apagou a conta" continua a ser a resposta para quem apagou
-        // (a app mostra um aviso), mesmo que o bundle ja nao exista.
-        let refused = if deleted {
-            Some(StoreError::RecipientDeleted)
-        } else if from_registered == Some(false) {
-            Some(StoreError::SenderNotRegistered)
-        } else if !to_registered {
-            Some(StoreError::RecipientUnknown)
-        } else if len_before as i64 >= max_msgs || (len_before > 0 && bytes_after > max_bytes) {
-            Some(StoreError::QueueFull)
-        } else {
-            None
-        };
-        if let Some(e) = refused {
-            let mut undo = redis::pipe();
-            undo.lrem(&key, 1, &entry).ignore();
-            // Nada deste pedido fica no Redis, nem o contador de uma fila que nao existe.
-            if bytes_after <= entry_len {
-                undo.del(&bytes_key).ignore();
-            } else {
-                undo.decr(&bytes_key, entry_len).ignore();
-            }
-            if len_after > 1 && ttl_before > 0 {
-                undo.expire(&key, ttl_before).ignore();
-            }
-            undo.query_async::<_, ()>(&mut conn).await?;
-            return Err(e);
-        }
-        // Fila vazia: o contador recomeca aqui (uma fila que expirou nao o acertou).
-        // Conta que nunca confirmou nada: a fila dura menos.
-        if (len_before == 0 && bytes_after != entry_len) || never_read {
-            let mut fix = redis::pipe();
-            if len_before == 0 && bytes_after != entry_len {
-                fix.set(&bytes_key, entry_len).ignore().expire(&bytes_key, QUEUE_TTL_SECONDS).ignore();
-            }
-            if never_read {
-                fix.expire(&key, NEVER_READ_QUEUE_TTL_SECONDS).ignore();
-                fix.expire(&bytes_key, NEVER_READ_QUEUE_TTL_SECONDS).ignore();
-            }
-            fix.query_async::<_, ()>(&mut conn).await?;
-        }
+        let para = Id::de(to);
+        let prazos = (QUEUE_TTL_SECONDS * 1000, NEVER_READ_QUEUE_TTL_SECONDS * 1000);
         // O id (interno da fila) serve so para confirmar e para medir o tempo de entrega
         // (latency.rs).
-        Ok(id)
+        self.disco
+            .filas
+            .escrever(move |c| filas::por(c, c.contas()?, de.as_ref(), &para, &sealed_from, &ciphertext, limites, agora(), prazos))
+            .await
     }
 
     /// Devolve (SEM apagar) as proximas mensagens da fila, ate `max_bytes`
-    /// estimados de payload (para caber num frame Noise). Entradas corrompidas
-    /// sao descartadas em vez de provocarem panic.
+    /// estimados de payload (para caber num frame Noise).
     pub async fn peek_messages(
         &self,
         user_id: &str,
         max_bytes: usize,
     ) -> Result<Vec<QueuedMessage>, StoreError> {
-        Ok(self.peek_messages_raw(user_id, max_bytes).await?.into_iter().map(|(m, _)| m).collect())
+        let id = Id::de(user_id);
+        self.disco.filas.ler(move |c| Ok(filas::proximas(c, &id, max_bytes, agora())?)).await
     }
 
-    /// Como `peek_messages`, com cada entrada tambem em bruto (como esta no Redis): a
-    /// ligacao guarda-as para a confirmacao apagar sem voltar a ler a fila (`ack_known`).
-    pub async fn peek_messages_raw(
-        &self,
-        user_id: &str,
-        max_bytes: usize,
-    ) -> Result<Vec<(QueuedMessage, Vec<u8>)>, StoreError> {
-        let mut conn = self.connection().await?;
-        let key = format!("{}:queue:{}", self.key_prefix, user_id);
-        let mut out = Vec::new();
-        let mut budget = 0usize;
-        // Primeiro so as 16 primeiras entradas: com mensagens grandes, so 1 a 3 cabem
-        // numa pagina e ler 100 do Redis era desperdicio. So se couberem todas e que
-        // le as seguintes (ate 100, como antes).
-        let mut from = 0isize;
-        for to in [PEEK_FIRST - 1, PEEK_MAX - 1] {
-            let raw_entries: Vec<Vec<u8>> = conn.lrange(&key, from, to).await?;
-            let got = raw_entries.len();
-            for raw in raw_entries {
-                match decode_entry(&raw) {
-                    Some(m) => {
-                        // JSON serializa cada byte como ate 4 caracteres.
-                        let est = (m.sealed_from.len() + m.ciphertext.len()) * 4 + 64;
-                        if !out.is_empty() && budget + est > max_bytes {
-                            return Ok(out);
-                        }
-                        budget += est;
-                        out.push((m, raw));
-                    }
-                    None => {
-                        conn.lrem::<_, _, ()>(&key, 1, raw).await?;
-                    }
-                }
-            }
-            if got < (to - from + 1) as usize {
-                break; // nao ha mais entradas
-            }
-            from = to + 1;
-        }
-        Ok(out)
-    }
-
-    /// Apaga da fila as mensagens confirmadas (por id).
-    ///
-    /// O cliente confirma o que acabou de ler, que esta no INICIO da fila: le so
-    /// essas entradas (antes lia a fila inteira a cada confirmacao, o que ficava
-    /// mais lento quanto maior a fila) e apaga-as todas num so pedido ao Redis.
-    /// So se alguma nao estiver logo no inicio e que procura no que cabe numa pagina
-    /// (`ACK_WINDOW_BYTES`), e nunca na fila inteira: o que ja foi entregue esta sempre ai,
+    /// Apaga da fila as mensagens confirmadas (por id). So as que estejam no inicio, ate onde uma
+    /// entrega chega, e nunca procura na fila inteira: o que ja foi entregue esta sempre ai,
     /// porque a fila so perde mensagens do inicio. Um id desconhecido e ignorado.
-    /// LREM apaga a entrada exata: duas confirmacoes ao mesmo tempo (ex.: uma
-    /// ligacao antiga e a nova) nunca apagam mensagens por confirmar.
     pub async fn ack_messages(&self, user_id: &str, ids: &[u64]) -> Result<usize, StoreError> {
         Ok(self.ack_messages_ids(user_id, ids).await?.len())
     }
 
-    /// Confirmacao com as entradas que esta ligacao acabou de entregar (`known`, de
-    /// `peek_messages_raw`): LREM pelo valor exato, num so pedido, sem ler a fila antes.
-    /// Os ids que nao estiverem em `known` seguem o caminho de sempre (`ack_messages_ids`).
-    /// As entradas confirmadas saem de `known`. Como no LREM de sempre, duas ligacoes da
-    /// mesma conta a confirmar o mesmo id so o tiram uma vez.
-    pub async fn ack_known(
-        &self,
-        user_id: &str,
-        ids: &[u64],
-        known: &mut Vec<(u64, Vec<u8>)>,
-    ) -> Result<Vec<u64>, StoreError> {
+    /// Como `ack_messages`, mas devolve os ids que sairam mesmo da fila (para a
+    /// medicao do tempo de entrega nao contar ids repetidos ou alheios).
+    pub async fn ack_messages_ids(&self, user_id: &str, ids: &[u64]) -> Result<Vec<u64>, StoreError> {
+        self.ack_known(user_id, ids, &mut Vec::new()).await
+    }
+
+    /// Confirmacao com os ids que esta ligacao acabou de entregar (`known`): esses apagam-se sem
+    /// ver onde estao na fila, e saem de `known`. Os outros seguem as regras de `ack_messages`.
+    /// Duas confirmacoes do mesmo id (ex.: uma ligacao antiga e a nova) so o tiram uma vez.
+    pub async fn ack_known(&self, user_id: &str, ids: &[u64], known: &mut Vec<u64>) -> Result<Vec<u64>, StoreError> {
         let mut seen = std::collections::HashSet::new();
-        let (mut cached, mut rest) = (Vec::new(), Vec::new());
+        let (mut entregues, mut outras) = (Vec::new(), Vec::new());
         for &id in ids {
             if !seen.insert(id) {
                 continue;
             }
-            match known.iter().position(|(k, _)| *k == id) {
-                Some(i) => cached.push(known.swap_remove(i)),
-                None => rest.push(id),
+            match known.iter().position(|k| *k == id) {
+                Some(i) => entregues.push(known.swap_remove(i)),
+                None => outras.push(id),
             }
         }
         if known.is_empty() {
             *known = Vec::new();
         }
-        let mut out = Vec::new();
-        if !cached.is_empty() {
-            let mut conn = self.connection().await?;
-            let key = format!("{}:queue:{}", self.key_prefix, user_id);
-            let mut pipe = redis::pipe();
-            for (_, raw) in &cached {
-                pipe.lrem(&key, 1, raw);
-            }
-            let total: i64 = cached.iter().map(|(_, raw)| raw.len() as i64).sum();
-            let bytes_key = self.queue_bytes_key(user_id);
-            pipe.decr(&bytes_key, total).ignore().expire(&bytes_key, QUEUE_TTL_SECONDS).ignore();
-            let removed: Vec<usize> = pipe.query_async(&mut conn).await?;
-            out.extend(cached.iter().zip(removed).filter(|(_, n)| *n > 0).map(|((id, _), _)| *id));
+        if seen.is_empty() {
+            return Ok(Vec::new());
         }
-        if !rest.is_empty() {
-            out.extend(self.ack_messages_ids(user_id, &rest).await?);
-        }
-        Ok(out)
+        let id = Id::de(user_id);
+        self.disco.filas.escrever(move |c| Ok(filas::confirmar(c, &id, &entregues, &outras, agora())?)).await
+    }
+}
+
+/// Um trabalho nos dois ficheiros vai ate ao fim, mesmo que quem o pediu feche a ligacao a meio.
+async fn ate_ao_fim<T: Send + 'static>(trabalho: impl std::future::Future<Output = Result<T, StoreError>> + Send + 'static) -> Result<T, StoreError> {
+    tokio::spawn(trabalho).await.unwrap_or_else(|_| Err(StoreError::Base("trabalho interrompido".into())))
+}
+
+impl Disco {
+    pub(crate) async fn token(&self, user_id: &str) -> Result<Option<String>, StoreError> {
+        let id = Id::de(user_id);
+        self.contas.ler(move |c| Ok(contas::ver(c, &id, Dado::Token, agora())?)).await
     }
 
-
-    /// Como `ack_messages`, mas devolve os ids que sairam mesmo da fila (para a
-    /// medicao do tempo de entrega nao contar ids repetidos ou alheios).
-    pub async fn ack_messages_ids(&self, user_id: &str, ids: &[u64]) -> Result<Vec<u64>, StoreError> {
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut conn = self.connection().await?;
-        let key = format!("{}:queue:{}", self.key_prefix, user_id);
-        let mut wanted: std::collections::HashSet<u64> = ids.iter().copied().collect();
-        let mut pipe = redis::pipe();
-        let mut pending = 0usize;
-        let mut freed = 0i64;
-        let mut order: Vec<u64> = Vec::new();
-        let first = wanted.len();
-        let head: Vec<Vec<u8>> = conn.lrange(&key, 0, first as isize - 1).await?;
-        let scanned = head.len();
-        for raw in head {
-            if let Some(m) = decode_entry(&raw) {
-                if wanted.remove(&m.id) {
-                    freed += raw.len() as i64;
-                    pipe.lrem(&key, 1, raw);
-                    pending += 1;
-                    order.push(m.id);
+    /// A Google ou a Apple dizem que este token ja nao serve.
+    pub(crate) async fn token_morto(&self, user_id: &str, token: String) -> Result<(), StoreError> {
+        let id = Id::de(user_id);
+        self.contas
+            .escrever(move |c| {
+                if contas::ver(c, &id, Dado::Token, agora())?.as_ref() == Some(&token) {
+                    contas::tirar(c, &id, Dado::Token)?;
                 }
-            }
-        }
-        // A fila tem mais entradas para la das que lemos: procura as que faltam, so ate onde uma
-        // entrega chega.
-        if !wanted.is_empty() && scanned == first {
-            for (m, raw) in self.peek_messages_raw(user_id, ACK_WINDOW_BYTES).await? {
-                if wanted.remove(&m.id) {
-                    freed += raw.len() as i64;
-                    pipe.lrem(&key, 1, raw);
-                    pending += 1;
-                    order.push(m.id);
-                }
-            }
-        }
-        if pending == 0 {
-            return Ok(Vec::new());
-        }
-        let bytes_key = self.queue_bytes_key(user_id);
-        pipe.decr(&bytes_key, freed).ignore().expire(&bytes_key, QUEUE_TTL_SECONDS).ignore();
-        let removed: Vec<usize> = pipe.query_async(&mut conn).await?;
-        Ok(order.into_iter().zip(removed).filter(|(_, n)| *n > 0).map(|(id, _)| id).collect())
+                Ok(())
+            })
+            .await
     }
 }
 
@@ -1026,8 +793,7 @@ impl Store {
 //   {p}:report:{id}            [8 recebida_em ms BE][denuncia cifrada], TTL 30 dias
 //   {p}:reports                lista dos ids (os que expiraram saem ao listar)
 //   {p}:report_seq             contador dos ids
-//   {p}:ban:{conta}            conta banida (sem TTL)
-//   {p}:bans                   lista das contas banidas
+// As contas banidas estao em `contas.db` (sem prazo).
 impl Store {
     /// Guarda uma denuncia (bytes opacos). Devolve o id.
     pub async fn submit_report(&self, reporter: &str, sealed: Vec<u8>, old_account: bool) -> Result<u64, StoreError> {
@@ -1105,65 +871,53 @@ impl Store {
 
     /// Bane a conta: apaga o bundle, as one-time prekeys, a fila e a campainha, e marca-a.
     pub async fn ban(&self, user_id: &str) -> Result<(), StoreError> {
-        let mut conn = self.connection().await?;
-        let p = &self.key_prefix;
-        redis::pipe()
-            .del(format!("{p}:bundle:{user_id}"))
-            .ignore()
-            .del(format!("{p}:otpk:{user_id}"))
-            .ignore()
-            .del(format!("{p}:queue:{user_id}"))
-            .ignore()
-            .del(self.queue_bytes_key(user_id))
-            .ignore()
-            .del(format!("{p}:push:{user_id}"))
-            .ignore()
-            .set(format!("{p}:ban:{user_id}"), 1u8)
-            .ignore()
-            .lrem(format!("{p}:bans"), 0, user_id)
-            .ignore()
-            .rpush(format!("{p}:bans"), user_id)
-            .ignore()
-            .query_async::<_, ()>(&mut conn)
-            .await?;
-        Ok(())
+        self.por_ou_tirar_banimento(user_id, true).await
     }
 
     pub async fn unban(&self, user_id: &str) -> Result<(), StoreError> {
-        let mut conn = self.connection().await?;
-        let p = &self.key_prefix;
-        redis::pipe()
-            .del(format!("{p}:ban:{user_id}"))
-            .ignore()
-            .lrem(format!("{p}:bans"), 0, user_id)
-            .ignore()
-            .query_async::<_, ()>(&mut conn)
-            .await?;
-        Ok(())
+        self.por_ou_tirar_banimento(user_id, false).await
+    }
+
+    async fn por_ou_tirar_banimento(&self, user_id: &str, banir: bool) -> Result<(), StoreError> {
+        let vez = self.disco.vez(user_id).await;
+        let (disco, id) = (self.disco.clone(), Id::de(user_id));
+        ate_ao_fim(async move {
+            let _vez = vez;
+            let i = id.clone();
+            disco.contas.escrever(move |c| Ok(if banir { contas::banir(c, &i) } else { contas::levantar(c, &i) }?)).await?;
+            // Se isto parar a meio, o arranque seguinte deita fora a fila das banidas.
+            disco
+                .filas
+                .escrever(move |c| {
+                    if banir {
+                        filas::esvaziar(c, &id)?;
+                    }
+                    let (sim, nao) = if banir { (Marca::Banida, Marca::Levantada) } else { (Marca::Levantada, Marca::Banida) };
+                    filas::desmarcar(c, &id, nao)?;
+                    Ok(filas::marcar(c, &id, sim, daqui_a(BAN_MARK_SECONDS))?)
+                })
+                .await
+        })
+        .await
     }
 
     pub async fn is_banned(&self, user_id: &str) -> Result<bool, StoreError> {
-        let mut conn = self.connection().await?;
-        let v: Option<Vec<u8>> = conn.get(format!("{}:ban:{}", self.key_prefix, user_id)).await?;
-        Ok(v.is_some())
+        let id = Id::de(user_id);
+        self.disco.contas.ler(move |c| Ok(contas::banida(c, &id)?)).await
     }
 
     pub async fn list_bans(&self) -> Result<Vec<String>, StoreError> {
-        let mut conn = self.connection().await?;
-        Ok(conn.lrange(format!("{}:bans", self.key_prefix), 0, -1).await?)
+        self.disco.contas.ler(|c| Ok(contas::banidas(c)?.iter().map(Id::texto).collect())).await
     }
 }
 
 // ------------------------------------------------------------ copia de recuperacao
 //
-// Bytes cifrados pela app (o relay nao os le). Com as copias no disco (`backups.rs`) o conteudo
-// fica num ficheiro e aqui so o indice; `bkpart` serve as partes a meio do envio e as copias
-// ainda por mover. Chaves:
-//   {p}:bkhead:{lookup}               "{geracao}:{partes}" da copia atual
-//   {p}:bkpart:{lookup}:{geracao}:{i} uma parte
-//   {p}:bkown:{lookup}                a conta dona (so ela substitui a copia)
-//   {p}:bkof:{conta}                  o lookup da copia desta conta (para a apagar com ela)
-//   {p}:bkat:{conta}                  quando mudou (entre relays fica a mais recente, replicas.rs)
+// Bytes cifrados pela app (o relay nao os le). O conteudo fica num ficheiro (`backups.rs`) e aqui
+// so o indice (`contas::Copia`: geracao, partes, dona e prazo). As partes a meio do envio, e as
+// copias de um relay sem a pasta das copias, ficam em `copia_parte`. De cada conta guarda-se
+// tambem o lookup da copia dela, quando mudou (entre relays fica a mais recente, replicas.rs) e
+// qual e que esta a meio do envio.
 
 /// De onde vem uma copia que esta a ser gravada.
 #[derive(Debug, Clone, Copy)]
@@ -1175,21 +929,16 @@ enum Carimbo {
 }
 
 impl Store {
-    pub(crate) fn bk_keys(&self, lookup: &str) -> (String, String) {
-        let p = &self.key_prefix;
-        (format!("{p}:bkhead:{lookup}"), format!("{p}:bkown:{lookup}"))
+    /// O indice de uma copia.
+    pub(crate) async fn copia(&self, lookup: &str) -> Result<Option<contas::Copia>, StoreError> {
+        let lookup = Id::de(lookup);
+        self.disco.contas.ler(move |c| Ok(contas::copia(c, &lookup, agora())?)).await
     }
 
-    pub(crate) fn bk_part(&self, lookup: &str, generation: &str, i: u32) -> String {
-        format!("{}:bkpart:{lookup}:{generation}:{i}", self.key_prefix)
-    }
-
-    pub(crate) async fn bk_head(&self, conn: &mut redis::aio::ConnectionManager, lookup: &str) -> Result<Option<(String, u32)>, StoreError> {
-        let head: Option<String> = conn.get(self.bk_keys(lookup).0).await?;
-        Ok(head.and_then(|h| {
-            let (g, n) = h.split_once(':')?;
-            Some((g.to_string(), n.parse().ok()?))
-        }))
+    /// O lookup da copia desta conta.
+    pub(crate) async fn lookup_de(&self, owner: &str) -> Result<Option<String>, StoreError> {
+        let id = Id::de(owner);
+        self.disco.contas.ler(move |c| Ok(contas::ver::<Id>(c, &id, Dado::Copia, agora())?.map(|l| l.texto()))).await
     }
 
     /// Guarda uma parte; na ultima, troca a copia atual pela nova.
@@ -1234,37 +983,8 @@ impl Store {
         data: Vec<u8>,
         carimbo: Carimbo,
     ) -> Result<(), StoreError> {
-        let mut conn = self.connection().await?;
-        let (head_key, own_key) = self.bk_keys(lookup);
-        let current_owner: Option<String> = conn.get(&own_key).await?;
-        if current_owner.as_deref().is_some_and(|o| o != owner) {
-            return Err(StoreError::BackupNotOwner);
-        }
-        // Uma so copia a meio por conta: a anterior que ficou por acabar sai aqui.
-        let stage_key = format!("{}:bkstage:{owner}", self.key_prefix);
-        let stage = format!("{lookup}:{generation}");
-        let previous: Option<String> = conn.get(&stage_key).await?;
-        if previous.as_deref() != Some(stage.as_str()) {
-            let mut pipe = redis::pipe();
-            if let Some((l, g)) = previous.as_deref().and_then(|p| p.split_once(':')) {
-                // A copia ja publicada nunca sai daqui.
-                if self.bk_head(&mut conn, l).await?.is_none_or(|(head, _)| head != g) {
-                    for i in 0..crate::protocol::BACKUP_PARTS_MAX {
-                        pipe.del(self.bk_part(l, g, i)).ignore();
-                    }
-                }
-            }
-            pipe.set(&stage_key, &stage).ignore().expire(&stage_key, BACKUP_STAGE_TTL_SECONDS).ignore();
-            pipe.query_async::<_, ()>(&mut conn).await?;
-        }
-        let key = self.bk_part(lookup, generation, part);
-        redis::pipe()
-            .set(&key, data)
-            .ignore()
-            .expire(&key, BACKUP_STAGE_TTL_SECONDS)
-            .ignore()
-            .query_async::<_, ()>(&mut conn)
-            .await?;
+        let (dona, l, g) = (Id::de(owner), Id::de(lookup), generation.to_string());
+        self.disco.contas.escrever(move |c| guardar_a_meio(c, &dona, &l, &g, part, &data)).await?;
         if part + 1 != parts {
             return Ok(());
         }
@@ -1273,63 +993,64 @@ impl Store {
             None => None,
         };
         // Dentro da nossa vez: uma copia de outro relay nunca passa por cima de algo mais recente.
-        if let Carimbo::Replica { at, .. } = carimbo {
-            let local: Option<u64> = conn.get(self.bk_at_key(owner)).await?;
-            if local.is_some_and(|l| l > at) {
-                return Ok(());
-            }
-        }
         // Ultima parte: confirma que chegaram todas antes de trocar.
-        let mut chunks = Vec::with_capacity(parts as usize);
-        for i in 0..parts {
-            let v: Option<Vec<u8>> = conn.get(self.bk_part(lookup, generation, i)).await?;
-            chunks.push(v.ok_or(StoreError::BackupIncomplete)?);
-        }
+        let (dona, l, g) = (Id::de(owner), Id::de(lookup), generation.to_string());
+        let chunks = self
+            .disco
+            .contas
+            .ler(move |c| {
+                if let Carimbo::Replica { at, .. } = carimbo {
+                    if contas::ver::<i64>(c, &dona, Dado::CopiaEm, agora())?.is_some_and(|local| local as u64 > at) {
+                        return Ok(None);
+                    }
+                }
+                contas::partes(c, &l, &g, parts, agora())?.map(Some).ok_or(StoreError::BackupIncomplete)
+            })
+            .await?;
+        let Some(chunks) = chunks else { return Ok(()) };
         // No disco antes de trocar: se falhar, a copia anterior fica como estava e a app volta a
         // tentar.
         if let (Some(b), Some(t)) = (&self.backups, turn.take()) {
             turn = Some(b.write(t, lookup, chunks).await?);
         }
-        let old = self.bk_head(&mut conn, lookup).await?;
-        let of_key = format!("{}:bkof:{owner}", self.key_prefix);
-        let previous_lookup: Option<String> = conn.get(&of_key).await?;
         let ttl = match carimbo {
             Carimbo::App => BACKUP_TTL_SECONDS,
             Carimbo::Replica { ttl, .. } => ttl,
         };
-        match carimbo {
-            Carimbo::App => {
-                self.bk_bump(owner, ttl).await?;
-            }
-            Carimbo::Replica { at, .. } => self.bk_set_at(owner, at, ttl).await?,
-        }
-        let mut pipe = redis::pipe();
-        pipe.set(&head_key, format!("{generation}:{parts}")).ignore().expire(&head_key, ttl).ignore();
-        pipe.set(&own_key, owner).ignore().expire(&own_key, ttl).ignore();
-        pipe.set(&of_key, lookup).ignore().expire(&of_key, ttl).ignore();
-        pipe.del(&stage_key).ignore();
-        for i in 0..parts {
-            let key = self.bk_part(lookup, generation, i);
-            if self.backups.is_some() {
-                pipe.del(key).ignore();
-            } else {
-                pipe.expire(key, ttl).ignore();
-            }
-        }
-        if let Some((g, n)) = old.filter(|(g, _)| g != generation) {
-            for i in 0..n {
-                pipe.del(self.bk_part(lookup, &g, i)).ignore();
-            }
-        }
-        pipe.query_async::<_, ()>(&mut conn).await?;
+        let (dona, l, g, em_ficheiro) = (Id::de(owner), Id::de(lookup), generation.to_string(), self.backups.is_some());
+        let previous_lookup = self
+            .disco
+            .contas
+            .escrever(move |c| {
+                let (agora, prazo) = (agora(), daqui_a(ttl));
+                match contas::copia(c, &l, agora)? {
+                    Some(old) if old.geracao != g => contas::tirar_partes(c, &l, &old.geracao)?,
+                    _ => {}
+                }
+                match carimbo {
+                    Carimbo::App => crate::replicas::copia_mudou(c, &dona, prazo)?,
+                    Carimbo::Replica { at, .. } => contas::guardar(c, &dona, Dado::CopiaEm, at as i64, prazo)?,
+                }
+                if em_ficheiro {
+                    contas::tirar_partes(c, &l, &g)?;
+                } else {
+                    contas::prazo_das_partes(c, &l, &g, prazo)?;
+                }
+                contas::guardar_copia(c, &l, &contas::Copia { geracao: g, partes: parts, dona: Some(dona.clone()), expira: prazo })?;
+                contas::tirar(c, &dona, Dado::Envio)?;
+                let previous: Option<Id> = contas::ver(c, &dona, Dado::Copia, agora)?;
+                contas::guardar(c, &dona, Dado::Copia, &l, prazo)?;
+                Ok(previous.filter(|p| *p != l).map(|p| p.texto()))
+            })
+            .await?;
         // O ficheiro "envelhece" o que ja passou do prazo, para a limpeza o apagar na altura.
         if let (Some(b), true) = (&self.backups, ttl < BACKUP_TTL_SECONDS) {
             b.set_age(lookup, std::time::Duration::from_secs((BACKUP_TTL_SECONDS - ttl) as u64)).await?;
         }
         drop(turn);
         // Palavras novas: a copia das palavras antigas desta conta deixa de servir.
-        if let Some(prev) = previous_lookup.filter(|l| l != lookup) {
-            self.delete_backup_lookup(&mut conn, &prev, owner).await?;
+        if let Some(prev) = previous_lookup {
+            self.delete_backup_lookup(&prev, owner).await?;
         }
         Ok(())
     }
@@ -1337,15 +1058,23 @@ impl Store {
     /// Uma parte da copia atual: `(partes, dados)`. `None` so quando nao ha mesmo copia: com
     /// indice e sem dados e um erro.
     pub async fn backup_get(&self, lookup: &str, part: u32) -> Result<Option<(u32, Vec<u8>)>, StoreError> {
-        let mut conn = self.connection().await?;
-        let Some((generation, parts)) = self.bk_head(&mut conn, lookup).await? else { return Ok(None) };
-        // Primeiro o Redis: copias ainda por mover (ou gravadas por um relay da versao anterior).
-        if part < parts {
-            let data: Option<Vec<u8>> = conn.get(self.bk_part(lookup, &generation, part)).await?;
-            if let Some(d) = data {
-                return Ok(Some((parts, d)));
-            }
-        }
+        let l = Id::de(lookup);
+        let na_base = self
+            .disco
+            .contas
+            .ler(move |c| {
+                let agora = agora();
+                let Some(copia) = contas::copia(c, &l, agora)? else { return Ok(None) };
+                let dados = if part < copia.partes { contas::parte(c, &l, &copia.geracao, part, agora)? } else { None };
+                Ok(Some((copia.partes, dados)))
+            })
+            .await?;
+        // Primeiro a base: copias que ainda nao passaram para um ficheiro.
+        let parts = match na_base {
+            None => return Ok(None),
+            Some((parts, Some(dados))) => return Ok(Some((parts, dados))),
+            Some((parts, None)) => parts,
+        };
         if let Some(b) = &self.backups {
             if let Some(mut chunks) = b.read(lookup).await? {
                 let n = chunks.len() as u32;
@@ -1359,15 +1088,8 @@ impl Store {
         Err(StoreError::BackupDisk(std::io::Error::new(std::io::ErrorKind::NotFound, "copia em falta")))
     }
 
-    async fn delete_backup_lookup(
-        &self,
-        conn: &mut redis::aio::ConnectionManager,
-        lookup: &str,
-        owner: &str,
-    ) -> Result<(), StoreError> {
-        let (head_key, own_key) = self.bk_keys(lookup);
-        let current_owner: Option<String> = conn.get(&own_key).await?;
-        if current_owner.as_deref() != Some(owner) {
+    async fn delete_backup_lookup(&self, lookup: &str, owner: &str) -> Result<(), StoreError> {
+        if self.copia(lookup).await?.is_none_or(|c| c.dona != Some(Id::de(owner))) {
             return Ok(());
         }
         // O ficheiro primeiro: se falhar, o indice fica e pode tentar-se outra vez.
@@ -1375,23 +1097,14 @@ impl Store {
             Some(b) => Some(b.remove(b.turn().await, lookup).await?),
             None => None,
         };
-        let head = self.bk_head(conn, lookup).await?;
-        let mut pipe = redis::pipe();
-        pipe.del(&head_key).ignore().del(&own_key).ignore();
-        if let Some((g, n)) = head {
-            for i in 0..n {
-                pipe.del(self.bk_part(lookup, &g, i)).ignore();
-            }
-        }
-        pipe.query_async::<_, ()>(conn).await?;
-        Ok(())
+        let l = Id::de(lookup);
+        self.disco.contas.escrever(move |c| Ok(contas::tirar_copia(c, &l)?)).await
     }
 
     /// Apaga a copia desta conta (pedido da app, conta apagada ou banida).
     /// Falso: nao havia copia, e nada fica gravado.
     pub async fn delete_backup(&self, owner: &str) -> Result<bool, StoreError> {
-        let mut conn = self.connection().await?;
-        if !conn.exists::<_, bool>(format!("{}:bkof:{owner}", self.key_prefix)).await? {
+        if self.lookup_de(owner).await?.is_none() {
             return Ok(false);
         }
         // Fica a marca de apagada, para os outros relays a apagarem tambem.
@@ -1401,21 +1114,16 @@ impl Store {
     }
 
     pub(crate) async fn delete_backup_files(&self, owner: &str) -> Result<(), StoreError> {
-        let mut conn = self.connection().await?;
-        let of_key = format!("{}:bkof:{owner}", self.key_prefix);
-        let lookup: Option<String> = conn.get(&of_key).await?;
-        if let Some(l) = lookup {
-            self.delete_backup_lookup(&mut conn, &l, owner).await?;
+        if let Some(l) = self.lookup_de(owner).await? {
+            self.delete_backup_lookup(&l, owner).await?;
         }
-        conn.del::<_, ()>(&of_key).await?;
-        Ok(())
+        let id = Id::de(owner);
+        self.disco.contas.escrever(move |c| Ok(contas::tirar(c, &id, Dado::Copia)?)).await
     }
 
     /// A app abriu (registou o bundle): a copia desta conta fica mais 90 dias.
     pub async fn renew_backup(&self, owner: &str) -> Result<(), StoreError> {
-        let mut conn = self.connection().await?;
-        let of_key = format!("{}:bkof:{owner}", self.key_prefix);
-        let Some(lookup) = conn.get::<_, Option<String>>(&of_key).await? else { return Ok(()) };
+        let Some(lookup) = self.lookup_de(owner).await? else { return Ok(()) };
         self.renew_backup_of(owner, &lookup).await
     }
 
@@ -1427,45 +1135,69 @@ impl Store {
     /// Conta banida: a copia fica mais `BANNED_BACKUP_TTL_SECONDS` e depois sai sozinha. Se o
     /// banimento for levantado, o proximo registo volta a renova-la.
     pub async fn expire_backup_of_banned(&self, owner: &str) -> Result<(), StoreError> {
-        let mut conn = self.connection().await?;
-        let of_key = format!("{}:bkof:{owner}", self.key_prefix);
-        let Some(lookup) = conn.get::<_, Option<String>>(&of_key).await? else { return Ok(()) };
+        let Some(lookup) = self.lookup_de(owner).await? else { return Ok(()) };
         self.bk_bump(owner, BANNED_BACKUP_TTL_SECONDS).await?;
         self.backup_expire_in(owner, &lookup, BANNED_BACKUP_TTL_SECONDS).await
     }
 
     pub(crate) async fn backup_expire_in(&self, owner: &str, lookup: &str, ttl: i64) -> Result<(), StoreError> {
-        let mut conn = self.connection().await?;
-        let of_key = format!("{}:bkof:{owner}", self.key_prefix);
-        let lookup = lookup.to_string();
-        let Some((generation, parts)) = self.bk_head(&mut conn, &lookup).await? else { return Ok(()) };
-        let (head_key, own_key) = self.bk_keys(&lookup);
-        let mut pipe = redis::pipe();
-        for k in [&of_key, &head_key, &own_key, &self.bk_at_key(owner)] {
-            pipe.expire(k, ttl).ignore();
-        }
-        for i in 0..parts {
-            pipe.expire(self.bk_part(&lookup, &generation, i), ttl).ignore();
-        }
-        pipe.query_async::<_, ()>(&mut conn).await?;
-        if let Some(b) = &self.backups {
+        let (id, l) = (Id::de(owner), Id::de(lookup));
+        let ha_copia = self
+            .disco
+            .contas
+            .escrever(move |c| {
+                let (agora, prazo) = (agora(), daqui_a(ttl));
+                let Some(copia) = contas::copia(c, &l, agora)? else { return Ok(false) };
+                contas::prolongar(c, &id, Dado::Copia, agora, prazo)?;
+                contas::prolongar(c, &id, Dado::CopiaEm, agora, prazo)?;
+                if (copia.expira - prazo).abs() > RENOVAR_MS {
+                    contas::prazo_das_partes(c, &l, &copia.geracao, prazo)?;
+                    contas::guardar_copia(c, &l, &contas::Copia { expira: prazo, ..copia })?;
+                }
+                Ok(true)
+            })
+            .await?;
+        if let (true, Some(b)) = (ha_copia, &self.backups) {
             if ttl == BACKUP_TTL_SECONDS {
-                // App aberta: a copia que ainda esta no Redis passa para o disco.
-                self.backup_move_or_touch(b, &mut conn, &lookup).await?;
+                // App aberta: uma copia que ainda esteja na base passa para um ficheiro.
+                self.backup_move_or_touch(b, lookup).await?;
             } else {
                 // Banida: o ficheiro envelhece, para a limpeza o apagar quando o indice expirar.
-                b.set_age(&lookup, std::time::Duration::from_secs((BACKUP_TTL_SECONDS - ttl).max(0) as u64)).await?;
+                b.set_age(lookup, std::time::Duration::from_secs((BACKUP_TTL_SECONDS - ttl).max(0) as u64)).await?;
             }
         }
         Ok(())
     }
 }
 
+/// Guarda uma parte por 1 hora, se a copia nao for de outra conta. Uma so copia a meio por conta:
+/// a anterior que ficou por acabar sai aqui.
+fn guardar_a_meio(c: &rusqlite::Connection, dona: &Id, lookup: &Id, geracao: &str, parte: u32, dados: &[u8]) -> Result<(), StoreError> {
+    let (agora, prazo) = (agora(), daqui_a(BACKUP_STAGE_TTL_SECONDS));
+    if contas::copia(c, lookup, agora)?.and_then(|k| k.dona).is_some_and(|d| d != *dona) {
+        return Err(StoreError::BackupNotOwner);
+    }
+    let envio = format!("{}:{geracao}", lookup.texto());
+    let anterior: Option<String> = contas::ver(c, dona, Dado::Envio, agora)?;
+    if anterior.as_ref() != Some(&envio) {
+        if let Some((l, g)) = anterior.as_deref().and_then(|a| a.split_once(':')) {
+            // A copia ja publicada nunca sai daqui.
+            let l = Id::de(l);
+            if contas::copia(c, &l, agora)?.is_none_or(|k| k.geracao != g) {
+                contas::tirar_partes(c, &l, g)?;
+            }
+        }
+        contas::guardar(c, dona, Dado::Envio, &envio, prazo)?;
+    }
+    Ok(contas::guardar_parte(c, lookup, geracao, parte, dados, prazo)?)
+}
+
 // ------------------------------------------------------------ premium
 //
-//   {p}:premium:{conta}  ate quando (ms desde 1970, texto); expira sozinho 30 dias depois
-//   {p}:premiums         lista das contas (as que expiraram saem ao listar)
-//   {p}:premium_enforce  "1" = bloqueio ligado (0.9.21); ausente = desligado
+// Ate quando cada conta tem premium esta em `contas.db` (a linha sai 30 dias depois do fim). No
+// Redis fica o interruptor:
+//   {p}:premium_enforce     "1" = bloqueio ligado (0.9.21); ausente = desligado
+//   {p}:premium_enforce_at  quando o operador decidiu (ms)
 impl Store {
     pub async fn premium_enforced(&self) -> Result<bool, StoreError> {
         let mut conn = self.connection().await?;
@@ -1499,59 +1231,33 @@ impl Store {
     }
 
     /// A acao paga pode seguir: bloqueio desligado, ou premium dentro do prazo.
-    /// Num so pedido: o bloqueio esta ligado? ate quando e premium esta conta?
     pub async fn premium_allows(&self, user_id: &str) -> Result<bool, StoreError> {
-        let mut conn = self.connection().await?;
-        let (enforce, until): (Option<String>, Option<String>) = redis::pipe()
-            .get(format!("{}:premium_enforce", self.key_prefix))
-            .get(format!("{}:premium:{user_id}", self.key_prefix))
-            .query_async(&mut conn)
-            .await?;
-        if enforce.as_deref() != Some("1") {
-            return Ok(true);
-        }
-        Ok(until.and_then(|s| s.parse::<u64>().ok()).unwrap_or(0) > now_ms())
+        Ok(!self.premium_enforced().await? || self.premium_until(user_id).await? > now_ms())
     }
 
     pub async fn premium_until(&self, user_id: &str) -> Result<u64, StoreError> {
-        let mut conn = self.connection().await?;
-        let v: Option<String> = conn.get(format!("{}:premium:{user_id}", self.key_prefix)).await?;
-        Ok(v.and_then(|s| s.parse().ok()).unwrap_or(0))
+        let id = Id::de(user_id);
+        Ok(self.disco.contas.ler(move |c| Ok(contas::premium(c, &id, agora())?)).await?.unwrap_or(0))
     }
 
     /// Da premium ate `until_ms` (0 tira).
     pub async fn set_premium(&self, user_id: &str, until_ms: u64) -> Result<(), StoreError> {
-        let mut conn = self.connection().await?;
-        let p = &self.key_prefix;
-        let key = format!("{p}:premium:{user_id}");
-        let list = format!("{p}:premiums");
-        let mut pipe = redis::pipe();
-        pipe.lrem(&list, 0, user_id).ignore();
-        if until_ms == 0 {
-            pipe.del(&key).ignore();
-        } else {
-            // Expira sozinho 30 dias depois do fim (sem fim: o Redis aceita ate ~292 milhoes de anos).
-            let ttl = (until_ms.saturating_sub(now_ms()) / 1000).saturating_add(30 * 86_400).min(i64::MAX as u64) as i64;
-            pipe.set(&key, until_ms.to_string()).ignore().expire(&key, ttl.max(1)).ignore().rpush(&list, user_id).ignore();
-        }
-        pipe.query_async::<_, ()>(&mut conn).await?;
-        Ok(())
+        let id = Id::de(user_id);
+        self.disco
+            .contas
+            .escrever(move |c| match until_ms {
+                0 => Ok(contas::tirar_premium(c, &id)?),
+                ate => {
+                    let expira = i64::try_from(ate.max(now_ms())).unwrap_or(i64::MAX).saturating_add(30 * 86_400 * 1000);
+                    Ok(contas::guardar_premium(c, &id, ate, expira)?)
+                }
+            })
+            .await
     }
 
     pub async fn list_premium(&self) -> Result<Vec<crate::protocol::PremiumEntry>, StoreError> {
-        let mut conn = self.connection().await?;
-        let list = format!("{}:premiums", self.key_prefix);
-        let ids: Vec<String> = conn.lrange(&list, 0, -1).await?;
-        let mut out = Vec::new();
-        for id in ids {
-            let until = self.premium_until(&id).await?;
-            if until == 0 {
-                conn.lrem::<_, _, ()>(&list, 0, &id).await?;
-            } else {
-                out.push(crate::protocol::PremiumEntry { user_id: id, until_ms: until });
-            }
-        }
-        Ok(out)
+        let lista = self.disco.contas.ler(|c| Ok(contas::todos_premium(c, agora())?)).await?;
+        Ok(lista.iter().map(|(id, until_ms)| crate::protocol::PremiumEntry { user_id: id.texto(), until_ms: *until_ms }).collect())
     }
 }
 
@@ -1576,7 +1282,7 @@ pub enum NewAccount {
 /// Quem envia uma mensagem (`Store::enqueue`), para as verificacoes da fila.
 #[derive(Debug, Clone, Copy)]
 pub enum Sender<'a> {
-    /// Conta deste relay por verificar: `EXISTS` do bundle no mesmo pedido da escrita.
+    /// Conta deste relay por verificar: ve-se se tem bundle na mesma transacao da escrita.
     Check(&'a str),
     /// Conta deste relay ja verificada nesta ligacao (na autenticacao ou no registo).
     Registered,
@@ -1584,57 +1290,26 @@ pub enum Sender<'a> {
     Peer,
 }
 
-/// Formato: [8 id BE][4 len(sealed_from) BE][sealed_from][ciphertext]
-fn encode_entry(id: u64, sealed_from: &[u8], ciphertext: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(12 + sealed_from.len() + ciphertext.len());
-    out.extend_from_slice(&id.to_be_bytes());
-    out.extend_from_slice(&(sealed_from.len() as u32).to_be_bytes());
-    out.extend_from_slice(sealed_from);
-    out.extend_from_slice(ciphertext);
-    out
-}
-
-fn decode_entry(bytes: &[u8]) -> Option<QueuedMessage> {
-    if bytes.len() < 12 {
-        return None;
-    }
-    let id = u64::from_be_bytes(bytes[0..8].try_into().ok()?);
-    let len = u32::from_be_bytes(bytes[8..12].try_into().ok()?) as usize;
-    let end = 12usize.checked_add(len)?;
-    if bytes.len() < end {
-        return None;
-    }
-    Some(QueuedMessage { id, sealed_from: bytes[12..end].to_vec(), ciphertext: bytes[end..].to_vec() })
-}
-
 /// Federacao (fase 1, `federation.rs`): o que este relay sabe de uma conta.
 impl Store {
-    fn fed_pv_key(&self, user_id: &str) -> String {
-        format!("{}:fed:pv:{user_id}", self.key_prefix)
-    }
-
-    fn fed_pv_list(&self) -> String {
-        format!("{}:fed:verificar", self.key_prefix)
-    }
-
-    /// Estado de uma conta NESTE relay, para responder a outro relay. Uma ida ao Redis.
+    /// Estado de uma conta NESTE relay, para responder a outro relay.
     pub async fn fed_estado(&self, user_id: &str) -> Result<crate::federation::Estado, StoreError> {
         use crate::federation::Estado;
-        let mut conn = self.connection().await?;
-        let p = &self.key_prefix;
-        type Linha = (Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>);
-        let (bundle, pv, ban, deleted): Linha = redis::pipe()
-            .get(format!("{p}:bundle:{user_id}"))
-            .get(self.fed_pv_key(user_id))
-            .get(format!("{p}:ban:{user_id}"))
-            .get(self.deleted_key(user_id))
-            .query_async(&mut conn)
+        let id = Id::de(user_id);
+        let i = id.clone();
+        let (banida, tenho, por_verificar) = self
+            .disco
+            .contas
+            .ler(move |c| {
+                let agora = agora();
+                Ok((contas::banida(c, &i)?, contas::registada(c, &i, agora)?, contas::ver::<i64>(c, &i, Dado::PorVerificar, agora)?.is_some()))
+            })
             .await?;
-        Ok(match (bundle.is_some(), pv.is_some(), ban.is_some(), deleted.is_some()) {
-            (_, _, true, _) => Estado::Banida,
-            (true, true, _, _) => Estado::TenhoPorVerificar,
-            (true, false, _, _) => Estado::Tenho,
-            (false, _, _, true) => Estado::Apagada,
+        Ok(match (banida, tenho, por_verificar) {
+            (true, _, _) => Estado::Banida,
+            (_, true, true) => Estado::TenhoPorVerificar,
+            (_, true, false) => Estado::Tenho,
+            _ if self.disco.filas.ler(move |c| Ok(filas::marcada(c, &id, Marca::Apagada, agora())?)).await? => Estado::Apagada,
             _ => Estado::NaoTenho,
         })
     }
@@ -1642,66 +1317,55 @@ impl Store {
     /// Conta registada sem resposta de algum relay (opcao A1): fica para verificar
     /// quando ele voltar. A marca dura o mesmo que o bundle.
     pub async fn fed_marcar_por_verificar(&self, user_id: &str) -> Result<(), StoreError> {
-        let mut conn = self.connection().await?;
-        let (key, list) = (self.fed_pv_key(user_id), self.fed_pv_list());
-        redis::pipe()
-            .set(&key, 1u8)
-            .ignore()
-            .expire(&key, BUNDLE_TTL_SECONDS as i64)
-            .ignore()
-            .lrem(&list, 0, user_id)
-            .ignore()
-            .rpush(&list, user_id)
-            .ignore()
-            .query_async::<_, ()>(&mut conn)
-            .await?;
-        Ok(())
+        let id = Id::de(user_id);
+        self.disco
+            .contas
+            .escrever(move |c| {
+                contas::guardar(c, &id, Dado::PorVerificar, 1, daqui_a(BUNDLE_TTL_SECONDS as i64))?;
+                Ok(contas::lista_por(c, contas::VERIFICAR, &id)?)
+            })
+            .await
     }
 
     /// As primeiras `max` contas por verificar.
     pub async fn fed_por_verificar(&self, max: usize) -> Result<Vec<String>, StoreError> {
-        let mut conn = self.connection().await?;
-        Ok(conn.lrange(self.fed_pv_list(), 0, max.max(1) as isize - 1).await?)
+        self.lista(contas::VERIFICAR, max).await
+    }
+
+    pub(crate) async fn lista(&self, qual: &'static str, max: usize) -> Result<Vec<String>, StoreError> {
+        self.disco.contas.ler(move |c| Ok(contas::lista_ver(c, qual, max.max(1))?.iter().map(Id::texto).collect())).await
     }
 
     /// Verificada: nenhum outro relay tem a conta.
     pub async fn fed_verificado(&self, user_id: &str) -> Result<(), StoreError> {
-        let mut conn = self.connection().await?;
-        redis::pipe()
-            .del(self.fed_pv_key(user_id))
-            .ignore()
-            .lrem(self.fed_pv_list(), 0, user_id)
-            .ignore()
-            .query_async::<_, ()>(&mut conn)
-            .await?;
-        Ok(())
+        let id = Id::de(user_id);
+        self.disco
+            .contas
+            .escrever(move |c| {
+                contas::tirar(c, &id, Dado::PorVerificar)?;
+                Ok(contas::lista_tirar(c, contas::VERIFICAR, &id)?)
+            })
+            .await
     }
 
     /// Deita fora as mensagens por entregar a uma conta (banida noutro relay).
     pub async fn esvaziar_fila(&self, user_id: &str) -> Result<(), StoreError> {
-        let mut conn = self.connection().await?;
-        conn.del::<_, ()>(&[format!("{}:queue:{user_id}", self.key_prefix), self.queue_bytes_key(user_id)]).await?;
-        Ok(())
+        let id = Id::de(user_id);
+        self.disco.filas.escrever(move |c| Ok(filas::esvaziar(c, &id)?)).await
     }
 
     /// A conta ja estava noutro relay: este deixa de a ter (bundle, one-time prekeys e
     /// campainha). A fila fica (expira sozinha; a fase 2 encaminha-a). Sem marca de conta
     /// apagada: a conta continua viva, so que no outro relay.
     pub async fn fed_largar(&self, user_id: &str) -> Result<(), StoreError> {
-        self.set_push_token(user_id, None).await?;
-        let mut conn = self.connection().await?;
-        let p = &self.key_prefix;
-        redis::pipe()
-            .del(format!("{p}:bundle:{user_id}"))
-            .ignore()
-            .del(format!("{p}:otpk:{user_id}"))
-            .ignore()
-            .del(self.fed_pv_key(user_id))
-            .ignore()
-            .lrem(self.fed_pv_list(), 0, user_id)
-            .ignore()
-            .query_async::<_, ()>(&mut conn)
-            .await?;
-        Ok(())
+        let id = Id::de(user_id);
+        self.disco
+            .contas
+            .escrever(move |c| {
+                contas::largar(c, &id)?;
+                contas::tirar(c, &id, Dado::PorVerificar)?;
+                Ok(contas::lista_tirar(c, contas::VERIFICAR, &id)?)
+            })
+            .await
     }
 }

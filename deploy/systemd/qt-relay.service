@@ -1,14 +1,15 @@
 # Relay QT na EC2, atras do HAProxy (TLS) e com Redis local.
 #
 #   sudo useradd --system --home /var/lib/qt --shell /usr/sbin/nologin qt
-#   sudo install -d -o qt -g qt -m 700 /var/lib/qt
+#   sudo install -d -o qt -g qt -m 700 /var/lib/qt /var/lib/qt/dados
+#   sudo sh -c 'umask 377; head -c 32 /dev/urandom > /etc/qt/contas-chave'   # so da primeira vez
 #   sudo install -o root -g root -m 755 target/release/relay_server /usr/local/bin/qt-relay
 #   sudo install -o root -g qt -m 640 deploy/systemd/qt-relay.env.example /etc/qt/relay.env   # e edita
 #   sudo cp deploy/systemd/qt-relay.service /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now qt-relay
 #
-# Os segredos (password do Redis) vivem so em /etc/qt/relay.env (0640), nunca
-# na linha de comandos nem no unit file.
+# Os segredos vivem so em /etc/qt: a password do Redis em relay.env (0640) e a chave das contas em
+# contas-chave (root, 0400). Nunca na linha de comandos nem no unit file.
 
 [Unit]
 Description=QT relay (WebSocket + Noise, store-and-forward)
@@ -21,6 +22,11 @@ Type=simple
 User=qt
 Group=qt
 EnvironmentFile=/etc/qt/relay.env
+# A chave das contas (docs/deploy-wss.md): o ficheiro e do root, e o systemd entrega-a so a este
+# servico, em memoria. Se o ficheiro faltar vai a palavra "falta", para o relay dizer no registo
+# porque e que nao arranca.
+LoadCredential=contas-chave:/etc/qt/contas-chave
+SetCredential=contas-chave:falta
 ExecStart=/usr/local/bin/qt-relay
 Restart=on-failure
 RestartSec=2

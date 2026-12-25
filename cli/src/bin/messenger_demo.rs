@@ -7,7 +7,7 @@
 //!
 //! Isto sobe o seu PROPRIO servidor relay numa porta local aleatoria (para
 //! a demo ser auto-contida e correr com um unico comando). Para testar
-//! contra um servidor ja a correr separadamente (`cargo run --bin relay_server`),
+//! contra um servidor ja a correr separadamente (o `relay_server`: ver README.md),
 //! passa o URL:
 //!   cargo run --bin messenger_demo -- ws://127.0.0.1:9443
 //!

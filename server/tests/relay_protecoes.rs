@@ -5,6 +5,7 @@
 //! teste dele o usa.
 
 mod common;
+use common::guardado::{chaves_com, exists, expirar, llen, ttl};
 use common::*;
 
 use base64::Engine;
@@ -38,25 +39,6 @@ async fn client(relay: &TestRelay, s: &SigningKeyPair) -> Result<RelayClient, Re
 
 fn store(relay: &TestRelay) -> Store {
     Store::with_prefix("redis://127.0.0.1:6379", &relay.prefix).unwrap()
-}
-
-async fn redis() -> redis::aio::MultiplexedConnection {
-    redis::Client::open("redis://127.0.0.1:6379").unwrap().get_multiplexed_async_connection().await.unwrap()
-}
-
-async fn ttl(key: String) -> i64 {
-    let mut c = redis().await;
-    redis::cmd("TTL").arg(key).query_async(&mut c).await.unwrap()
-}
-
-async fn exists(key: String) -> bool {
-    let mut c = redis().await;
-    redis::cmd("EXISTS").arg(key).query_async(&mut c).await.unwrap()
-}
-
-async fn llen(key: String) -> i64 {
-    let mut c = redis().await;
-    redis::cmd("LLEN").arg(key).query_async(&mut c).await.unwrap()
 }
 
 fn register(s: &SigningKeyPair, pow: Option<u64>, keys: Option<Vec<Vec<u8>>>) -> ClientMessage {
@@ -228,8 +210,7 @@ async fn primeiras_24_horas_da_conta() {
     assert!(ttl(format!("{p}:bundle:{me}")).await <= NEW_BUNDLE_TTL_SECONDS);
 
     // Passadas as 24 horas, a app volta a ligar-se e o bundle fica com o prazo normal.
-    let mut r = redis().await;
-    let _: () = redis::cmd("EXPIRE").arg(format!("{p}:idade:{me}")).arg(AGE_MARK_SECONDS - 25 * 3600).query_async(&mut r).await.unwrap();
+    expirar(format!("{p}:idade:{me}"), AGE_MARK_SECONDS - 25 * 3600).await;
     drop(c);
     let mut c = client(&relay, &s).await.unwrap();
     assert!(ttl(format!("{p}:bundle:{me}")).await > NEW_BUNDLE_TTL_SECONDS);
@@ -287,7 +268,7 @@ async fn fila_limitada_em_bytes_com_parte_final_para_contas_antigas() {
 }
 
 #[tokio::test]
-async fn pedido_recusado_nao_deixa_nada_no_redis() {
+async fn pedido_recusado_nao_deixa_nada_guardado() {
     let p = prefix("recusa");
     let s = Store::with_prefix("redis://127.0.0.1:6379", &p).unwrap();
     let to = "e".repeat(64);
@@ -500,14 +481,6 @@ async fn estado_do_redis_para_as_estatisticas() {
     assert!(s.redis_memory_pct().await.is_ok());
 }
 
-/// Chaves do Redis deste prefixo que tem `texto` no nome.
-async fn chaves_com(prefix: &str, texto: &str) -> Vec<String> {
-    let mut c = redis().await;
-    let mut v: Vec<String> = redis::cmd("KEYS").arg(format!("{prefix}:*{texto}*")).query_async(&mut c).await.unwrap();
-    v.sort();
-    v
-}
-
 #[tokio::test]
 async fn anexos_por_hora_limitados_em_todas_as_contas() {
     // Bloqueio premium desligado (o normal) e conta antiga: vale `blobs_per_hour`.
@@ -611,7 +584,7 @@ async fn confirmar_o_que_nao_se_recebeu_tem_ritmo() {
 }
 
 #[tokio::test]
-async fn contagens_por_conta_e_dia_nao_vao_para_o_redis() {
+async fn contagens_por_conta_e_dia_nao_ficam_guardadas() {
     use qt_server::store::{MAX_COMMUNITY_SUBMITS_PER_DAY, MAX_REPORTS_PER_DAY};
     let tag = "contagens";
     let p = format!("{}-{}", prefix(tag), std::process::id());

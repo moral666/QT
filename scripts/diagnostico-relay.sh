@@ -68,3 +68,17 @@ fi
 
 t "Discos"
 df -h / /var/lib/redis /var/lib/qt 2>/dev/null | awk 'NR==1 || !s[$1]++' | sed 's/^/  /'
+
+t "Contas e filas no disco"
+D=/var/lib/qt/dados
+if [ -d "$D" ]; then
+  for F in contas.db filas.db contas-copia.db; do
+    [ -e "$D/$F" ] || { echo "  $F: nao existe"; continue; }
+    printf '  %-16s %6d MB · mudado a %s\n' "$F" "$(( ($(stat -c %s "$D/$F") + 1048575) / 1048576 ))" "$(date -d "@$(stat -c %Y "$D/$F")" '+%d/%m %H:%M')"
+  done
+  # So o dono e as permissoes: a chave nunca aparece aqui.
+  echo "  chave: $(stat -c '%U %a, %s bytes' /etc/qt/contas-chave 2>/dev/null || echo 'FALTA') (deve ser root 400, 32 bytes)"
+  echo "  avisos nos ultimos 7 dias: $(journalctl -u qt-relay --since '7 days ago' -o cat --no-pager | grep -c '^AVISO: \(contas\|copia diaria\|pouco espaco\)')"
+else
+  echo "  ainda no Redis"
+fi

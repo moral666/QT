@@ -21,7 +21,8 @@
 | **Outro relay da federação** (curioso ou comprometido) | Recebe os pedidos do relay par: onde está uma conta, mensagens e anexos para as contas dele, bundles e, desde 26/11/2026, guarda uma réplica das cópias de recuperação (cifradas) das contas do outro. Pode mentir sobre onde está uma conta, atrasar ou descartar o que lhe pedem, ou apagar e substituir essas réplicas. Não consegue dar ordens de operador nem apagar uma conta registada no outro relay (precisam da assinatura do operador ou do dono). |
 | **Atacante passivo na rede** | Vê todo o tráfego cliente↔relay e relay↔relay. |
 | **Atacante ativo na rede** | Injeta, repete, reordena, corta ou modifica frames. |
-| **Quem lê o Redis / o armazenamento do relay** | Cópia total do que o relay persiste (Redis, anexos e cópias de recuperação no disco). |
+| **Quem lê o armazenamento do relay** | Cópia total do que o relay persiste: as contas e as mensagens à espera (SQLCipher, com a chave na mesma máquina), o Redis, os anexos e as cópias de recuperação. |
+| **Quem obtém só um dos ficheiros das contas do relay** | `contas.db`, a cópia diária dele ou `filas.db`, cifrados e sem a chave. |
 | **Quem captura tráfego hoje (harvest-now-decrypt-later)** | Guarda tudo; mais tarde tem um computador quântico capaz de correr Shor. |
 | **Quem obtém uma cópia do ficheiro SQLCipher** | Ficheiro cifrado, sem a chave. |
 | **Quem obtém o *estado* de uma sessão num instante T** | Cópia do estado do ratchet nesse momento. |
@@ -34,14 +35,17 @@ Cada linha indica o mecanismo e **o teste que o demonstra** (corre com
 
 | Ameaça | Mecanismo | Evidência |
 |---|---|---|
-| Relay lê o conteúdo | Double Ratchet; o relay só guarda envelopes opacos | `server/tests/two_clients_over_relay.rs` lê o Redis real e verifica que não há plaintext |
-| Relay descobre o remetente | Sealed Sender: identidade do remetente numa caixa selada para o destinatário; o cabeçalho PQXDH **não** contém a identidade; o relay não guarda o remetente (a ligação de quem envia é autenticada, por isso um relay mal-intencionado pode associá-la no momento) | `ffi/tests/client_flow.rs::sealed_sender_relay_nao_ve_plaintext_nem_remetente`; mesmo teste no Redis real |
+| Relay lê o conteúdo | Double Ratchet; o relay só guarda envelopes opacos | `server/tests/two_clients_over_relay.rs` lê a base do relay e verifica que não há plaintext |
+| Relay descobre o remetente | Sealed Sender: identidade do remetente numa caixa selada para o destinatário; o cabeçalho PQXDH **não** contém a identidade; o relay não guarda o remetente (a ligação de quem envia é autenticada, por isso um relay mal-intencionado pode associá-la no momento) | `ffi/tests/client_flow.rs::sealed_sender_relay_nao_ve_plaintext_nem_remetente`; mesmo teste na base do relay |
 | Relay substitui o bundle de outra pessoa | `start_session` verifica o bundle contra o QT Public ID (chaves de identidade) e a assinatura Ed25519, que cobre a signed pre-key **e** a chave ML-KEM (impede um relay de anular a proteção pós-quântica trocando-a); chaves ML-KEM validadas (tamanho e codificação canónica) | `bundles_invalidos_sao_rejeitados`, `relay_malicioso_nao_pode_substituir_a_chave_mlkem` |
 | Atacante passivo lê o tráfego | Noise XX (X25519, ChaChaPoly, SHA256) + E2EE por cima | `transport/` e `relay_hardening.rs` |
 | Atacante ativo corrompe, repete ou reordena frames de transporte | O Noise tem contador de nonce estrito: qualquer frame corrompido/repetido/fora de ordem faz o relay encerrar a sessão | `frame_noise_corrompido…`, `frame_noise_repetido…`, `frame_noise_fora_de_ordem…` |
 | Reutilização de uma assinatura de autenticação noutra sessão | A autenticação do relay assina `contexto ‖ hash do handshake Noise` (channel binding) | `assinatura_de_autenticacao_nao_serve_noutra_sessao` |
 | Utilizador A lê/apaga a fila de B ou regista o bundle de B | `user_id` autenticado por assinatura Ed25519; o relay só aceita operações sobre o próprio `user_id` | `utilizadores_nao_acedem_a_filas_ou_bundles_de_outros` |
 | Perda de mensagens por queda de rede | Entrega *at-least-once*: o relay só apaga após `AckMessages` | `entrega_at_least_once_so_apaga_apos_ack`, `conversa_a_b_pelo_relay_com_quedas_e_reinicios` |
+| Perda de mensagens por o relay ir abaixo | O relay só responde "aceite" depois de a escrita estar no disco (fsync) | `morto_a_meio_de_envios_tem_la_tudo_o_que_teve_aceite`, `disco_cheio_da_erro_e_nao_perde_nada` |
+| A mesma one-time prekey entregue duas vezes pelo relay | É tirada e apagada na mesma transação, e só sai depois do fsync; ao repor uma cópia da base, saem todas | `a_mesma_prekey_pedida_100_vezes_sai_uma`, `a_mudanca_recomeca_de_onde_parou`, `a_copia_diaria_repoe_se_sem_prekeys_e_com_as_contas_apagadas_e_banidas` |
+| Cópia de um ficheiro das contas do relay | SQLCipher com uma chave aleatória de 32 bytes, que só o root lê e que o systemd entrega ao relay (limites em §4) | `com_a_chave_ou_os_ficheiros_errados_nao_arranca_nem_comeca_outra_base` |
 | Replay / duplicados de envelopes | Deduplicação persistente por (chave DH do ratchet, n) antes de decifrar + chaves de mensagem de uso único | `replay_e_rejeitado_tambem_depois_de_reiniciar`, `message_key_usada_nao_pode_ser_reutilizada` |
 | Manipulação de ciphertext | AEAD (ChaCha20-Poly1305) com o cabeçalho (chave DH, n) como AAD; falha não altera o estado | `ciphertext_alterado_falha_e_nao_estraga_o_estado`, `decrypt_falhado_nao_altera_o_estado` |
 | Mensagem forjada para quebrar a sessão (DoS) | `RatchetState::decrypt` é transacional; a FFI trabalha sobre cópias do disco | `decrypt_falhado_nao_altera_o_estado`, `cabecalho_forjado_nao_gasta_a_prekey` |
@@ -116,6 +120,13 @@ e depois alimenta a root key do Double Ratchet.
   publicada no site). As apps 0.9.37 a 0.9.52 ainda enviam vídeo e pacotes das fichas ao relay: o
   relay deita-os fora e responde só com o aviso "sem vídeo pelo relay" (18 bytes, de 5 em 5 s no
   máximo, menor do que o pacote recebido).
+* **A chave das contas do relay está na mesma máquina e no mesmo disco que elas** (desde 25/12/2026 as
+  contas e as mensagens à espera ficam no disco do relay, em SQLCipher). Isto protege um ficheiro que
+  saia sozinho de lá. Não protege de quem tenha root no relay, nem de quem fique com uma cópia do disco
+  inteiro (um *snapshot*, por exemplo), que leva as duas coisas. Quem as tiver vê que contas existem, os
+  tokens das notificações e quantas mensagens cada uma tem à espera, de que tamanho; o conteúdo continua
+  cifrado de ponta a ponta. O que se apaga é apagado também dentro dos ficheiros (`secure_delete`, e
+  de hora a hora nos `-wal`), mas a cópia diária do `contas.db` guarda até um dia o que já saiu dele.
 * **O relay pode censurar, atrasar, descartar ou reordenar** (disponibilidade
   não é garantida). Na federação, o relay de casa de cada conta pode fazer o mesmo ao que lhe chega do
   outro relay.
@@ -230,7 +241,7 @@ e depois alimenta a root key do Double Ratchet.
 | Rust `core` (+ dependências) | Toda a criptografia | - |
 | Android Keystore / Secure Enclave do iPhone | Proteger a chave que cifra o storage | Resistir a um dispositivo comprometido |
 | Operador (chave das denúncias e dos banimentos) | Ler as denúncias, banir e emitir medalhas | Ler outras mensagens (não tem como) |
-| Relay + Redis | Entregar o que recebe, quando quiser | Confidencialidade, autenticidade de bundles, ordem, disponibilidade |
+| Relay (com as bases do disco e o Redis) | Entregar o que recebe, quando quiser | Confidencialidade, autenticidade de bundles, ordem, disponibilidade |
 | Relay par da federação | Entregar às suas contas o que o outro relay lhe passa; dizer onde está cada conta; passar as ordens assinadas | Confidencialidade, quem envia, autenticidade de bundles, ordens do operador sem assinatura, apagar contas do outro relay |
 | Relay das chamadas | Encaminhar a voz de salas anónimas (nunca vídeo) | Saber de que conta é uma sala (não tem como) |
 | Rede | Nada | Tudo |

@@ -2,13 +2,12 @@
 //!
 //! O relay onde o dono faz o pedido guarda a prova e passa-a aos pares com `ApagarCopia`. Uma
 //! conta registada num relay, e a copia dela, so saem de la a pedido de um par com esta prova, e
-//! so se o registo for anterior a ela. Chaves:
-//!   {p}:prova:{conta}  a prova do ultimo pedido, 30 dias (sai quando a conta se regista)
-//!   {p}:regem:{conta}  quando a conta se registou neste relay pela ultima vez (ms)
+//! so se o registo for anterior a ela. Em `contas.db` ficam a prova do ultimo pedido, 30 dias
+//! (sai quando a conta se regista), e quando a conta se registou neste relay pela ultima vez.
 
-use crate::store::{now_ms, Store, StoreError, BUNDLE_TTL_SECONDS, DELETED_TTL_SECONDS};
+use crate::contas::{self, Dado, Id};
+use crate::store::{agora, daqui_a, now_ms, Store, StoreError, BUNDLE_TTL_SECONDS, DELETED_TTL_SECONDS};
 use qt_core::removal::{verify, Removal};
-use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
 
 /// Diferenca aceite entre o relogio do telemovel e o do relay.
@@ -55,50 +54,33 @@ impl Prova {
     }
 }
 
+/// A conta registou-se agora: a prova de um pedido anterior deixa de servir.
+pub(crate) fn registo_agora(c: &rusqlite::Connection, id: &Id) -> rusqlite::Result<()> {
+    contas::tirar(c, id, Dado::Prova)?;
+    contas::guardar(c, id, Dado::Registada, agora(), daqui_a(BUNDLE_TTL_SECONDS as i64 + 86_400))
+}
+
 impl Store {
-    fn prova_key(&self, user_id: &str) -> String {
-        format!("{}:prova:{user_id}", self.key_prefix)
-    }
-
-    pub(crate) fn regem_key(&self, user_id: &str) -> String {
-        format!("{}:regem:{user_id}", self.key_prefix)
-    }
-
     pub async fn guardar_prova(&self, user_id: &str, prova: Prova) -> Result<(), StoreError> {
         let guardada = ProvaGuardada { prova, recebida_ms: now_ms() };
-        let mut conn = self.connection().await?;
-        let key = self.prova_key(user_id);
-        redis::pipe()
-            .set(&key, serde_json::to_string(&guardada).unwrap_or_default())
-            .ignore()
-            .expire(&key, DELETED_TTL_SECONDS as i64)
-            .ignore()
-            .query_async::<_, ()>(&mut conn)
-            .await?;
-        Ok(())
+        let (id, json) = (Id::de(user_id), serde_json::to_string(&guardada).unwrap_or_default());
+        self.disco.contas.escrever(move |c| Ok(contas::guardar(c, &id, Dado::Prova, &json, daqui_a(DELETED_TTL_SECONDS as i64))?)).await
     }
 
     pub async fn prova(&self, user_id: &str) -> Result<Option<ProvaGuardada>, StoreError> {
-        let mut conn = self.connection().await?;
-        let v: Option<String> = conn.get(self.prova_key(user_id)).await?;
+        let id = Id::de(user_id);
+        let v: Option<String> = self.disco.contas.ler(move |c| Ok(contas::ver(c, &id, Dado::Prova, agora())?)).await?;
         Ok(v.and_then(|s| serde_json::from_str(&s).ok()))
     }
 
-    /// A conta registou-se agora: a prova de um pedido anterior deixa de servir.
-    pub(crate) fn registo_agora(&self, pipe: &mut redis::Pipeline, user_id: &str) {
-        let key = self.regem_key(user_id);
-        pipe.del(self.prova_key(user_id)).ignore();
-        pipe.set(&key, now_ms()).ignore().expire(&key, BUNDLE_TTL_SECONDS as i64 + 86_400).ignore();
-    }
-
-    /// Quando a conta se registou aqui pela ultima vez (ms). Registos anteriores a esta versao:
-    /// a idade da conta, ou 0 se for antiga.
+    /// Quando a conta se registou aqui pela ultima vez (ms). Registos anteriores a 25/12/2026: a
+    /// idade da conta, ou 0 se for antiga.
     pub async fn registada_em(&self, user_id: &str) -> Result<u64, StoreError> {
-        let mut conn = self.connection().await?;
-        if let Some(em) = conn.get::<_, Option<u64>>(self.regem_key(user_id)).await? {
-            return Ok(em);
+        let id = Id::de(user_id);
+        let em: Option<i64> = self.disco.contas.ler(move |c| Ok(contas::ver(c, &id, Dado::Registada, agora())?)).await?;
+        match em {
+            Some(em) => Ok(em as u64),
+            None => Ok(self.auth_state(user_id).await?.2),
         }
-        drop(conn);
-        Ok(self.auth_state(user_id).await?.2)
     }
 }

@@ -6,8 +6,11 @@
 //! Arranca um `redis-server` proprio numa porta livre com a linha `user qt-relay`
 //! tirada do ficheiro de deploy. Sem `redis-server` instalado, o teste e saltado.
 
+mod common;
 use base64::Engine;
-use qt_server::{BlobConfig, Store};
+use common::antes::{e_global, Antes};
+use common::processo::{Pasta, CHAVE};
+use qt_server::{voltar_ao_redis, BaseConfig, BlobConfig, Chave, Store};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -85,15 +88,12 @@ async fn relay_completo_com_a_lista_de_comandos_de_producao() {
     assert_eq!(q.len(), 1);
     assert_eq!(store.ack_messages(&alice, &[q[0].id]).await.unwrap(), 1);
 
-    // 0024 (EXISTS e TTL na lista): estado ao autenticar, envio num so pedido, recusa
-    // desfeita com o prazo da fila reposto, confirmacao com a pagina guardada, registo numa
-    // transacao (MULTI/EXEC) e premium num so pedido.
+    // Estado ao autenticar, envio, recusa, confirmacao com a pagina guardada, registo e premium.
     assert_eq!(store.auth_state(&alice).await.unwrap(), (false, true, 0));
     assert!(store.is_registered(&alice).await.unwrap());
     store.enqueue(qt_server::store::Sender::Registered, alice.clone(), vec![], vec![3; 10]).await.unwrap();
-    let page = store.peek_messages_raw(&alice, 40_000).await.unwrap();
-    let mut known: Vec<(u64, Vec<u8>)> = page.into_iter().map(|(m, r)| (m.id, r)).collect();
-    let first = known[0].0;
+    let mut known: Vec<u64> = store.peek_messages(&alice, 40_000).await.unwrap().iter().map(|m| m.id).collect();
+    let first = known[0];
     assert_eq!(store.ack_known(&alice, &[first], &mut known).await.unwrap(), vec![first]);
     let bob = "b".repeat(64);
     store.register_bundle(bob.clone(), vec![1]).await.unwrap();
@@ -107,7 +107,7 @@ async fn relay_completo_com_a_lista_de_comandos_de_producao() {
     assert_eq!(store.register_full(&alice, vec![1, 2, 3], Some(&[vec![4; 36]]), age).await.unwrap(), None);
     assert!(store.premium_allows(&alice).await.unwrap());
 
-    // One-time prekeys (0.9.3): DEL + RPUSH + EXPIRE numa transacao (MULTI/EXEC), LPOP e LLEN.
+    // One-time prekeys.
     store.replace_one_time_prekeys(&alice, &[vec![1; 36], vec![2; 36]]).await.unwrap();
     assert_eq!(store.count_one_time_prekeys(&alice).await.unwrap(), 2);
     assert_eq!(store.pop_one_time_prekey(&alice).await.unwrap(), Some(vec![1; 36]));
@@ -129,7 +129,7 @@ async fn relay_completo_com_a_lista_de_comandos_de_producao() {
     assert!(matches!(store.blob_create(&alice, 2000).await, Err(qt_server::blobs::BlobError::Quota)));
     assert!(store.blob_create(&alice, 5).await.is_ok());
 
-    // Apagar a conta (DeleteAccount): so comandos da lista (DEL, SET, EXPIRE, GET).
+    // Apagar a conta (DeleteAccount).
     store.enqueue_message(&alice, alice.clone(), vec![], vec![1; 4]).await.unwrap();
     store.delete_account(&alice).await.unwrap();
     assert_eq!(store.get_bundle(&alice).await.unwrap(), None);
@@ -162,8 +162,7 @@ async fn relay_completo_com_a_lista_de_comandos_de_producao() {
     store.delete_backup(&alice).await.unwrap();
     assert_eq!(store.backup_get(&lookup, 0).await.unwrap(), None);
 
-    // O mesmo com as copias no disco, incluindo mover para la uma que estava no Redis (EXISTS,
-    // GET, DEL) e a limpeza.
+    // O mesmo com as copias em ficheiros, incluindo passar para la uma que estava na base, e a limpeza.
     store.backup_put(&alice, &lookup, "0123456789abcdef", 0, 1, vec![5; 10]).await.unwrap();
     let copias = std::env::temp_dir().join(format!("qt-acl-copias-{}-{port}", std::process::id()));
     let mut cfg = qt_server::BackupConfig::new(&copias);
@@ -179,8 +178,8 @@ async fn relay_completo_com_a_lista_de_comandos_de_producao() {
     store.delete_backup(&alice).await.unwrap();
     assert_eq!(store.backup_get(&lookup, 0).await.unwrap(), None);
 
-    // Copias nos dois relays: estado (TTL), copia vinda de outro, fila por par (LPOP, LLEN),
-    // revisao do disco e contas que voltam ao relay delas.
+    // Copias nos dois relays: estado, copia vinda de outro, fila por par, revisao do disco e contas
+    // que voltam ao relay delas.
     let depois = store.backup_state(&alice).await.unwrap().at + 1_000;
     assert!(store.replica_check(&alice, &lookup, "0123456789abcdef", depois, 90 * 86_400).await.unwrap());
     store.replica_put(&alice, &lookup, "0123456789abcdef", 0, 1, vec![7; 10], depois, 86_400).await.unwrap();
@@ -225,11 +224,37 @@ async fn relay_completo_com_a_lista_de_comandos_de_producao() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// O que o relay grava em transacao (registo da conta, one-time prekeys) tem de continuar la depois
-/// de o Redis reiniciar. Ate 26/11/2026 o `default` nao tinha permissoes e o Redis deitava fora as
-/// transacoes ao reler o AOF: as contas deixavam de existir ate cada app voltar a abrir.
+/// As contas e as filas passam do Redis para o disco, e voltam, com o utilizador de producao.
 #[tokio::test]
-async fn contas_sobrevivem_a_um_reinicio_do_redis() {
+async fn mudanca_para_o_disco_e_volta_com_a_lista_de_comandos_de_producao() {
+    let pw = "0f1e".repeat(16);
+    let users = [("user qt-relay ", "SUBSTITUI_POR_PASSWORD_FORTE", pw.as_str())];
+    let Some((conf, port)) = redis_conf(&users, "appendonly no") else { return };
+    // Para o teste encher e ver o Redis (KEYS e TYPE), que o relay nao pode.
+    std::fs::write(&conf, std::fs::read_to_string(&conf).unwrap() + "user teste on >teste ~* &* +@all\n").unwrap();
+    let _redis = spawn_redis(&conf, port);
+    let mut redis = Antes::novo(&format!("redis://teste:teste@127.0.0.1:{port}"), "default").await;
+    redis.povoar().await;
+    let antes = redis.tudo().await;
+
+    let (pasta, url) = (Pasta::nova("acl"), format!("redis://qt-relay:{pw}@127.0.0.1:{port}"));
+    let mut cfg = BaseConfig::new(pasta.dados(), Chave::nova(CHAVE));
+    cfg.min_livre_bytes = 0;
+    let store = Store::abrir(&url, "default", cfg).await.unwrap();
+    assert_eq!(store.tamanhos().await.unwrap().contas, 5);
+    assert!(redis.tudo().await.keys().all(|n| e_global(n)));
+    drop(store);
+    voltar_ao_redis(&url, "default", &pasta.dados(), &Chave::nova(CHAVE)).await.unwrap();
+    let nomes = |t: std::collections::BTreeMap<String, common::antes::Chave>| t.into_keys().filter(|n| !n.starts_with("otpk:")).collect::<Vec<_>>();
+    assert_eq!(nomes(redis.tudo().await), nomes(antes));
+}
+
+/// O que o relay grava em transacao no Redis (a lista da Comunidade) tem de continuar la depois de
+/// ele reiniciar. Ate 26/11/2026 o `default` nao tinha permissoes e o Redis deitava fora as
+/// transacoes ao reler o AOF; as contas, que ainda la estavam, deixavam de existir ate cada app
+/// voltar a abrir. Quem volta atras (`voltar-ao-redis`) precisa disto outra vez.
+#[tokio::test]
+async fn o_que_fica_no_redis_sobrevive_a_um_reinicio_dele() {
     let pw = "ef56".repeat(16);
     let dados = std::env::temp_dir().join(format!("qt-acl-aof-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dados);
@@ -239,18 +264,20 @@ async fn contas_sobrevivem_a_um_reinicio_do_redis() {
     let Some((conf, port)) = redis_conf(&users, &persistencia) else { return };
     let url = format!("redis://qt-relay:{pw}@127.0.0.1:{port}");
     let alice = "a".repeat(64);
-    let age = qt_server::store::NewAccount::No;
 
     let redis = spawn_redis(&conf, port);
     let store = Store::new(&url).unwrap();
-    store.register_full(&alice, vec![1, 2, 3], Some(&[vec![4; 36], vec![5; 36]]), age).await.unwrap();
+    let h = "cd".repeat(32);
+    store.community_put_photo(&h, vec![8; 50]).await.unwrap();
+    store.community_publish(7, vec![9; 40]).await.unwrap();
+    let denuncia = store.submit_report(&alice, vec![1; 100], true).await.unwrap();
     drop((store, redis));
 
     let _redis = spawn_redis(&conf, port);
     let store = Store::new(&url).unwrap();
-    assert!(store.is_registered(&alice).await.unwrap(), "a conta perdeu-se no reinicio");
-    assert_eq!(store.get_bundle(&alice).await.unwrap(), Some(vec![1, 2, 3]));
-    assert_eq!(store.count_one_time_prekeys(&alice).await.unwrap(), 2);
+    assert_eq!(store.community_index().await.unwrap(), Some((7, vec![9; 40])), "a lista perdeu-se no reinicio");
+    assert_eq!(store.community_photo(&h).await.unwrap(), Some(vec![8; 50]));
+    assert_eq!(store.list_reports(0, 40_000).await.unwrap().0[0].id, denuncia);
 
     // As permissoes do `default` nao abrem a porta: continua desligado.
     let mut sem_password = redis::Client::open(format!("redis://127.0.0.1:{port}")).unwrap().get_connection().unwrap();
@@ -259,8 +286,7 @@ async fn contas_sobrevivem_a_um_reinicio_do_redis() {
     let _ = std::fs::remove_dir_all(dados);
 }
 
-/// Federacao (fase 1): o estado das contas, a marca "por verificar" e largar uma conta
-/// so usam comandos da lista (GET, SET, EXPIRE, DEL, RPUSH, LRANGE, LREM).
+/// Federacao (fase 1): o estado das contas, a marca "por verificar" e largar uma conta.
 #[tokio::test]
 async fn federacao_com_a_lista_de_comandos_de_producao() {
     use qt_server::federation::Estado;

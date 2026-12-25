@@ -1,6 +1,9 @@
-//! Menos idas ao Redis (0024): envio num so pedido (com desfazer), ids por blocos,
-//! confirmacao com a pagina guardada, registo numa transacao, estado ao autenticar e
-//! premium num so pedido. Precisa de um Redis em 127.0.0.1:6379.
+//! O que o Store faz numa so transacao: envio (uma recusa nao grava nada), ids das mensagens,
+//! confirmacao com a pagina guardada, registo, estado ao autenticar e premium. Precisa de um Redis
+//! em 127.0.0.1:6379.
+
+mod common;
+use common::guardado;
 
 use qt_server::store::{Sender, StoreError};
 use qt_server::Store;
@@ -19,20 +22,16 @@ fn store(p: &str) -> Arc<Store> {
     Arc::new(Store::with_prefix(URL, p).unwrap())
 }
 
-async fn raw() -> redis::aio::MultiplexedConnection {
-    redis::Client::open(URL).unwrap().get_multiplexed_async_connection().await.unwrap()
-}
-
 async fn exists(p: &str, key: &str) -> bool {
-    redis::cmd("EXISTS").arg(format!("{p}:{key}")).query_async(&mut raw().await).await.unwrap()
+    guardado::exists(format!("{p}:{key}")).await
 }
 
 async fn ttl(p: &str, key: &str) -> i64 {
-    redis::cmd("TTL").arg(format!("{p}:{key}")).query_async(&mut raw().await).await.unwrap()
+    guardado::ttl(format!("{p}:{key}")).await
 }
 
-async fn llen(p: &str, key: &str) -> usize {
-    redis::cmd("LLEN").arg(format!("{p}:{key}")).query_async(&mut raw().await).await.unwrap()
+async fn llen(p: &str, key: &str) -> i64 {
+    guardado::llen(format!("{p}:{key}")).await
 }
 
 fn user(c: char) -> String {
@@ -40,7 +39,7 @@ fn user(c: char) -> String {
 }
 
 #[tokio::test]
-async fn ids_por_blocos_sao_unicos_e_crescem_depois_de_reiniciar() {
+async fn ids_sao_unicos_e_crescem_depois_de_reiniciar() {
     let p = prefix("ids");
     let a = user('a');
     let s1 = store(&p);
@@ -56,7 +55,12 @@ async fn ids_por_blocos_sao_unicos_e_crescem_depois_de_reiniciar() {
         ids.push(t.await.unwrap());
     }
     let max_antes = *ids.iter().max().unwrap();
-    // "Reinicio": outro Store com o mesmo prefixo reserva um bloco novo, acima de todos.
+    // Confirmadas todas: os ids delas nao voltam a ser usados, nem depois de reiniciar.
+    while !s1.peek_messages(&a, 1_000_000).await.unwrap().is_empty() {
+        let pagina: Vec<u64> = s1.peek_messages(&a, 1_000_000).await.unwrap().iter().map(|m| m.id).collect();
+        assert_eq!(s1.ack_messages(&a, &pagina).await.unwrap(), pagina.len());
+    }
+    drop(s1);
     let s2 = store(&p);
     let depois = s2.enqueue_message(&a, a.clone(), vec![], vec![1]).await.unwrap();
     assert!(depois > max_antes, "{depois} > {max_antes}");
@@ -101,7 +105,7 @@ async fn recusa_repoe_o_prazo_de_uma_fila_que_ja_existia() {
     s.enqueue_message(&a, b.clone(), vec![], vec![7]).await.unwrap();
     // A fila de b fica com pouco prazo e b deixa de ter bundle aqui (como depois de a
     // federacao a levar para outro relay): a fila velha tem de expirar na mesma.
-    let _: () = redis::cmd("EXPIRE").arg(format!("{p}:queue:{b}")).arg(100).query_async(&mut raw().await).await.unwrap();
+    guardado::expirar(format!("{p}:queue:{b}"), 100).await;
     s.fed_largar(&b).await.unwrap();
     for _ in 0..3 {
         assert!(matches!(s.enqueue_message(&a, b.clone(), vec![], vec![8]).await, Err(StoreError::RecipientUnknown)));
@@ -120,7 +124,7 @@ async fn fila_cheia_desfaz_sem_mexer_no_prazo() {
     for i in 0..1000u32 {
         s.enqueue(Sender::Registered, a.clone(), vec![], i.to_be_bytes().to_vec()).await.unwrap();
     }
-    let _: () = redis::cmd("EXPIRE").arg(format!("{p}:queue:{a}")).arg(100).query_async(&mut raw().await).await.unwrap();
+    guardado::expirar(format!("{p}:queue:{a}"), 100).await;
     assert!(matches!(s.enqueue(Sender::Registered, a.clone(), vec![], vec![1]).await, Err(StoreError::QueueFull)));
     assert_eq!(llen(&p, &format!("queue:{a}")).await, 1000);
     assert!(ttl(&p, &format!("queue:{a}")).await <= 100);
@@ -147,9 +151,8 @@ async fn confirmacao_com_a_pagina_guardada() {
     for i in 0..5u8 {
         s.enqueue_message(&a, a.clone(), vec![i], vec![i; 10]).await.unwrap();
     }
-    let page = s.peek_messages_raw(&a, 1_000_000).await.unwrap();
-    let ids: Vec<u64> = page.iter().map(|(m, _)| m.id).collect();
-    let mut known: Vec<(u64, Vec<u8>)> = page.into_iter().map(|(m, r)| (m.id, r)).collect();
+    let ids: Vec<u64> = s.peek_messages(&a, 1_000_000).await.unwrap().iter().map(|m| m.id).collect();
+    let mut known = ids.clone();
     // Outra ligacao da mesma conta com a mesma pagina.
     let mut known2 = known.clone();
     // Confirma 3 (uma repetida): saem da fila e da pagina guardada.

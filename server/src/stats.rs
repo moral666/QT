@@ -97,6 +97,11 @@ pub struct Stats {
     pub blobs_reserved_mb: AtomicU64,
     /// Denuncias guardadas.
     pub reports_stored: AtomicU64,
+    /// Contas neste relay, tamanho dos dois ficheiros da base e espaco livre no disco dela (MB).
+    pub accounts: AtomicU64,
+    pub accounts_db_mb: AtomicU64,
+    pub queues_db_mb: AtomicU64,
+    pub disk_free_mb: AtomicU64,
 }
 
 pub static STATS: Stats = Stats {
@@ -158,6 +163,10 @@ pub static STATS: Stats = Stats {
     redis_mem_pct: AtomicU64::new(0),
     blobs_reserved_mb: AtomicU64::new(0),
     reports_stored: AtomicU64::new(0),
+    accounts: AtomicU64::new(0),
+    accounts_db_mb: AtomicU64::new(0),
+    queues_db_mb: AtomicU64::new(0),
+    disk_free_mb: AtomicU64::new(0),
 };
 
 pub fn inc(c: &AtomicU64) {
@@ -240,11 +249,15 @@ pub fn take_line(s: &Stats) -> Option<String> {
     }
     let body: Vec<String> = v.iter().map(|(k, n)| format!("{k}={n}")).collect();
     let now = format!(
-        "sem_conta={} redis_mem_pct={} anexos_reservados_mb={} denuncias_guardadas={}",
+        "sem_conta={} redis_mem_pct={} anexos_reservados_mb={} denuncias_guardadas={} contas={} contas_db_mb={} filas_db_mb={} disco_livre_mb={}",
         crate::limits::UnregisteredSlot::now(),
         s.redis_mem_pct.load(Relaxed),
         s.blobs_reserved_mb.load(Relaxed),
         s.reports_stored.load(Relaxed),
+        s.accounts.load(Relaxed),
+        s.accounts_db_mb.load(Relaxed),
+        s.queues_db_mb.load(Relaxed),
+        s.disk_free_mb.load(Relaxed),
     );
     Some(format!("stats 60s: ativas={active} {} {now}", body.join(" ")))
 }
@@ -284,5 +297,7 @@ mod tests_limites {
         }
         // Os contadores por tipo ficam antes dos parenteses (o Sealer Control so le essa parte).
         assert!(linha.find("limite_comunidade").unwrap() < linha.find('(').unwrap_or(usize::MAX));
+        // Os da base no fim, a seguir aos que ja havia: os nomes e a ordem dos outros nao mudam.
+        assert!(linha.ends_with("denuncias_guardadas=0 contas=0 contas_db_mb=0 filas_db_mb=0 disco_livre_mb=0"), "{linha}");
     }
 }

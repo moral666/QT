@@ -133,12 +133,9 @@ pub async fn after_enqueue(store: &Store, user_id: &str, wake: Option<WakeKind>)
     if !allowed {
         return;
     }
-    // A ligacao ao Redis ja existe (partilhada): isto e imediato.
-    let Ok(mut conn) = store.connection().await else { return };
-    let key = format!("{}:push:{}", store.key_prefix, user_id);
+    let (disco, user_id) = (store.disco.clone(), user_id.to_string());
     tokio::spawn(async move {
-        let token: Option<String> = redis::AsyncCommands::get(&mut conn, &key).await.unwrap_or(None);
-        let Some(token) = token else { return };
+        let Ok(Some(token)) = disco.token(&user_id).await else { return };
         // iPhone (APNs, direto pela Apple) ou Android (FCM).
         let result = if token.starts_with(crate::apns::TOKEN_PREFIX) {
             match crate::apns::send(&token, wake).await {
@@ -155,7 +152,7 @@ pub async fn after_enqueue(store: &Store, user_id: &str, wake: Option<WakeKind>)
             Ok(()) => crate::stats::inc(&crate::stats::STATS.pushes),
             Err(SendError::Unregistered) => {
                 crate::stats::inc(&crate::stats::STATS.push_failed);
-                let _: Result<(), _> = redis::AsyncCommands::del(&mut conn, &key).await;
+                let _ = disco.token_morto(&user_id, token).await;
             }
             Err(SendError::Other) => crate::stats::inc(&crate::stats::STATS.push_failed),
         }

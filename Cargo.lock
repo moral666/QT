@@ -1790,6 +1790,7 @@ dependencies = [
  "rand 0.8.6",
  "redis",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",

@@ -6,6 +6,24 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 25 de dezembro de 2026: contas e mensagens à espera no disco dos relays (sem mudanças nas apps)
+
+- **Relays (contas):** as contas e as mensagens à espera passam da memória (Redis) para dois ficheiros
+  cifrados no disco de cada relay (SQLCipher, a mesma versão das apps). Com os discos que já existem
+  cabem mais do dobro das contas. No Redis fica só o que é de todos ou dura pouco.
+- **Relays (entrega):** o relay só diz que aceitou uma mensagem, um registo ou uma confirmação depois de
+  estar gravado no disco. Uma chave de uso único nunca sai duas vezes.
+- **Relays (limites):** todas as filas juntas têm um limite de 1 GB, e abaixo de 2 GB livres no disco o
+  relay não aceita contas novas. Quem já tem conta continua.
+- **Relays (cópia):** cópia diária do ficheiro das contas, cifrada com a mesma chave, e um comando para
+  a repor.
+- **Instalação:** o `setup-ec2.sh` cria a chave das contas (`/etc/qt/contas-chave`) e, no primeiro
+  arranque, o relay passa tudo do Redis para o disco sozinho. É preciso guardar uma cópia da chave fora
+  do relay. Para voltar à versão anterior, um comando devolve as contas ao Redis (`docs/deploy-wss.md`).
+- **Limites desta proteção:** a chave fica na mesma máquina que as contas. Protege um ficheiro que saia
+  de lá, não protege de quem tenha acesso total ao relay (`docs/threat-model.md`).
+- Os relays podem ser atualizados um de cada vez, e as apps 1.1.2 e 1.2.0 não precisam de nada.
+
 ### 24 de dezembro de 2026: apps 1.2.0 para Android e iPhone
 
 - **Núcleo novo nas duas apps:** passam a usar as proteções descritas nas duas entradas a seguir. Quem

@@ -1,20 +1,20 @@
 //! Copias de recuperacao no disco do relay, numa pasta so delas (nada a ver com os anexos).
 //!
-//! Os bytes ja chegam cifrados pela app. No Redis fica so o indice (`bkhead`, `bkown`, `bkof`),
-//! com os prazos; o conteudo vai para um ficheiro por copia: `{pasta}/{2 primeiros}/{lookup}`.
-//! As partes a meio do envio continuam no Redis (1 hora).
+//! Os bytes ja chegam cifrados pela app. Em `contas.db` fica so o indice, com os prazos; o
+//! conteudo vai para um ficheiro por copia: `{pasta}/{2 primeiros}/{lookup}`. As partes a meio do
+//! envio ficam em `contas.db` (1 hora).
 //!
 //! Regras para nao se perder nenhuma copia:
 //!   * so se responde "guardado" depois de o ficheiro estar no disco (fsync);
 //!   * a troca e atomica (ficheiro temporario e rename);
-//!   * uma copia antiga, ainda no Redis, so sai de la depois de estar no disco;
-//!   * a limpeza so apaga um ficheiro parado ha mais de 90 dias E sem indice no Redis;
+//!   * uma copia que ainda esteja na base so sai de la depois de estar no ficheiro;
+//!   * a limpeza so apaga um ficheiro parado ha mais de 90 dias E sem indice;
 //!   * um erro de disco nunca vira "nao ha copia".
 //!
 //! Ficheiro: `SBK1`, numero de partes (1 byte), tamanho de cada parte (4 bytes LE) e as partes.
 
-use crate::store::{Store, StoreError, BACKUP_TTL_SECONDS};
-use redis::AsyncCommands;
+use crate::contas::{self, Id};
+use crate::store::{agora, Store, StoreError, BACKUP_TTL_SECONDS};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -46,7 +46,7 @@ impl BackupConfig {
 
 pub(crate) struct Backups {
     cfg: BackupConfig,
-    /// Escrever, mover do Redis, apagar e limpar: um de cada vez. Sao raros e curtos, e assim
+    /// Escrever, passar da base para ficheiro, apagar e limpar: um de cada vez. Sao raros e curtos, e assim
     /// uma copia antiga a ser movida nunca passa por cima de uma nova.
     lock: Arc<Mutex<()>>,
 }
@@ -260,50 +260,47 @@ fn old_files(dir: &Path) -> io::Result<Vec<(Option<String>, PathBuf)>> {
 }
 
 impl Store {
-    /// Move para o disco a copia que ainda esta no Redis (so sai de la depois de gravada); se ja
-    /// esta no disco, marca o ficheiro como usado agora.
-    pub(crate) async fn backup_move_or_touch(
-        &self,
-        backups: &Backups,
-        conn: &mut redis::aio::ConnectionManager,
-        lookup: &str,
-    ) -> Result<(), StoreError> {
-        let Some((generation, _)) = self.bk_head(conn, lookup).await? else { return Ok(()) };
-        if !conn.exists::<_, bool>(self.bk_part(lookup, &generation, 0)).await? {
+    /// Passa para um ficheiro a copia que ainda esta na base (so sai de la depois de gravada); se
+    /// ja esta num ficheiro, marca-o como usado agora.
+    pub(crate) async fn backup_move_or_touch(&self, backups: &Backups, lookup: &str) -> Result<(), StoreError> {
+        if self.copia_na_base(lookup).await?.is_none() {
             return backups.set_age(lookup, Duration::ZERO).await;
         }
         let turn = backups.turn().await;
         // Relido ja na nossa vez: entretanto pode ter chegado uma copia nova ou ter sido apagada.
-        let Some((generation, parts)) = self.bk_head(conn, lookup).await? else { return Ok(()) };
-        let mut chunks = Vec::with_capacity(parts as usize);
-        for i in 0..parts {
-            match conn.get::<_, Option<Vec<u8>>>(self.bk_part(lookup, &generation, i)).await? {
-                Some(d) => chunks.push(d),
-                // No Redis so ha parte (um reenvio a meio): a copia inteira e a do disco.
-                None => return backups.set_age(lookup, Duration::ZERO).await,
-            }
-        }
+        // Se na base so ha parte (um reenvio a meio), a copia inteira e a do ficheiro.
+        let Some((geracao, chunks)) = self.copia_na_base(lookup).await? else {
+            return backups.set_age(lookup, Duration::ZERO).await;
+        };
         let _turn = backups.write(turn, lookup, chunks).await?;
-        let mut pipe = redis::pipe();
-        for i in 0..parts {
-            pipe.del(self.bk_part(lookup, &generation, i)).ignore();
-        }
-        pipe.query_async::<_, ()>(conn).await?;
-        Ok(())
+        let l = Id::de(lookup);
+        self.disco.contas.escrever(move |c| Ok(contas::tirar_partes(c, &l, &geracao)?)).await
     }
 
-    /// Limpeza das copias no disco. Um ficheiro so sai se estiver parado ha mais de 90 dias E ja
-    /// nao tiver indice no Redis: um Redis esvaziado por engano nao leva os ficheiros logo.
+    /// A copia inteira, se estiver na base: a geracao e as partes.
+    async fn copia_na_base(&self, lookup: &str) -> Result<Option<(String, Vec<Vec<u8>>)>, StoreError> {
+        let l = Id::de(lookup);
+        self.disco
+            .contas
+            .ler(move |c| {
+                let agora = agora();
+                let Some(copia) = contas::copia(c, &l, agora)? else { return Ok(None) };
+                Ok(contas::partes(c, &l, &copia.geracao, copia.partes, agora)?.map(|p| (copia.geracao, p)))
+            })
+            .await
+    }
+
+    /// Limpeza das copias em ficheiros. Um ficheiro so sai se estiver parado ha mais de 90 dias E
+    /// ja nao tiver indice: uma base reposta de uma copia antiga nao leva os ficheiros logo.
     /// Devolve quantos apagou.
     pub async fn sweep_backups(&self) -> Result<u64, StoreError> {
         let Some(backups) = &self.backups else { return Ok(0) };
         let candidates = backups.blocking(|cfg| old_files(&cfg.dir)).await?;
-        let mut conn = self.connection().await?;
         let mut removed = 0;
         for (lookup, path) in candidates {
             let _turn = backups.turn().await;
             if let Some(lookup) = lookup {
-                if conn.exists::<_, bool>(self.bk_keys(&lookup).0).await? {
+                if self.copia(&lookup).await?.is_some() {
                     continue;
                 }
             }

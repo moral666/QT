@@ -43,23 +43,17 @@ impl Lado {
         let cfg = FedConfig { nome: self.nome.clone(), pares };
         Federacao::arrancar(cfg, self.store.clone(), None, self.chave.private.clone(), self.ouvinte.take().unwrap())
     }
-    fn redis(&self) -> redis::Connection {
-        redis::Client::open("redis://127.0.0.1:6379").unwrap().get_connection().unwrap()
-    }
     /// A conta tem marca de idade neste relay (foi criada aqui)? E ha quantos segundos.
-    fn idade(&self, uid: &str) -> Option<i64> {
-        let ttl: i64 = redis::cmd("TTL").arg(format!("{}:idade:{uid}", self.prefix)).query(&mut self.redis()).unwrap();
+    async fn idade(&self, uid: &str) -> Option<i64> {
+        let ttl = guardado::ttl(format!("{}:idade:{uid}", self.prefix)).await;
         (ttl > 0).then(|| qt_server::store::AGE_MARK_SECONDS - ttl)
     }
     /// Faz de conta que a conta foi criada aqui ha `dias` dias.
-    fn envelhecer(&self, uid: &str, dias: i64) {
-        let ttl = qt_server::store::AGE_MARK_SECONDS - dias * 86_400;
-        let ok: i64 = redis::cmd("EXPIRE").arg(format!("{}:idade:{uid}", self.prefix)).arg(ttl).query(&mut self.redis()).unwrap();
-        assert_eq!(ok, 1, "a conta nao tem marca de idade aqui");
+    async fn envelhecer(&self, uid: &str, dias: i64) {
+        guardado::expirar(format!("{}:idade:{uid}", self.prefix), qt_server::store::AGE_MARK_SECONDS - dias * 86_400).await;
     }
-    fn tem_conta(&self, uid: &str) -> bool {
-        let n: i64 = redis::cmd("EXISTS").arg(format!("{}:bundle:{uid}", self.prefix)).query(&mut self.redis()).unwrap();
-        n == 1
+    async fn tem_conta(&self, uid: &str) -> bool {
+        self.store.is_registered(uid).await.unwrap()
     }
 }
 
@@ -129,8 +123,8 @@ async fn contas_em_relays_diferentes_e_recuperar_a_partir_do_principal() {
     assert_eq!(a.recebidas(&cb), ["da suecia"]);
 
     // As duas contas ja tem dias: so assim se ve se a recuperacao as faz "novas" outra vez.
-    es.envelhecer(&uid(&a), 20);
-    se.envelhecer(&uid(&b), 20);
+    es.envelhecer(&uid(&a), 20).await;
+    se.envelhecer(&uid(&b), 20).await;
     let pa = a.ativar_recuperacao().await;
     let pb = b.ativar_recuperacao().await;
     // Os dois desinstalam; a app nova comeca sempre no relay principal (Suecia).
@@ -140,8 +134,8 @@ async fn contas_em_relays_diferentes_e_recuperar_a_partir_do_principal() {
     b.recuperar(pb).await.unwrap();
     assert_eq!(a.url, relays[1].1, "a conta da Ana continua em Espanha");
     assert_eq!(b.url, relays[0].1);
-    assert!(!se.tem_conta(&uid(&a)), "a recuperacao nao pode criar a conta da Ana na Suecia");
-    let (ia, ib) = (es.idade(&uid(&a)), se.idade(&uid(&b)));
+    assert!(!se.tem_conta(&uid(&a)).await, "a recuperacao nao pode criar a conta da Ana na Suecia");
+    let (ia, ib) = (es.idade(&uid(&a)).await, se.idade(&uid(&b)).await);
     println!("idade depois de recuperar: Ana {ia:?} s, Bruno {ib:?} s");
     assert!(ia.unwrap_or(i64::MAX) > 86_400 && ib.unwrap_or(i64::MAX) > 86_400, "recuperar nao pode tornar a conta nova (limites de conta nova)");
     for _ in 0..4 { ate_acalmar(&mut [&mut a, &mut b]).await; }
@@ -161,14 +155,14 @@ async fn recuperar_com_o_principal_fechado_a_contas_novas() {
     a.adicionar(b.como_contacto("Bruno"));
     b.adicionar(a.como_contacto("Ana"));
     let (ca, cb) = (cid(&a), cid(&b));
-    es.envelhecer(&uid(&a), 20);
+    es.envelhecer(&uid(&a), 20).await;
     let pa = a.ativar_recuperacao().await;
     a.desinstalar();
     a.recuperar(pa).await.unwrap();
     assert_eq!(a.url, relays[1].1);
-    assert!(!se.tem_conta(&uid(&a)));
-    println!("idade da Ana: {:?}", es.idade(&uid(&a)));
-    assert!(es.idade(&uid(&a)).unwrap_or(i64::MAX) > 86_400);
+    assert!(!se.tem_conta(&uid(&a)).await);
+    println!("idade da Ana: {:?}", es.idade(&uid(&a)).await);
+    assert!(es.idade(&uid(&a)).await.unwrap_or(i64::MAX) > 86_400);
     for _ in 0..3 { ate_acalmar(&mut [&mut a, &mut b]).await; }
     a.enviar(&cb, "ok").await.unwrap();
     b.enviar(&ca, "ok2").await.unwrap();

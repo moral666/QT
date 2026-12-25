@@ -410,7 +410,7 @@ pub fn user_id_from_signing_public(signing_public: &[u8]) -> UserId {
 }
 
 /// `user_id` valido = 64 caracteres hexadecimais minusculos (32 bytes).
-/// Impede ids arbitrarios/gigantes nas chaves do Redis.
+/// Impede ids arbitrarios/gigantes na base e nas chaves do Redis.
 pub fn is_valid_user_id(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }

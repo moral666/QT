@@ -88,15 +88,15 @@ async fn conversa_a_b_pelo_relay_com_quedas_e_reinicios() {
     let blob = alice.qt.encrypt_sealed(bob_cid.clone(), b"ola Bob, via relay".to_vec()).unwrap();
     ra.send_message(rb.user_id(), vec![], blob).await.unwrap();
 
-    // O que o relay guarda (Redis REAL): sem plaintext nem identidades.
-    let redis = redis::Client::open("redis://127.0.0.1:6379").unwrap();
-    let mut rc = redis.get_connection().unwrap();
-    let raw: Vec<Vec<u8>> = redis::cmd("LRANGE").arg(format!("{}:queue:{}", relay.prefix, rb.user_id())).arg(0).arg(-1).query(&mut rc).unwrap();
+    // O que o relay guarda (a base verdadeira): sem plaintext nem identidades.
+    let base = qt_server::Store::with_prefix("redis://127.0.0.1:6379", &relay.prefix).unwrap();
+    let raw = base.sql_de_teste(true, "SELECT selo, corpo FROM mensagem").await.unwrap();
     assert_eq!(raw.len(), 1);
-    let stored = &raw[0];
+    let [rusqlite::types::Value::Blob(selo), rusqlite::types::Value::Blob(corpo)] = &raw[0][..] else { panic!("{raw:?}") };
+    let stored = [&selo[..], &corpo[..]].concat();
     let has = |needle: &[u8]| stored.windows(needle.len()).any(|w| w == needle);
-    assert!(!has(b"ola Bob"), "plaintext visivel no Redis");
-    assert!(!has(&alice.id.identity_public), "identidade do remetente visivel no Redis");
+    assert!(!has(b"ola Bob"), "plaintext visivel na base");
+    assert!(!has(&alice.id.identity_public), "identidade do remetente visivel na base");
     assert!(!has(&alice.id.signing_public));
 
     // Bob recebe, decifra, persiste e SO ENTAO confirma.

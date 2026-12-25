@@ -2,6 +2,10 @@
 //! Utilitarios de teste: relay real em localhost que se pode MATAR e
 //! REINICIAR na mesma porta (simula perda de rede / relay indisponivel).
 
+pub mod antes;
+pub mod guardado;
+pub mod processo;
+
 use qt_server::{handle_connection_with, ServerConfig, Store};
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -37,7 +41,7 @@ impl TestRelay {
         r
     }
 
-    /// Reinicia o relay na MESMA porta, com as mesmas chaves e o mesmo Redis.
+    /// Reinicia o relay na MESMA porta, com as mesmas chaves, a mesma base e o mesmo Redis.
     pub async fn restart(&mut self, cfg: ServerConfig) {
         self.kill();
         let mut listener = None;
@@ -137,7 +141,7 @@ pub fn valid_bundle(signing: &qt_core::primitives::SigningKeyPair, tag: u8) -> V
     qt_core::identity::encode_bundle(&id.public, signing, &spk.public, 1, &[tag; qt_core::identity::PQ_PUBLIC_KEY_BYTES]).unwrap()
 }
 
-/// Da um bundle a `user_id` diretamente no Redis do relay de teste (sem prova de
+/// Da um bundle a `user_id` diretamente na base do relay de teste (sem prova de
 /// trabalho). Desde 22/10/2026 so contas registadas escrevem no relay (mensagens,
 /// tokens, anexos); os testes cujo assunto nao e o registo usam isto.
 #[allow(dead_code)]

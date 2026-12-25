@@ -235,6 +235,7 @@ dependencies = [
  "bitcoin_hashes",
  "serde",
  "unicode-normalization",
+ "zeroize",
 ]
 
 [[package]]
@@ -1582,6 +1583,7 @@ dependencies = [
  "rand 0.8.8",
  "redis",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",
@@ -1613,6 +1615,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]

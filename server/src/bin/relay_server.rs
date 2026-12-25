@@ -1,13 +1,18 @@
 //! Binario standalone do servidor/relay. Uso:
-//!   REDIS_URL=redis://127.0.0.1:6379 cargo run --bin relay_server
+//!   REDIS_URL=redis://127.0.0.1:6379 RELAY_DB_KEY_FILE=contas-chave cargo run --bin relay_server
+//!
+//! Com o relay parado, os comandos (em producao: `deploy/aws/base.sh`):
+//!   relay_server voltar-ao-redis   devolve as contas e as filas ao Redis, para a versao anterior
+//!   relay_server repor-copia       troca o contas.db pela copia diaria
 //!
 //! TLS: o relay escuta em TCP simples e, POR OMISSAO, so em 127.0.0.1. Os
 //! clientes ligam por `wss://` a um proxy inverso que termina o TLS e
 //! encaminha para aqui (ver docs/deploy-wss.md). So uses RELAY_BIND_ADDR=0.0.0.0:...
 //! em redes de teste fechadas.
 //!
-//! Requer um Redis a correr (ver README.md) - a fila de mensagens e o
-//! diretorio de pre-keys sao persistidos la, nao em memoria.
+//! As contas e as mensagens a espera ficam no disco, em SQLCipher (`RELAY_DB_DIR`, por omissao
+//! `dados/` ao lado da chave Noise), com a chave de `RELAY_DB_KEY_FILE` ou a que o systemd entrega
+//! (LoadCredential). Requer tambem um Redis a correr (ver README.md) para o que e global ou curto.
 //!
 //! A chave estatica Noise do servidor e agora PERSISTIDA num ficheiro
 //! local (`NOISE_KEY_PATH`, por omissao `relay_noise_key.bin`) - gerada
@@ -22,7 +27,7 @@
 //! ao disco, mas nao e o nivel de protecao usado para chaves de
 //! utilizador final (essas usam SQLCipher - ver storage/).
 
-use qt_server::Store;
+use qt_server::{BaseConfig, Chave, Store};
 use qt_transport::{generate_static_keypair, static_keypair_from_private_bytes, NoiseStaticKeyPair};
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -173,6 +178,10 @@ async fn main() {
 
     enforce_bind_policy(&bind_addr);
     enforce_redis_url_policy(&redis_url);
+    let base = configurar_base(&noise_key_path);
+    if let Some(comando) = std::env::args().nth(1) {
+        return correr_comando(&comando, &redis_url, base).await;
+    }
 
     let static_keys = load_or_generate_static_keys(&noise_key_path);
 
@@ -183,7 +192,11 @@ async fn main() {
         hex_encode(&static_keys.public)
     );
 
-    let mut store = Store::new(&redis_url).unwrap_or_else(|_| fatal("URL do Redis invalido"));
+    // Outro relay ainda a correr (a versao anterior): sai antes de mexer nas contas.
+    drop(abrir_porta(&bind_addr).await);
+    let (dir, max_filas_mb, min_livre_mb) = (base.dir.clone(), base.max_filas_bytes / MB, base.min_livre_bytes / MB);
+    let mut store = Store::abrir(&redis_url, "default", base).await.unwrap_or_else(|e| fatal(&e));
+    println!("Contas e filas em {} (filas ate {max_filas_mb} MB; contas novas so com {min_livre_mb} MB livres no disco)", dir.display());
     configure_blobs(&mut store, &noise_key_path);
     configure_backups(&mut store, &noise_key_path);
     // Notificacoes com a app fechada (FCM). Sem QT_FCM_CREDENTIALS ficam desligadas.
@@ -199,6 +212,7 @@ async fn main() {
         Err(e) => fatal(&format!("notificacoes do iPhone: {e}")),
     }
     let store = Arc::new(store);
+    qt_server::manutencao::arrancar(store.clone());
     if store.backups_on_disk() {
         // Copias de recuperacao expiradas: ao arrancar e de hora a hora.
         let s = store.clone();
@@ -209,7 +223,7 @@ async fn main() {
                 match s.sweep_backups().await {
                     Ok(removed) if removed > 0 => println!("copias de recuperacao: {removed} expiradas apagadas"),
                     Ok(_) => {}
-                    Err(_) => eprintln!("copias de recuperacao: falha na limpeza (Redis/disco)"),
+                    Err(_) => eprintln!("copias de recuperacao: falha na limpeza (disco)"),
                 }
             }
         });
@@ -231,15 +245,30 @@ async fn main() {
             }
         });
     }
-    // Estado do Redis e dos anexos de 10 em 10 s: guia os limites e entra na linha `stats 60s`.
+    // Estado do Redis, dos anexos e da base de 10 em 10 s: guia os limites e entra na linha
+    // `stats 60s`.
     // Sem `INFO` no ACL, a percentagem fica a 0 e os limites que dependem dela nao atuam.
     let s = store.clone();
     tokio::spawn(async move {
         use std::sync::atomic::Ordering::Relaxed;
         let stats = &qt_server::stats::STATS;
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(10));
+        let mut sem_espaco = false;
         loop {
             tick.tick().await;
+            if s.sem_espaco_para_contas() != sem_espaco {
+                sem_espaco = !sem_espaco;
+                match sem_espaco {
+                    true => eprintln!("AVISO: pouco espaco no disco (RELAY_DB_MIN_FREE_MB): este relay nao aceita contas novas"),
+                    false => println!("Ha outra vez espaco no disco: este relay aceita contas novas"),
+                }
+            }
+            if let Ok(t) = s.tamanhos().await {
+                stats.accounts.store(t.contas, Relaxed);
+                stats.accounts_db_mb.store(t.contas_db.div_ceil(MB), Relaxed);
+                stats.queues_db_mb.store(t.filas_db.div_ceil(MB), Relaxed);
+                stats.disk_free_mb.store(t.livre / MB, Relaxed);
+            }
             let pct = qt_server::limits::redis_pct_lido(s.redis_memory_pct().await.ok());
             stats.redis_mem_pct.store(pct, Relaxed);
             stats.blobs_reserved_mb.store(s.blobs_reserved() / 1_048_576, Relaxed);
@@ -248,9 +277,7 @@ async fn main() {
             }
         }
     });
-    let listener = TcpListener::bind(&bind_addr)
-        .await
-        .unwrap_or_else(|_| fatal("nao foi possivel abrir o socket TCP (porta ocupada/permissoes?)"));
+    let listener = abrir_porta(&bind_addr).await;
 
     // Estatisticas anonimas (so contagens), uma linha por minuto. No mesmo ciclo,
     // a media do tempo de entrega (latency.rs) e, se RELAY_STATUS_FILE estiver
@@ -375,6 +402,39 @@ async fn main() {
     }
 }
 
+async fn abrir_porta(bind_addr: &str) -> TcpListener {
+    TcpListener::bind(bind_addr)
+        .await
+        .unwrap_or_else(|_| fatal("nao foi possivel abrir o socket TCP (porta ocupada/permissoes?)"))
+}
+
+/// Contas e filas no disco (`base.rs`): a pasta, a chave e os limites.
+fn configurar_base(noise_key_path: &str) -> BaseConfig {
+    // Em producao o systemd entrega /etc/qt/contas-chave (LoadCredential) so a este processo.
+    let caminho = match (std::env::var("RELAY_DB_KEY_FILE"), std::env::var("CREDENTIALS_DIRECTORY")) {
+        (Ok(f), _) => std::path::PathBuf::from(f),
+        (_, Ok(d)) => std::path::Path::new(&d).join("contas-chave"),
+        _ => fatal("falta a chave das contas: 32 bytes num ficheiro, indicado em RELAY_DB_KEY_FILE (em producao, o setup-ec2.sh cria /etc/qt/contas-chave)"),
+    };
+    let chave = Chave::ler(&caminho).unwrap_or_else(|e| fatal(&format!("chave das contas (/etc/qt/contas-chave): {e}")));
+    let mut cfg = BaseConfig::new(data_dir("RELAY_DB_DIR", "dados", noise_key_path), chave);
+    cfg.max_filas_bytes = env_u64("RELAY_QUEUE_MAX_TOTAL_MB", cfg.max_filas_bytes / MB) * MB;
+    cfg.min_livre_bytes = env_u64("RELAY_DB_MIN_FREE_MB", cfg.min_livre_bytes / MB) * MB;
+    cfg
+}
+
+/// Os comandos do operador, com o relay parado.
+async fn correr_comando(comando: &str, redis_url: &str, base: BaseConfig) {
+    let feito = match comando {
+        "voltar-ao-redis" => qt_server::voltar_ao_redis(redis_url, "default", &base.dir, &base.chave).await,
+        "repor-copia" => qt_server::manutencao::repor_copia(&base.dir, &base.chave),
+        _ => fatal("comandos: voltar-ao-redis, repor-copia (sem nenhum, arranca o relay)"),
+    };
+    println!("{}", feito.unwrap_or_else(|e| fatal(&e)));
+}
+
+const MB: u64 = 1_048_576;
+
 /// Federacao de relays (`federation.rs`): `RELAY_FED_FILE` (por omissao
 /// `/etc/qt/federacao.json`, fora do git). Sem ficheiro, o relay fica sozinho (como antes).
 /// Os pares ligam-se a `RELAY_FED_BIND` (por omissao 127.0.0.1:9446, atras do HAProxy `/fed`).
@@ -419,7 +479,7 @@ fn data_dir(var: &str, name: &str, noise_key_path: &str) -> std::path::PathBuf {
 
 /// Copias de recuperacao (cifradas pela app) no disco: `copias/` ao lado da chave Noise (em
 /// producao /var/lib/qt/copias). Se a pasta nao servir, o relay arranca na mesma e as copias
-/// novas ficam no Redis.
+/// novas ficam em contas.db.
 fn configure_backups(store: &mut Store, noise_key_path: &str) {
     let dir = data_dir("RELAY_BACKUP_DIR", "copias", noise_key_path);
     let mut cfg = qt_server::BackupConfig::new(&dir);
@@ -427,7 +487,7 @@ fn configure_backups(store: &mut Store, noise_key_path: &str) {
     cfg.min_free_bytes = min_free_mb * 1_048_576;
     match store.enable_backups(cfg) {
         Ok(()) => println!("Copias de recuperacao em {} (90 dias; deixando {min_free_mb} MB livres no disco)", dir.display()),
-        Err(e) => eprintln!("AVISO: nao foi possivel usar {} ({e}): as copias de recuperacao ficam no Redis", dir.display()),
+        Err(e) => eprintln!("AVISO: nao foi possivel usar {} ({e}): as copias de recuperacao ficam em contas.db", dir.display()),
     }
 }
 

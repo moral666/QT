@@ -83,7 +83,7 @@ O desenho aceita mais relays. O protocolo entre relays está na secção 25 de [
 **A seguir:**
 
 - Distribuição pela Google Play e pela App Store (por agora, a app chega por convite). Já preparado: [`docs/google-play.md`](docs/google-play.md).
-- Contas e mensagens à espera guardadas cifradas em disco, em vez de na memória, para caberem muito mais contas (objetivo: 500 mil registadas). Ainda não implementado.
+- Discos maiores nos relays, para chegar às 500 mil contas registadas. As contas e as mensagens à espera já ficam cifradas no disco, em vez de na memória, e cabem mais do dobro das contas de antes.
 
 **Etapas:** *testes fechados* (0.9.x) → *acesso antecipado* por convite, desde a 1.0.0 (agora, na 1.2.0) → Google Play e App Store. O plano completo está em [`ROADMAP.md`](ROADMAP.md).
 
@@ -146,7 +146,8 @@ Rust 1.89 ou mais recente, via [rustup](https://rustup.rs). O `cmake` compila o 
 ### Duas pessoas pelo servidor, no PC
 
 ```bash
-cargo run --release -p qt_server --bin relay_server &       # servidor local em 127.0.0.1:9443
+head -c 32 /dev/urandom > contas-chave                      # a chave das contas deste servidor (não vai para o git)
+RELAY_DB_KEY_FILE=contas-chave cargo run --release -p qt_server --bin relay_server &   # servidor local em 127.0.0.1:9443
 cargo run -p qt_server --example peer -- --relay ws://127.0.0.1:9443 --db alice.db
 cargo run -p qt_server --example peer -- --relay ws://127.0.0.1:9443 --db bob.db
 # em cada um: /id mostra o Public ID; /add <ID do outro>; depois escreve mensagens
@@ -212,7 +213,7 @@ curl -fsSLO https://raw.githubusercontent.com/moral666/QT/main/deploy/aws/setup-
 sudo bash setup-ec2.sh
 ```
 
-Instala o Redis (só `127.0.0.1`, ACL mínima), o servidor e o relay das chamadas como serviços systemd isolados e o HAProxy com certificado TLS (certbot), e mostra o URL `wss://` e a chave de pinning para as apps. Para atualizar, corre o mesmo script: mantém a chave Noise e a password do Redis. A compilação é feita na instância e precisa de espaço (o servidor atual usa 20 GB). Detalhes em [`docs/deploy-wss.md`](docs/deploy-wss.md). Para juntar o relay à federação: `/etc/qt/federacao.json` nos dois relays (secção 25 de [`docs/protocol-spec.md`](docs/protocol-spec.md)).
+Instala o Redis (só `127.0.0.1`, ACL mínima), o servidor e o relay das chamadas como serviços systemd isolados e o HAProxy com certificado TLS (certbot), e mostra o URL `wss://` e a chave de pinning para as apps. Para atualizar, corre o mesmo script: mantém a chave Noise, a chave das contas e a password do Redis. Guarda uma cópia de `/etc/qt/contas-chave` fora do relay: sem ela, as contas não se abrem. A compilação é feita na instância e precisa de espaço (o servidor atual usa 20 GB). Detalhes em [`docs/deploy-wss.md`](docs/deploy-wss.md). Para juntar o relay à federação: `/etc/qt/federacao.json` nos dois relays (secção 25 de [`docs/protocol-spec.md`](docs/protocol-spec.md)).
 
 ### Painel do operador e o Robot
 

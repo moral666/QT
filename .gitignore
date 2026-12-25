@@ -26,8 +26,13 @@ __pycache__/
 *.key
 *.db
 *.db-journal
+*.db-wal
+*.db-shm
 peer.db*
 relay_noise_key*
+# As contas e as filas de um relay local, e a chave delas
+contas-chave*
+/dados/
 
 # Assinatura Android: NUNCA commitar keystores nem passwords
 *.jks

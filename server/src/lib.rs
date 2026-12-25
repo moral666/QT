@@ -13,13 +13,18 @@
 //! servidor nao precisa clonar os clientes.
 
 pub mod backups;
+pub mod base;
 pub mod blobs;
 pub mod call_relay;
 pub mod client;
 pub mod connection;
+mod contas;
 pub mod federation;
+mod filas;
 pub mod latency;
 pub mod limits;
+pub mod manutencao;
+mod mudanca;
 pub mod ordens;
 pub mod protocol;
 pub mod remocao;
@@ -32,5 +37,7 @@ pub mod waiters;
 
 pub use connection::{handle_connection, handle_connection_with, ServerConfig};
 pub use backups::BackupConfig;
+pub use base::{BaseConfig, Chave};
+pub use mudanca::voltar_ao_redis;
 pub use blobs::BlobConfig;
 pub use store::Store;

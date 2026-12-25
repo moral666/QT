@@ -7,12 +7,15 @@ cima do TLS como segunda camada, independente da PKI.
 
 ## Na AWS: HAProxy pelo `deploy/aws/setup-ec2.sh`
 
-O script instala e configura tudo numa EC2 com Ubuntu 24.04: Redis, relay, relay das chamadas
-(UDP 443) e o HAProxy com o certificado Let's Encrypt (certbot, renovação automática):
+O script instala e configura tudo numa EC2 com Ubuntu 24.04: Redis, relay, a chave das contas,
+relay das chamadas (UDP 443) e o HAProxy com o certificado Let's Encrypt (certbot, renovação
+automática):
 
 ```bash
 sudo bash setup-ec2.sh relay.exemplo.org      # sem nome: <ip-com-hifenes>.sslip.io
 ```
+
+Depois da primeira vez, guarda uma cópia da chave das contas fora do relay (ver "A chave").
 
 O HAProxy (`/etc/haproxy/haproxy.cfg`, escrito pelo script; não regista nada):
 
@@ -39,7 +42,9 @@ proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade";` 
 O relay sozinho:
 
 ```bash
-REDIS_URL=redis://127.0.0.1:6379 NOISE_KEY_PATH=/var/lib/qt/relay_noise_key.bin ./relay_server
+(umask 077; head -c 32 /dev/urandom > contas-chave)     # só da primeira vez
+REDIS_URL=redis://127.0.0.1:6379 NOISE_KEY_PATH=/var/lib/qt/relay_noise_key.bin \
+  RELAY_DB_KEY_FILE=contas-chave ./relay_server
 # imprime a chave pública Noise -> usar como "chave do relay" (pinning) na app
 ```
 
@@ -54,7 +59,8 @@ Na app: URL `wss://relay.exemplo.org` + chave pública de pinning.
 
 ## Deploy na AWS (EC2): isolamento de rede
 
-Topologia: Internet → `443/tcp` → HAProxy (TLS) → `127.0.0.1:9443` relay → `127.0.0.1:6379` Redis.
+Topologia: Internet → `443/tcp` → HAProxy (TLS) → `127.0.0.1:9443` relay → `/var/lib/qt/dados`
+(contas e filas, SQLCipher) e `127.0.0.1:6379` (Redis).
 Ficam expostas a 443 TCP, a 80 TCP (desafio do Let's Encrypt) e a 443 UDP (relay das chamadas).
 
 1. **Security Group da EC2**: inbound apenas `443/tcp`, `80/tcp` e `443/udp` de `0.0.0.0/0`;
@@ -72,6 +78,123 @@ Ficam expostas a 443 TCP, a 80 TCP (desafio do Let's Encrypt) e a 443 UDP (relay
 4. **Clientes**: o transporte Rust só aceita `wss://` em builds de release (até `ws://localhost`
    é recusado); `ws://` em loopback só existe em builds de debug para os testes locais.
    A app Android release já só aceita `wss://` (network_security_config + verificação no código).
+
+## Contas e mensagens à espera
+
+Desde 25/12/2026 ficam no disco, em duas bases SQLCipher na pasta `/var/lib/qt/dados`:
+
+* `contas.db`: chaves públicas e one-time prekeys, token das notificações, idade da conta, índice das
+  cópias de recuperação, banimentos, acesso por conta e o que a federação sabe de cada uma.
+* `filas.db`: mensagens à espera e as marcas de conta apagada, banida e desbanida.
+
+No Redis fica o que é de todos ou dura pouco: denúncias, Comunidade, contagem dos anexos, ordens do
+operador já vistas, medalhas retiradas e o interruptor do acesso.
+
+O relay só responde "aceite" depois de a escrita estar no disco (fsync). As escritas que chegam juntas
+vão no mesmo grupo.
+
+| Variável | Omissão | Para quê |
+|---|---|---|
+| `RELAY_DB_DIR` | `dados/` ao lado da chave Noise (`/var/lib/qt/dados`) | Pasta das duas bases |
+| `RELAY_DB_KEY_FILE` | a que o systemd entrega | Ficheiro da chave, para correr sem systemd |
+| `RELAY_QUEUE_MAX_TOTAL_MB` | 1024 | Todas as filas juntas; acima disto, "fila do destinatário cheia" |
+| `RELAY_DB_MIN_FREE_MB` | 2048 | Com menos espaço livre do que isto, o relay não aceita contas novas; quem já tem conta continua |
+
+### A chave
+
+São 32 bytes em `/etc/qt/contas-chave` (do root, 0400). O `setup-ec2.sh` cria-a uma vez, antes de haver
+contas no disco, e nunca a muda. O systemd entrega-a ao relay (`LoadCredential`): não passa por
+variáveis de ambiente nem pelos registos. Cada relay tem a sua.
+
+**Guarda uma cópia fora do relay.** Sem ela as contas não se conseguem ler, nem as da cópia diária. No
+teu computador:
+
+```bash
+(umask 077; ssh -i <chave.pem> ubuntu@<ip> 'sudo cat /etc/qt/contas-chave' > contas-chave-<relay>)
+stat -c %s contas-chave-<relay>      # tem de dar 32
+```
+
+Para a repor:
+
+```bash
+ssh -i <chave.pem> ubuntu@<ip> 'sudo sh -c "umask 377; cat > /etc/qt/contas-chave" && sudo systemctl reset-failed qt-relay; sudo systemctl restart qt-relay' < contas-chave-<relay>
+```
+
+O que isto protege: um dos ficheiros que saia sozinho do relay (uma cópia da pasta, um envio por
+engano). O que não protege: a chave e as bases estão na mesma máquina e no mesmo disco, por isso quem
+tenha root no relay, ou uma cópia do disco inteiro (um *snapshot*), tem as duas coisas. O conteúdo das
+mensagens continua cifrado de ponta a ponta em qualquer caso.
+
+### Se o relay não arrancar
+
+O relay nunca cria uma base vazia por cima de uma que falta ou que não abre: não arranca e diz porquê.
+
+```bash
+sudo journalctl -u qt-relay -n 50 -o cat | grep 'erro fatal' | tail -n 1
+```
+
+| O que diz | O que fazer |
+|---|---|
+| `chave das contas (...): o ficheiro nao existe` ou `tem de ter 32 bytes` | Repor a chave guardada fora do relay |
+| `a chave das contas nao e a desta base` | A chave é de outro relay ou foi trocada: repor a certa |
+| `ja houve uma base em ... e agora falta contas.db` | Repor a cópia diária |
+| `contas.db esta estragado` | Repor a cópia diária |
+| `filas.db esta estragado` ou `falta filas.db` | Ver o fim de "Cópia diária" |
+| `O disco esta cheio` | Libertar espaço (`df -h /`). O relay volta a tentar de 2 em 2 s e arranca sozinho |
+
+### Cópia diária
+
+Todos os dias às 03:00 (UTC) o relay faz uma cópia do `contas.db` em `/var/lib/qt/dados/contas-copia.db`,
+com a mesma chave, e confere-a antes de a trocar pela anterior. Fica só a última. Se não houver espaço
+para ela mais a reserva (`RELAY_DB_MIN_FREE_MB`), não se faz e fica um `AVISO` no registo. Cinco minutos
+depois de arrancar, o relay lê as duas bases todas e, se alguma estiver estragada, avisa também.
+
+Para trocar o `contas.db` pela cópia:
+
+```bash
+sudo bash /opt/qt-src/deploy/aws/base.sh repor-copia
+```
+
+O relay pára, repõe a cópia e volta a arrancar. As one-time prekeys da cópia podem já ter sido entregues:
+saem todas, e as apps mandam outras. As contas apagadas e banidas depois da cópia continuam apagadas e
+banidas. O resto do que mudou desde a cópia perde-se: uma conta criada nesse dia volta a registar-se
+sozinha quando a app abrir. O ficheiro que lá estava fica na pasta com o nome a acabar em
+`.antes-de-repor-<data>`; apaga-o quando já não precisares dele.
+
+A cópia está no mesmo disco: serve para um ficheiro estragado, não para um disco perdido. As filas não
+têm cópia. Se for o `filas.db` a estragar-se, perdem-se as mensagens à espera: muda-lhe o nome e corre
+o `repor-copia`, que cria um vazio e deixa as contas como estão.
+
+```bash
+sudo systemctl stop qt-relay && sudo mv -n /var/lib/qt/dados/filas.db /var/lib/qt/dados/filas.db.estragado-$(date +%s) && sudo bash /opt/qt-src/deploy/aws/base.sh repor-copia
+```
+
+### Passar do Redis para o disco, e voltar atrás
+
+No primeiro arranque da versão com as contas no disco, o relay lê tudo do Redis, grava as duas bases,
+confere as contagens e só depois apaga do Redis o que passou. A porta só abre no fim. Se parar a meio,
+o arranque seguinte recomeça, sem perder nada nem entregar a mesma prekey duas vezes.
+
+Para voltar à versão com as contas no Redis:
+
+```bash
+sudo bash /opt/qt-src/deploy/aws/base.sh voltar-ao-redis
+```
+
+Pára o relay, devolve ao Redis as contas, as filas e o resto (menos as one-time prekeys, que as apps
+voltam a mandar) e põe a correr o último programa que tinha as contas lá, guardado pelo `setup-ec2.sh`
+em `/usr/local/bin/qt-relay.redis`. As bases ficam na pasta com o nome a acabar em `.devolvida-<data>`.
+Só funciona enquanto tudo couber na memória do Redis (512 MB): se não couber, diz que não deu e o relay
+volta a arrancar com o disco.
+
+**Nunca voltes a uma versão dessas sem este comando** (nem a compilar código antigo com o
+`setup-ec2.sh`): o programa antigo arrancava sem conta nenhuma. Correr depois o `setup-ec2.sh` com a
+versão nova volta a passar tudo para o disco.
+
+### Mudar de máquina
+
+Vão juntos, com o relay parado: `/var/lib/qt` (as duas bases, as cópias de recuperação e a chave
+Noise), `/etc/qt` (com a chave das contas) e o Redis.
 
 ## Imagens e GIFs (anexos)
 
@@ -95,9 +218,9 @@ O utilizador `qt-relay` do Redis precisa dos comandos de hash, `DEL` e
 ## Cópias de recuperação
 
 As cópias (cifradas pela app, com chave das 12 palavras) ficam num ficheiro cada em
-`/var/lib/qt/copias`; no Redis fica só o índice. Cópias que ainda estejam no Redis passam para o
-disco quando a app abre. Ao mudar de máquina ou ao fazer cópias de segurança, esta pasta e o Redis
-vão juntos: uma sem o outro não chega.
+`/var/lib/qt/copias`; em `contas.db` fica só o índice. As que uma versão antiga ainda guardasse no
+Redis passam para `contas.db`, e daí para um ficheiro quando a app abre. Ao mudar de máquina ou ao
+fazer cópias de segurança, esta pasta e `/var/lib/qt/dados` vão juntas: uma sem a outra não chega.
 
 | Variável | Omissão | Para quê |
 |---|---|---|
@@ -113,14 +236,21 @@ depois de os dois estarem atualizados (ou na revisão do dia seguinte).
 
 ## Atualizar o relay
 
-Corre de novo `deploy/aws/setup-ec2.sh`: vai buscar o código ao GitHub,
-recompila e reinicia o serviço, mantendo a chave Noise (o pin das apps não
-muda) e a password do Redis. A compilação é feita na instância: deixa
-espaço em disco (com 8 GB ficou quase cheio). Compila sempre com a versão do Rust do CI
+Um relay de cada vez, à espera de que o primeiro fique a funcionar:
+
+```bash
+sudo bash -c 'git -C /opt/qt-src fetch --depth 1 origin main && git -C /opt/qt-src reset --hard FETCH_HEAD && bash /opt/qt-src/deploy/aws/setup-ec2.sh'
+```
+
+O `setup-ec2.sh` recompila e reinicia o serviço, mantendo a chave Noise (o pin das apps não muda), a
+chave das contas e a password do Redis. O relay só pára no fim, já com tudo compilado, durante uns
+segundos. Se o código novo trouxer o próprio script mudado, continua com o novo. A compilação é feita na
+instância: deixa espaço em disco (com 8 GB ficou quase cheio). Compila sempre com a versão do Rust do CI
 (`RUST` no script) e com as versões exatas do `Cargo.lock`.
 
 O programa que estava a correr fica em `/usr/local/bin/qt-relay.anterior` e
-`qt-call-relay.anterior`. Para voltar atrás sem compilar:
+`qt-call-relay.anterior` (só se já tiver as contas no disco; o último com elas no Redis fica em
+`qt-relay.redis`, ver acima). Para voltar atrás sem compilar:
 
 ```bash
 for p in qt-relay qt-call-relay; do sudo cp -p /usr/local/bin/$p.anterior /usr/local/bin/$p.volta && sudo mv /usr/local/bin/$p.volta /usr/local/bin/$p; done

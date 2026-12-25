@@ -41,7 +41,7 @@ formato que já mudou outra vez.
 1. [Handshake inicial](#1-handshake-inicial-implementado-e-testado): X3DH e PQXDH
 2. [Double Ratchet](#2-double-ratchet-implementado): cifra contínua, forward secrecy
 3. [Camada de transporte](#3-camada-de-transporte-implementada-e-testada): Noise sobre WebSocket
-4. [Servidor/relay](#4-servidorrelay-implementado-e-testado): fila de mensagens, Redis
+4. [Servidor/relay](#4-servidorrelay-implementado-e-testado): fila de mensagens e contas no disco
 5. [Armazenamento local](#5-armazenamento-local-no-cliente-implementado-e-testado): SQLCipher
 6. [Bindings FFI](#6-bindings-ffi-androidiospython-implementado-e-testado): Kotlin/Swift/Python
 7. [Sealed sender](#7-sealed-sender-implementado-e-testado): esconder o remetente do servidor
@@ -135,9 +135,13 @@ depois Double Ratchet) é verificada no final.
 ## 4. Servidor/relay: implementado e testado
 
 Implementado em `server/` (crate `qt_server`): fila de
-mensagens + diretório de pre-keys públicas **persistidos em Redis real**
-(não em memória), comunicando através do canal Noise/WebSocket já
-validado na secção anterior. As filas têm TTL automático de 30 dias sem
+mensagens + diretório de pre-keys públicas **persistidos no disco**, em
+SQLCipher (desde 25/12/2026; antes, em Redis), comunicando através do
+canal Noise/WebSocket já validado na secção anterior. O relay só responde
+`Ack` depois de a escrita estar no disco (fsync), e uma one-time prekey é
+tirada e apagada na mesma transação, antes de sair. No Redis fica o que é
+de todos ou dura pouco: denúncias, Comunidade, contagem dos anexos, ordens
+do operador já vistas, medalhas retiradas e provas de trabalho já usadas. As filas têm TTL automático de 30 dias sem
 serem levantadas, renovado a cada nova mensagem.
 
 Protocolo de aplicação (`server/src/protocol.rs`, serializado em JSON por
@@ -148,14 +152,15 @@ simplicidade nesta fase):
   mas **já não sabe quem enviou**: `sealed_from` é um envelope selado
   (ver secção 7) que só o destinatário consegue abrir.
 
-Testado em `server/tests/relay_flow.rs` contra um Redis real (não mockado),
+Testado em `server/tests/relay_flow.rs` contra uma base de dados e um Redis reais (não mockados),
 incluindo o caso mais importante de um relay: **entrega assíncrona real**.
 Alice liga-se, envia, desliga-se; só depois Bob se liga (ligação TCP
 separada) e recebe da fila, decifrando corretamente com o Double Ratchet
 do lado dele.
 
-**Persistência confirmada manualmente da forma mais convincente possível**:
-registado o bundle de Bob → processo do servidor morto com `kill -9` →
+**Persistência**: `server/tests/contas_no_disco.rs` mata o relay (SIGKILL) a meio
+de envios e confirma que tudo o que teve `Ack` está lá quando ele volta. A
+primeira confirmação, ainda com o Redis, foi feita à mão: registado o bundle de Bob → processo do servidor morto com `kill -9` →
 confirmado no Redis (`redis-cli KEYS`) que os dados continuavam lá →
 subido um servidor completamente novo (chave estática Noise diferente,
 novo processo) → Alice conseguiu enviar uma mensagem a Bob sem ninguém se
@@ -550,6 +555,8 @@ Limites de uso (`server/src/limits.rs`, omissão; só contagens em memória, sem
 | Anexos | envio parado 15 min perde o lugar; cada um serve até 15 vezes o seu tamanho |
 | Notificações | 1 a cada 10 s; depois de 500 num dia, 1 por minuto |
 | Redis acima de 80 % da memória | contas novas fechadas; contas com menos de 24 h não escrevem |
+| Filas de todas as contas juntas | 1 GB (`RELAY_QUEUE_MAX_TOTAL_MB`); acima disso a resposta é a de fila cheia |
+| Espaço livre no disco | abaixo de 2 GB (`RELAY_DB_MIN_FREE_MB`) contas novas fechadas; quem já tem conta continua |
 
 Com o bloqueio de acesso desligado, só as contas com menos de 24 h contam como "sem acesso alargado".
 Qualquer frame Noise inválido/repetido/fora de ordem encerra a sessão.
@@ -813,10 +820,9 @@ Implementado em `server/src/push.rs` (relay) e `android/.../Push.kt` (app). Test
 
 **Registo.** A app, sempre que se liga, envia `RegisterPushToken { user_id, token }` com o token
 do Firebase Cloud Messaging deste telemóvel (só letras, dígitos e `-_:.`, até 4096). Só o próprio
-`user_id` autenticado; `token` vazio apaga (interruptor "Notificações" desligado). No Redis:
-`<prefixo>:push:<user_id>`, com TTL de 90 dias (como o bundle), apagado também com `DeleteAccount`.
-Desde a 0.9.23 um token só acorda uma conta: `<prefixo>:pushowner:<sha256(token)>` = a conta que o
-registou por último (mesmo TTL). Se o mesmo token chegar de outra conta (ex.: "Esqueci-me do código"
+`user_id` autenticado; `token` vazio apaga (interruptor "Notificações" desligado). Fica em
+`contas.db` durante 90 dias (como o bundle) e é apagado também com `DeleteAccount`.
+Desde a 0.9.23 um token só acorda uma conta, a que o registou por último. Se o mesmo token chegar de outra conta (ex.: "Esqueci-me do código"
 apaga a conta só no telemóvel e cria outra), a conta anterior deixa de o ter, se ainda for o dela.
 
 **Campainha.** Depois de pôr uma mensagem na fila, se ninguém desse destinatário estiver em
@@ -1331,9 +1337,10 @@ vão na cópia.
   e cada mudança (cópia nova, apagar, apagar a conta, banir) segue o mesmo caminho (secção 25.1).
   Com um relay parado, a mudança fica em fila e chega-lhe quando voltar.
 - **Onde fica (desde 26/11/2026):** num ficheiro no disco do relay (`/var/lib/qt/copias`, 0600, um
-  por cópia; `server/src/backups.rs`). No Redis fica só o índice (dono, partes e prazo) e as partes
+  por cópia; `server/src/backups.rs`). Em `contas.db` fica só o índice (dono, partes e prazo) e as partes
   a meio do envio. A resposta `Ack` à última parte só sai com o ficheiro gravado (fsync). Uma cópia
-  guardada no Redis por uma versão anterior lê-se na mesma e passa para o disco quando a app abre.
+  guardada no Redis por uma versão anterior passa inteira para `contas.db` com as contas, lê-se na
+  mesma e vai para o ficheiro dela quando a app abre.
   Se o ficheiro não se conseguir ler, a resposta é um erro, nunca `BackupNotFound`. A limpeza (de
   hora a hora) só apaga um ficheiro parado há mais de 90 dias e sem índice. Abaixo de 2 GB livres no
   disco não se gravam cópias novas.
@@ -1418,7 +1425,7 @@ O serviço `qt-relay` só fala com localhost e com os IPs dos pares (drop-in `fe
 em que ficam prontas):
 * `Ola { nome, versao }`: primeira mensagem de cada ligação, nos dois sentidos; o nome tem de ser o da lista.
 * `OndeEsta { ids }` (até 100) → `Aqui { estados }`, pela mesma ordem: `Tenho`, `TenhoPorVerificar`,
-  `Apagada`, `Banida` ou `NaoTenho`. Cada relay só responde com o que tem no seu Redis.
+  `Apagada`, `Banida` ou `NaoTenho`. Cada relay só responde com o que tem na sua base.
 * `Reservar { id }` → `Reserva { ok, banida }`: `ok = false` se o par tem a conta, a tem banida
   (`banida = true`) ou a está a registar (reserva de 60 s, em memória).
 * Até 64 pedidos em curso por par; acima disso `Erro { motivo: "ocupado" }`.
@@ -1429,15 +1436,15 @@ já a tem: `Error{"conta noutro relay"}`; se está banida noutro relay: `Error{"
 bundle (cada vez que a app abre) não faz nenhum pedido aos pares.
 
 **Par em baixo ao registar.** A conta regista-se na mesma e fica marcada para verificar
-(`fed:pv:<id>` e a lista `fed:verificar`). De minuto a minuto, quando os pares respondem: se outro relay
+(em `contas.db`). De minuto a minuto, quando os pares respondem: se outro relay
 já tinha a conta, este larga-a (bundle, one-time prekeys e campainha), fecha as ligações dela e passa-lhe
 as mensagens que entretanto chegaram (`Entregar`; só saem daqui depois de `Feito`); se os dois a
 registaram sem verificar, fica no relay de nome menor; se estava banida no outro, fica banida também
 aqui; senão fica verificada. Assim nenhuma conta nova falha por um relay estar em baixo. Uma conta
 recuperada (o relay tem a cópia dela) não conta para o teto de contas novas.
 
-**Descoberta.** `onde_esta`: primeiro o Redis local, depois a cache, depois os pares. A cache fica **só em
-memória** (nunca no Redis, que vai para as cópias): "a conta está no relay X" 24 h; "nenhum relay a tem",
+**Descoberta.** `onde_esta`: primeiro as contas deste relay, depois a cache, depois os pares. A cache fica **só em
+memória** (nunca no disco, que vai para as cópias): "a conta está no relay X" 24 h; "nenhum relay a tem",
 apagada ou banida 60 s (contra IDs inventados); sem resposta de algum par, não guarda. Usada pela fase 2
 (mensagens entre relays), que apaga a entrada quando o relay de casa disser que já não tem a conta.
 

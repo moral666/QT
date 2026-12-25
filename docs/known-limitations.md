@@ -40,7 +40,8 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
     conta no relay), mas criar contas custa pouco, por isso os limites por conta contornam-se
     com contas novas. Desde 22/10/2026 só contas registadas (com bundle) escrevem no relay, e só
     para contas registadas; ainda assim, umas 40 contas com prova de trabalho (segundos de CPU)
-    conseguem encher o Redis de produção (512 MB) em poucos minutos (`docs/performance.md`).
+    conseguem encher as filas do relay (1 GB para todas, `RELAY_QUEUE_MAX_TOTAL_MB`) em poucos minutos
+    (`docs/performance.md`). Enquanto estiverem cheias, quem envia recebe "fila cheia" e tenta mais tarde.
 13. **Metadados visíveis ao relay:** destinatário, instante, IP e o tamanho arredondado
     (desde a 0.9.3 o texto leva enchimento até 256, 1024, 4096 ou 10 240 bytes). Ainda sem
     atraso aleatório (*jitter*).
@@ -62,9 +63,17 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
     faltar algum, a ferramenta diz qual.
 15. **`ws://` nos testes.** Produção: `wss://` + pinning da chave Noise.
 16. **A chave estática Noise do relay está em ficheiro** (0600), sem HSM.
-17. **Redis:** no deploy (`deploy/redis/qt-redis.conf`) escuta só em `127.0.0.1`, com o utilizador
-    `default` desligado e um utilizador com a lista mínima de comandos; sem TLS (não sai da
-    máquina). As filas são ciphertext, mas quem chegar ao Redis pode apagar ou atrasar mensagens.
+17. **Contas e filas do relay no disco (desde 25/12/2026):**
+    - A chave delas está na mesma máquina: protege um ficheiro que saia de lá, não protege de quem tenha
+      root no relay (`threat-model.md`, §4). Sem a chave não há contas: guardar uma cópia fora do relay
+      (`deploy-wss.md`).
+    - Os dois ficheiros não encolhem: o espaço do que se apaga é usado outra vez, não volta ao disco.
+    - Só o `contas.db` tem cópia, uma por dia e no mesmo disco. Repor a cópia perde o que mudou desde ela.
+      Se o `filas.db` se estragar, perdem-se as mensagens à espera.
+    - Um envio passou a esperar pelo disco (`performance.md`). Se o disco falhar ou encher, o relay
+      responde com erro e a app volta a tentar.
+    - O Redis, com o que é de todos ou dura pouco, escuta só em `127.0.0.1`, com o utilizador `default`
+      desligado e um utilizador com a lista mínima de comandos; sem TLS (não sai da máquina).
 18. **Mensagens de texto ≤ 10 000 bytes** (JSON dentro de um frame Noise de 64 KiB).
     Imagens e GIFs ate 25 MiB seguem por outro caminho (ver 36).
 46. **Vídeo das chamadas a dois só pela ligação direta (desde a 0.9.53).** Só há vídeo entre contactos
@@ -101,7 +110,8 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
 26. **`legacy-api`** (FFI antiga) expõe chaves privadas; só para testes.
 27. `cargo audit` corre no CI (vulnerabilidades conhecidas); `cargo deny` não, e as dependências
     não foram revistas à mão.
-28. Os testes de relay precisam de um Redis local em `127.0.0.1:6379`.
+28. Os testes de relay precisam de um Redis local em `127.0.0.1:6379`. As contas e as filas deles ficam
+    em pastas temporárias.
 
 ## Apps Android e iPhone (`android/`, `ios/`)
 29. ~~**Sessões cruzadas**~~ (resolvido): quando as duas pessoas enviam a primeira mensagem ao mesmo
