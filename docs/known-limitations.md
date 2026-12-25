@@ -70,7 +70,8 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
     - Os dois ficheiros não encolhem: o espaço do que se apaga é usado outra vez, não volta ao disco.
     - Só o `contas.db` tem cópia, uma por dia e no mesmo disco. Repor a cópia perde o que mudou desde ela.
       Se o `filas.db` se estragar, perdem-se as mensagens à espera.
-    - Um envio passou a esperar pelo disco (`performance.md`). Se o disco falhar ou encher, o relay
+    - Um envio espera pelo disco ou, com muito movimento, até 0,4 s pela confirmação de quem recebe
+      (`performance.md`). Se o disco falhar ou encher, o relay
       responde com erro e a app volta a tentar.
     - O Redis, com o que é de todos ou dura pouco, escuta só em `127.0.0.1`, com o utilizador `default`
       desligado e um utilizador com a lista mínima de comandos; sem TLS (não sai da máquina).

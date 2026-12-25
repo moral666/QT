@@ -59,9 +59,9 @@ CONTENT = {
         "server": "Servidores · AWS, União Europeia",
         "relay_title": "Relays em federação",
         "relay": [
-            ("Relay Estocolmo", "HAProxy · relay em Rust · Redis", False),
+            ("Relay Estocolmo", "HAProxy · Rust · SQLCipher · Redis", False),
             ("Federação fechada", "Noise_XX, chaves fixadas", True),
-            ("Relay Espanha", "HAProxy · relay em Rust · Redis", False),
+            ("Relay Espanha", "HAProxy · Rust · SQLCipher · Redis", False),
         ],
         "relay_never": "Não veem conteúdo nem remetente",
         "link": "Noise_XX sobre wss://, com as chaves dos relays fixadas nas apps",
@@ -89,7 +89,7 @@ CONTENT = {
             "Duas apps SEALER, Android e iPhone, usam o mesmo núcleo QT em Rust através de ligações UniFFI. "
             "A cifra acontece no núcleo, dentro de cada telemóvel. As apps trocam envelopes cifrados através "
             "de dois relays em federação na AWS, um em Estocolmo e outro em Espanha (HAProxy com TLS, relay em "
-            "Rust e Redis em cada um), por Noise_XX sobre wss com as chaves dos relays fixadas nas apps. Os "
+            "Rust, contas em SQLCipher e Redis em cada um), por Noise_XX sobre wss com as chaves dos relays fixadas nas apps. Os "
             "relays ligam-se entre si também por Noise_XX, com as chaves fixadas dos dois lados. Nunca veem o "
             "conteúdo nem quem envia. O núcleo tem cinco partes: core, transport, call, storage e ffi. O site "
             "sealerapp.com está à parte, na Cloudflare, e só verifica se o relay responde."
@@ -117,9 +117,9 @@ CONTENT = {
         "server": "Servers · AWS, European Union",
         "relay_title": "Federated relays",
         "relay": [
-            ("Stockholm relay", "HAProxy · Rust relay · Redis", False),
+            ("Stockholm relay", "HAProxy · Rust · SQLCipher · Redis", False),
             ("Closed federation", "Noise_XX, pinned keys", True),
-            ("Spain relay", "HAProxy · Rust relay · Redis", False),
+            ("Spain relay", "HAProxy · Rust · SQLCipher · Redis", False),
         ],
         "relay_never": "Never see content or the sender",
         "link": "Noise_XX over wss://, with the relay keys pinned in the apps",
@@ -145,8 +145,8 @@ CONTENT = {
         "description": (
             "Two SEALER apps, Android and iPhone, use the same QT core in Rust through UniFFI bindings. "
             "Encryption happens in the core, on each phone. The apps exchange encrypted envelopes through two "
-            "federated relays on AWS, one in Stockholm and one in Spain (HAProxy with TLS, a Rust relay and Redis "
-            "on each), using Noise_XX over wss with the relay keys pinned in the apps. The relays connect to each "
+            "federated relays on AWS, one in Stockholm and one in Spain (HAProxy with TLS, a Rust relay, accounts "
+            "in SQLCipher and Redis on each), using Noise_XX over wss with the relay keys pinned in the apps. The relays connect to each "
             "other with Noise_XX too, with the keys pinned on both sides. They never see the content or the "
             "sender. The core has five parts: core, transport, call, storage and ffi. The sealerapp.com website is "
             "separate, on Cloudflare, and only checks that the relay is up."

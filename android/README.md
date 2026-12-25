@@ -7,7 +7,7 @@ No telemóvel a app chama-se **SEALER**. O identificador na Play Store é `seale
 ```
 Compose UI -> MainViewModel -> QtClient (UniFFI/Rust: identidade, PQXDH, ratchet, sealed sender, SQLCipher)
                   |
-                  +-> RelayLink (OkHttp WebSocket <-> NoiseSession do Rust) -> relay_server -> Redis
+                  +-> RelayLink (OkHttp WebSocket <-> NoiseSession do Rust) -> relay_server -> SQLCipher e Redis
                                                       (anexos em blocos de 40 KB -> disco do relay)
 ```
 
@@ -61,7 +61,8 @@ Abre a pasta `android/` no Android Studio (*Open*), espera pelo *Gradle Sync* (d
 ```bash
 sudo systemctl start redis-server
 cd ~/QT && cargo build --release -p qt_server --bins
-QT_ALLOW_PUBLIC_BIND=1 RELAY_BIND_ADDR=0.0.0.0:9443 NOISE_KEY_PATH=$HOME/relay_noise_key.bin ./target/release/relay_server
+[ -f $HOME/contas-chave ] || (umask 077; head -c 32 /dev/urandom > $HOME/contas-chave)   # a chave das contas deste servidor
+QT_ALLOW_PUBLIC_BIND=1 RELAY_BIND_ADDR=0.0.0.0:9443 NOISE_KEY_PATH=$HOME/relay_noise_key.bin RELAY_DB_KEY_FILE=$HOME/contas-chave ./target/release/relay_server
 #   -> imprime "Chave publica estatica Noise ...: <64 hex>"   (guarda-a: serve de pinning)
 hostname -I          # o IP do PC, ex.: 192.168.1.23
 sudo ufw allow 9443/tcp   # se tiveres firewall

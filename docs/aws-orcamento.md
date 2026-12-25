@@ -8,13 +8,13 @@ Guia para o Nuno criar, na conta AWS da SEALER, um orçamento mensal com avisos 
 
 | O quê | Onde | Custo |
 | --- | --- | --- |
-| Orçamento mensal de custos (sugestão: 10 €, ajustável) com 4 avisos por email: 50 %, 80 % e 100 % do gasto real, e 100 % do gasto previsto | AWS Budgets (global) | Grátis (orçamentos só com avisos não pagam nada) |
+| Orçamento mensal de custos (sugestão: 20 % acima do custo normal de um mês) com 4 avisos por email: 50 %, 80 % e 100 % do gasto real, e 100 % do gasto previsto | AWS Budgets (global) | Grátis (orçamentos só com avisos não pagam nada) |
 | Tópico SNS com o teu email | SNS, região `eu-north-1` (Estocolmo) | Grátis nesta escala (o plano gratuito inclui 1 000 emails por mês) |
 | Alarme do tráfego de saída (`NetworkOut`) da EC2 do relay | CloudWatch, região `eu-north-1` | Grátis (o plano gratuito inclui 10 alarmes) |
 
 ### Euros e dólares
 
-O AWS Budgets mostra e guarda os valores **sempre em dólares (USD)**, mesmo que pagues a fatura em euros. Para um orçamento de 10 €, põe **11 USD** (10 € são cerca de 11 a 12 USD; confirma o câmbio do dia e ajusta). Mais tarde podes mudar o valor sem apagar o orçamento.
+O AWS Budgets mostra e guarda os valores **sempre em dólares (USD)**, mesmo que pagues a fatura em euros. Confirma o câmbio do dia. Nos exemplos abaixo, troca `VALOR` pelo teu, em dólares. Mais tarde podes mudar o valor sem apagar o orçamento.
 
 ## Parte 1: orçamento mensal (consola)
 
@@ -28,7 +28,7 @@ O AWS Budgets mostra e guarda os valores **sempre em dólares (USD)**, mesmo que
    * **Budget renewal type:** `Recurring budget`
    * **Start month:** o mês atual
    * **Budgeting method:** `Fixed`
-   * **Enter your budgeted amount ($):** `11` (ver "Euros e dólares")
+   * **Enter your budgeted amount ($):** `VALOR` (ver "Euros e dólares")
 6. Em **Budget scope** deixa **All AWS services (Recommended)**. Deixa as opções avançadas como estão. Carrega em **Next**.
 7. Em **Configure alerts** carrega em **Add an alert threshold** quatro vezes e preenche assim:
 
@@ -85,7 +85,7 @@ CONTA=$(aws sts get-caller-identity --query Account --output text)
 cat > /tmp/orcamento.json <<'EOF'
 {
   "BudgetName": "sealer-mensal",
-  "BudgetLimit": { "Amount": "11", "Unit": "USD" },
+  "BudgetLimit": { "Amount": "VALOR", "Unit": "USD" },
   "TimeUnit": "MONTHLY",
   "BudgetType": "COST"
 }
@@ -112,11 +112,11 @@ aws budgets create-budget --account-id "$CONTA" \
 aws budgets describe-budget --account-id "$CONTA" --budget-name sealer-mensal
 ```
 
-Para mudar o valor mais tarde (por exemplo para 22 USD):
+Para mudar o valor mais tarde:
 
 ```bash
 aws budgets update-budget --account-id "$CONTA" --new-budget \
-  '{"BudgetName":"sealer-mensal","BudgetLimit":{"Amount":"22","Unit":"USD"},"TimeUnit":"MONTHLY","BudgetType":"COST"}'
+  '{"BudgetName":"sealer-mensal","BudgetLimit":{"Amount":"VALOR","Unit":"USD"},"TimeUnit":"MONTHLY","BudgetType":"COST"}'
 ```
 
 ### 3.2 Tópico de email e alarme
@@ -159,6 +159,7 @@ O alarme volta sozinho a `OK` na avaliação seguinte.
 
 ## Notas
 
+* Com dois relays, repete a parte 2 na região do outro: Espanha é `eu-south-2`. O orçamento apanha as duas regiões.
 * Se trocares de instância EC2 (instância nova = ID novo), o alarme da parte 2 tem de ser recriado com o ID novo. O orçamento não muda.
 * Desde a 0.9.53 o vídeo das chamadas vai só pela ligação direta entre os telemóveis e deixa de pesar na AWS. O relay das chamadas só leva voz (pacotes de cerca de 200 bytes, 50 por segundo em cada sentido: perto de 70 MB por hora de chamada que não seja direta) e já não tem travão do mês (saiu o `CALL_MONTHLY_EGRESS_GB`). Este alarme continua a ser a rede de segurança para o tráfego de saída.
 * Opcional: a AWS também permite um alarme do CloudWatch sobre a fatura estimada (`EstimatedCharges`), mas só na região `us-east-1` e depois de ligar **Billing preferences → Receive CloudWatch billing alerts**. Com o orçamento da parte 1 não é preciso.

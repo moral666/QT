@@ -6,6 +6,13 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 25 de dezembro de 2026: documentação e site em dia (sem mudanças nas apps)
+
+- **Documentação:** quantas pessoas e quantas contas aguentam os relays (`docs/performance.md`), discos de
+  30 GB, entrega direta no protocolo, custos na AWS com dois relays e chave das contas no guia do Android.
+- **Site:** o cartão dos testes passa a dizer como o número foi medido, com dois servidores, e o das
+  novidades já não conta como futuro o lugar para as contas.
+
 ### 25 de dezembro de 2026: relays a gastar menos processador (sem mudanças nas apps)
 
 - **Relays (consultas):** cada consulta à base passa a preparar-se uma só vez. O SQLite voltava a

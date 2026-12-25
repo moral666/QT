@@ -8,7 +8,7 @@ está feito; este ficheiro mostra o que vem a seguir.
 
 - **Fundação técnica:** núcleo E2EE (X3DH, PQXDH, Double Ratchet, Sealed
   Sender), transporte (Noise sobre WebSocket), relay com persistência real
-  (Redis), armazenamento local cifrado (SQLCipher), cliente de terminal e
+  (contas e mensagens à espera no disco, em SQLCipher; o resto em Redis), armazenamento local cifrado (SQLCipher), cliente de terminal e
   bindings FFI para Kotlin, Swift e Python.
 - **Apps Android e iPhone (SEALER)** com a conversa completa: lista de
   conversas, chat, histórico guardado no SQLCipher, estados *enviada /
@@ -18,7 +18,7 @@ está feito; este ficheiro mostra o que vem a seguir.
 - **Notificações push com a app fechada** (aviso genérico "Tens mensagens novas";
   desde a 0.9.6 a app decifra em segundo plano, no telemóvel, para as chamadas tocarem).
 - **Relay em `relay.sealerapp.com`** (HAProxy com TLS), medido com 8 000 ligações
-  em simultâneo sem falhas (num teste de carga posterior, 32 500: `docs/performance.md`); desde a 0.9.45
+  em simultâneo sem falhas (os testes de carga seguintes estão em `docs/performance.md`); desde a 0.9.45
   cada app usa uma só ligação.
 - **Relay acessível pela internet** (AWS EC2), atrás de TLS (`wss://`), com
   pinning da chave Noise nas apps e o Redis só em `127.0.0.1` com ACL.
@@ -91,7 +91,8 @@ está feito; este ficheiro mostra o que vem a seguir.
   e voz, GIFs, ficheiros, bloquear e apagar conversas: sem erros.
 - [x] **No Android, a integração com o sistema de chamadas** (auricular Bluetooth, carro,
   chamada normal ao mesmo tempo), app 0.9.52. Falta o teste nos telemóveis.
-- [ ] **Infraestrutura de produção:** backups e alertas do servidor.
+- [ ] **Infraestrutura de produção:** alertas do servidor e uma cópia das contas fora do relay (a cópia
+  diária, desde 25/12/2026, fica no mesmo disco).
 - [ ] **Distribuição:** Google Play e App Store (TestFlight).
 
 ## Robustez e confiança
@@ -123,8 +124,13 @@ está feito; este ficheiro mostra o que vem a seguir.
 - [x] **Contas no disco** (25/12/2026): as contas, as chaves públicas e as mensagens à espera
   passaram da memória (Redis) para bases de dados cifradas (SQLCipher) no disco de cada relay, sem
   mudanças nas apps (`docs/deploy-wss.md`).
-- [ ] **Mais contas por relay:** com os discos de 20 GB cabem mais do dobro das de antes. Para as 500 mil
-  contas registadas nos dois relays são precisos discos maiores.
+- [x] **Mais contas por relay** (25/12/2026): com discos de 30 GB há lugar para cerca de 375 mil contas
+  em cada relay, 750 mil nos dois. Para mais, aumenta-se o disco sem parar o relay.
+- [x] **Menos processador por mensagem** (25/12/2026): quem está ligado recebe as mensagens sem elas
+  passarem pelo disco, e os dois relays simulados aguentaram cerca de 42 000 pessoas ao mesmo tempo
+  (`docs/performance.md`).
+- [ ] **Mais pessoas ao mesmo tempo por relay:** o próprio relay a tratar do TLS, em vez do HAProxy, com
+  os mesmos limites por IP.
 - [ ] **Grupos maiores:** os grupos atuais (até 10 pessoas) enviam uma cópia
   cifrada a cada membro; para grupos grandes faz sentido Sender Keys ou MLS
 

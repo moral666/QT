@@ -138,7 +138,8 @@ Implementado em `server/` (crate `qt_server`): fila de
 mensagens + diretório de pre-keys públicas **persistidos no disco**, em
 SQLCipher (desde 25/12/2026; antes, em Redis), comunicando através do
 canal Noise/WebSocket já validado na secção anterior. O relay só responde
-`Ack` depois de a escrita estar no disco (fsync), e uma one-time prekey é
+`Ack` depois de a escrita estar no disco (fsync) ou de o destinatário a confirmar
+(entrega direta, §11), e uma one-time prekey é
 tirada e apagada na mesma transação, antes de sair. No Redis fica o que é
 de todos ou dura pouco: denúncias, Comunidade, contagem dos anexos, ordens
 do operador já vistas, medalhas retiradas e provas de trabalho já usadas. As filas têm TTL automático de 30 dias sem
@@ -505,6 +506,11 @@ Um pedido ↔ uma resposta, sequenciais.
    só para isto (fica ocupada durante a espera) e voltam logo a pedir. Um relay
    anterior a este pedido responde `Error{"mensagem invalida"}`; as apps passam
    então a `FetchMessages` de 3 em 3 s.
+   **Entrega direta** (relay, desde 25/12/2026; as apps não mudam): com mais de 100 mensagens por segundo,
+   um destinatário ligado e com a fila vazia recebe a mensagem da memória do relay. O `Ack` a quem enviou
+   só sai com o `AckMessages` do destinatário ou, passados 400 ms (`RELAY_DIRECT_MS`), com a mensagem
+   gravada na fila. Um `AckMessages` atrasado com o primeiro `id` ainda a tira da fila. Os envios seguidos
+   da mesma ligação (menos de 1 s) e os que levam `wake` gravam-se logo.
 6. `AckMessages{user_id, ids}`: só a própria fila; ≤ 200 ids; apaga as confirmadas.
    `DeleteAccount{user_id}`: só a própria conta. Apaga o bundle, a fila e a contagem
    diária de anexos (os anexos não estão ligados a quem os enviou e apagam-se em 24 h).
@@ -1457,11 +1463,12 @@ O relay de quem pede encaminha para o relay de casa da conta (descoberto como ac
 continuam a fazer os mesmos pedidos ao seu relay.
 
 * `SendMessage` para uma conta que não está neste relay (`RecipientUnknown`, ou apagada aqui e viva
-  noutro): pedido `Entregar { to, sealed_from, ciphertext, silent, wake, jovem }` (binários em base64;
-  `jovem`: conta com menos de 7 dias, opcional) →
+  noutro): pedido `Entregar { to, sealed_from, ciphertext, silent, wake, jovem, ja }` (binários em base64;
+  `jovem`: conta com menos de 7 dias, opcional; `ja`: gravar logo, sem entrega direta, opcional) →
   `Feito` ou `Recusado { motivo }`. O relay de casa põe na fila sem verificar quem envia (está registado no
   outro relay, que já aplicou os limites e o acesso), acorda quem está à espera e toca a campainha como
-  num envio local. Só sai de quem está registado no relay local. O relay de casa só sabe que a mensagem veio
+  num envio local. Só sai de quem está registado no relay local. Enquanto a memória disser que a conta
+  está num par (24 h), o envio vai logo para lá, sem a procurar primeiro aqui. O relay de casa só sabe que a mensagem veio
   do outro relay (sealed sender igual). Relay de casa sem resposta:
   `Error{"relay do destinatario sem resposta, tenta daqui a pouco"}` (fica na outbox da app).
 * `FetchPreKeyBundle` de uma conta de outro relay: `PedirBundle { id }` → `Bundle { bundle, otpk }` (gasta a

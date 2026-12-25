@@ -5,11 +5,75 @@ medido, como repetir a medição e o que ficou de fora.
 
 ---
 
+## 25 de dezembro de 2026: quantas pessoas e quantas contas
+
+Testes num PC com contas de teste, sem tocar nos relays. Cada servidor simulado corre o que os relays
+correm (HAProxy com TLS, relay e Redis), com 2 núcleos travados à velocidade medida numa t3.small,
+1,5 GB de memória e 3 ms por gravação no disco.
+
+### Pessoas ao mesmo tempo
+
+Entra gente sem parar (60 pessoas por segundo em cada relay, depois das primeiras 5 000). Cada pessoa
+manda uma mensagem por minuto: 60 % texto, 20 % áudio de 10 segundos, 20 % reação, com recibos. Conta
+como aguentar: sem falhas, 95 % dos textos em menos de 1 segundo e 95 % dos áudios em menos de 5.
+
+| Relays | Versão | Pessoas ao mesmo tempo | Por relay |
+|---|---|---|---|
+| 1 | contas no disco, antes das correções | 12 799 | 12 799 |
+| 1 | menos consultas e gravações juntas | 21 800 | 21 800 |
+| 2, em federação | a mesma | 37 605 | 18 802 |
+| 2, em federação | com a entrega direta | **42 984** | **21 492** |
+
+Com dois relays, metade das mensagens passa de um para o outro e dá trabalho aos dois. Com 42 402
+pessoas passavam por segundo 418 textos, 144 áudios, 149 reações e 561 recibos; os textos demoravam
+10 ms (metade) e 56 ms (95 %). O limite é o processador, a cerca de 90 %. Acima dele as mensagens
+atrasam-se, primeiro os áudios. O travão de 15 000 ligações por relay fica abaixo disso.
+
+### O que mudou no relay
+
+- **Consultas:** preparam-se uma só vez.
+- **Filas vazias:** o relay sabe de memória que filas estão vazias, e na dúvida lê o disco.
+- **Gravações:** com mais de 100 escritas por segundo, o grupo junta as que chegam em 15 ms, em vez de 2.
+- **Entrega direta:** com mais de 100 mensagens por segundo, quem está ligado e sem nada à espera recebe
+  a mensagem sem ela ir ao disco. Se não a confirmar em 0,4 segundos, é gravada. O relay só responde
+  "aceite" com a mensagem confirmada ou gravada.
+- **Entre relays:** uma mensagem para uma conta que se sabe estar no outro vai logo para lá.
+
+Processador do relay, do HAProxy e do Redis juntos, em percentagem de um núcleo, com 7 000 pessoas já
+ligadas (outra máquina, só serve para comparar; entre medições iguais varia cerca de 5 %): 43 % antes,
+24 % com as três primeiras mudanças. A entrega direta, medida noutra altura e com menos carga, baixou
+de 20,7 % para 17,3 %.
+
+### Contas no disco
+
+Cada disco de teste tinha 18,3 GB livres, como um relay com 30 GB.
+
+| Relays | Contas até encher o disco | Ligadas ao mesmo tempo |
+|---|---|---|
+| 1 | 713 765 | 25 000, sem falhas |
+| 2 | **1 366 652** | 50 000, sem falhas |
+
+Com a reserva de 2 GB (`RELAY_DB_MIN_FREE_MB`), os dois relays deixaram de aceitar contas novas às
+1 185 806. Para planear contam-se 375 mil por relay de 30 GB, para sobrar espaço para a cópia diária, os
+anexos e as mensagens: são cerca de 7 KB por conta no `contas.db`, mais 16 KB das cópias de recuperação
+dos dois relays, mais a cópia diária.
+
+### O que ficou de fora
+
+- **A AWS a sério:** a velocidade da t3.small foi imitada. As t3 têm créditos de processador: a 90 %
+  durante horas, a máquina pode ser abrandada ou custar mais.
+- **A rede:** tudo correu na mesma máquina. Com telemóveis reais as confirmações demoram mais, e uma
+  parte das mensagens volta a passar pelo disco.
+- **As contas** foram criadas por ordem de ID, e o conteúdo das cópias só reservou o espaço.
+
+---
+
 ## 24 de dezembro de 2026: contas e mensagens à espera no disco
 
 As contas e as filas passam do Redis (memória) para duas bases SQLCipher no disco de cada relay, e o
 relay só responde "aceite" depois do `fsync`. Antes e depois na mesma máquina (4 vCPU, 16 GB, a mesma
-do gerador de carga), relay e Redis em `--release`.
+do gerador de carga), relay e Redis em `--release`. As correções de 25 de dezembro, acima, baixaram o
+processador e mudaram a forma de juntar as escritas.
 
 ### Envio e entrega
 

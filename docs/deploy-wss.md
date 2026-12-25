@@ -90,8 +90,9 @@ Desde 25/12/2026 ficam no disco, em duas bases SQLCipher na pasta `/var/lib/qt/d
 No Redis fica o que é de todos ou dura pouco: denúncias, Comunidade, contagem dos anexos, ordens do
 operador já vistas, medalhas retiradas e o interruptor do acesso.
 
-O relay só responde "aceite" depois de a escrita estar no disco (fsync). As escritas que chegam juntas
-vão no mesmo grupo.
+O relay só responde "aceite" depois de a escrita estar no disco (fsync) ou, com muito movimento, depois
+de o destinatário ligado confirmar que a recebeu (`RELAY_DIRECT_MS`). As escritas que chegam juntas vão
+no mesmo grupo.
 
 | Variável | Omissão | Para quê |
 |---|---|---|
@@ -264,6 +265,9 @@ sudo systemctl restart qt-relay qt-call-relay
 O `setup-ec2.sh` trata do que cresce sozinho: os registos do sistema ficam com 500 MB no máximo, só fica
 instalada a versão do Rust em uso e, quando os restos de compilações passam de 1 GB, a compilação começa
 do zero.
+
+Conta com 375 mil contas por relay com um disco de 30 GB (`docs/performance.md`), o tamanho dos relays
+de produção desde 25/12/2026.
 
 Para ter mais espaço, aumenta o volume na consola da AWS (depois não dá para o diminuir) e estende a
 partição e o sistema de ficheiros. O relay continua a trabalhar:

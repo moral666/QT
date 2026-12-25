@@ -75,7 +75,8 @@ O desenho aceita mais relays. O protocolo entre relays está na secção 25 de [
 **Testado:**
 
 - Todo o núcleo em Rust (criptografia, transporte, servidor, armazenamento e ponte para as apps), com a suite de testes a passar.
-- Dois relays em federação na AWS: `wss://relay.sealerapp.com` (Estocolmo) e `wss://relay-es.sealerapp.com` (Espanha), cada um com o Redis só em `127.0.0.1` e protegido por ACL.
+- Dois relays em federação na AWS: `wss://relay.sealerapp.com` (Estocolmo) e `wss://relay-es.sealerapp.com` (Espanha), cada um com as contas no disco e o Redis só em `127.0.0.1`, protegido por ACL.
+- Contas e mensagens à espera cifradas no disco dos relays (SQLCipher), com lugar para cerca de 750 mil contas nos dois (discos de 30 GB).
 - App Android *release* assinada, em três Samsung e no emulador.
 - **Em telemóveis reais, Android e iPhone, ao longo das versões até à 1.0.0 (e na 1.1.0, na 1.1.2 e na 1.2.0 no Android):** contactos (adicionar, apagar, código QR, partilhar o ID), mensagens de texto e de voz, GIFs, ficheiros, bloquear contactos, apagar conversas, chamadas de voz entre Androids, entre Android e iPhone e entre iPhones, chamadas de grupo, bloqueio da app, recuperação da conta com as 12 palavras e as dez línguas, árabe incluído. A app iPhone é compilada e testada num Mac.
 - Teste de campo com cinco aparelhos em três plataformas e envios contínuos: nenhuma mensagem perdida ([`docs/field-tests.md`](docs/field-tests.md)).
@@ -83,14 +84,14 @@ O desenho aceita mais relays. O protocolo entre relays está na secção 25 de [
 **A seguir:**
 
 - Distribuição pela Google Play e pela App Store (por agora, a app chega por convite). Já preparado: [`docs/google-play.md`](docs/google-play.md).
-- Discos maiores nos relays, para chegar às 500 mil contas registadas. As contas e as mensagens à espera já ficam cifradas no disco, em vez de na memória, e cabem mais do dobro das contas de antes.
+- Mais pessoas ao mesmo tempo em cada relay: a seguir, o próprio relay a tratar do TLS.
 
 **Etapas:** *testes fechados* (0.9.x) → *acesso antecipado* por convite, desde a 1.0.0 (agora, na 1.2.0) → Google Play e App Store. O plano completo está em [`ROADMAP.md`](ROADMAP.md).
 
 ## Arquitetura
 
 <!-- Gerado por site/scripts/architecture_diagram.py (ver site/README.md, secção 14). -->
-![Arquitetura da SEALER: as apps de Android e iPhone usam o mesmo núcleo QT em Rust e trocam envelopes cifrados através de dois relays em federação na AWS, em Estocolmo e em Espanha (HAProxy, relay em Rust e Redis em cada um). O site sealerapp.com está à parte, na Cloudflare.](docs/arquitetura.svg)
+![Arquitetura da SEALER: as apps de Android e iPhone usam o mesmo núcleo QT em Rust e trocam envelopes cifrados através de dois relays em federação na AWS, em Estocolmo e em Espanha (HAProxy, relay em Rust, contas em SQLCipher e Redis em cada um). O site sealerapp.com está à parte, na Cloudflare.](docs/arquitetura.svg)
 
 As duas apps usam o **mesmo núcleo em Rust** através do UniFFI. Toda a criptografia vive no Rust; Kotlin e Swift só fazem o ecrã.
 
@@ -109,7 +110,7 @@ As duas apps usam o **mesmo núcleo em Rust** através do UniFFI. Toda a criptog
 
 ## Números
 
-**Teste de carga** (29/10/2026, máquina com 2 processadores e 1,8 GB): 32 500 pessoas ligadas ao mesmo tempo trocaram mais de 1 000 mensagens, áudios e recibos por segundo, sem erros, até a máquina chegar ao limite.
+**Dois relays em federação** (25/12/2026, simulados num PC à velocidade das máquinas da AWS, com TLS): cerca de 42 000 pessoas ligadas ao mesmo tempo, com metade das mensagens a passar de um relay para o outro, mais de 1 200 mensagens, áudios, reações e recibos por segundo e nenhuma falha. No mesmo dia, com os discos dos relays simulados, couberam 1 366 652 contas até encher; para planear contam-se 750 mil.
 
 **Servidor sozinho** (15/10/2026, máquina de 2 vCPU, sem TLS nem rede real): 10 000 ligações abertas sem falhas, cerca de 14 KB por ligação, ~3 300 pedidos por segundo e 0 % de CPU com as ligações paradas. Com mensagens sempre a circular, ~16 900 mensagens de 200 B por segundo. Com o HAProxy e TLS: 8 000 ligações sem falhas, cerca de 40 KB por ligação. Desde a 0.9.45 cada app abre uma só ligação ao relay (antes eram três). Detalhes em [`docs/performance.md`](docs/performance.md).
 
@@ -213,7 +214,7 @@ curl -fsSLO https://raw.githubusercontent.com/moral666/QT/main/deploy/aws/setup-
 sudo bash setup-ec2.sh
 ```
 
-Instala o Redis (só `127.0.0.1`, ACL mínima), o servidor e o relay das chamadas como serviços systemd isolados e o HAProxy com certificado TLS (certbot), e mostra o URL `wss://` e a chave de pinning para as apps. Para atualizar, corre o mesmo script: mantém a chave Noise, a chave das contas e a password do Redis. Guarda uma cópia de `/etc/qt/contas-chave` fora do relay: sem ela, as contas não se abrem. A compilação é feita na instância e precisa de espaço (o servidor atual usa 20 GB). Detalhes em [`docs/deploy-wss.md`](docs/deploy-wss.md). Para juntar o relay à federação: `/etc/qt/federacao.json` nos dois relays (secção 25 de [`docs/protocol-spec.md`](docs/protocol-spec.md)).
+Instala o Redis (só `127.0.0.1`, ACL mínima), o servidor e o relay das chamadas como serviços systemd isolados e o HAProxy com certificado TLS (certbot), e mostra o URL `wss://` e a chave de pinning para as apps. Para atualizar, corre o mesmo script: mantém a chave Noise, a chave das contas e a password do Redis. Guarda uma cópia de `/etc/qt/contas-chave` fora do relay: sem ela, as contas não se abrem. A compilação é feita na instância e precisa de espaço (os servidores atuais têm 30 GB). Detalhes em [`docs/deploy-wss.md`](docs/deploy-wss.md). Para juntar o relay à federação: `/etc/qt/federacao.json` nos dois relays (secção 25 de [`docs/protocol-spec.md`](docs/protocol-spec.md)).
 
 ### Painel do operador e o Robot
 
