@@ -29,10 +29,24 @@ pub const ONLINE_GRACE: Duration = Duration::from_secs(5);
 /// Quando acabou a ultima espera de cada utilizador (so os ultimos `ONLINE_GRACE`;
 /// o resto e apagado). Serve so para medir a entrega com o destinatario ligado.
 static RECENT: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+/// Acima disto limpa-se sem esperar pelo minuto, mas no maximo uma vez por segundo: com milhares de
+/// pessoas ligadas, percorrer o mapa a cada espera que acaba gastava mais do que tudo o resto.
+const RECENT_MAX: usize = 10_000;
+static PRUNED: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn with_recent<R>(f: impl FnOnce(&mut HashMap<String, Instant>) -> R) -> R {
     let mut guard = RECENT.lock().unwrap_or_else(|e| e.into_inner());
     f(guard.get_or_insert_with(HashMap::new))
+}
+
+/// Passou um segundo desde a ultima limpeza? Se sim, conta esta.
+fn prune_due(now: Instant) -> bool {
+    let mut last = PRUNED.lock().unwrap_or_else(|e| e.into_inner());
+    let due = last.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(1));
+    if due {
+        *last = Some(now);
+    }
+    due
 }
 
 /// Esquece as esperas que acabaram ha mais de `ONLINE_GRACE`.
@@ -67,7 +81,7 @@ impl Drop for Waiter {
     fn drop(&mut self) {
         let now = Instant::now();
         with_recent(|m| {
-            if m.len() >= 10_000 {
+            if m.len() >= RECENT_MAX && prune_due(now) {
                 prune(m, now);
             }
             m.insert(self.user_id.clone(), now);

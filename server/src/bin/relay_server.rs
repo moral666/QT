@@ -420,6 +420,8 @@ fn configurar_base(noise_key_path: &str) -> BaseConfig {
     let mut cfg = BaseConfig::new(data_dir("RELAY_DB_DIR", "dados", noise_key_path), chave);
     cfg.max_filas_bytes = env_u64("RELAY_QUEUE_MAX_TOTAL_MB", cfg.max_filas_bytes / MB) * MB;
     cfg.min_livre_bytes = env_u64("RELAY_DB_MIN_FREE_MB", cfg.min_livre_bytes / MB) * MB;
+    cfg.espera_do_grupo = std::time::Duration::from_millis(env_u64("RELAY_DB_GROUP_MS", cfg.espera_do_grupo.as_millis() as u64).min(100));
+    cfg.direta = std::time::Duration::from_millis(env_u64("RELAY_DIRECT_MS", cfg.direta.as_millis() as u64).min(1000));
     cfg
 }
 

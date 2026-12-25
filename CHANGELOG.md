@@ -6,6 +6,22 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 25 de dezembro de 2026: relays a gastar menos processador (sem mudanças nas apps)
+
+- **Relays (consultas):** cada consulta à base passa a preparar-se uma só vez. O SQLite voltava a
+  prepará-la em cada uso.
+- **Relays (filas vazias):** o relay sabe de memória que filas estão vazias, e deixa de ir ao disco
+  sempre que uma app pergunta se há mensagens. Na dúvida, lê o disco.
+- **Relays (gravações):** com muito movimento juntam-se mais mensagens em cada gravação
+  (`RELAY_DB_GROUP_MS`, 15 ms no máximo). O relay continua a só dizer que aceitou depois de gravar.
+- **Relays (entrega direta):** com muito movimento, as mensagens para quem está ligado passam a ser
+  entregues sem irem ao disco. Se não forem confirmadas em 0,4 segundos (`RELAY_DIRECT_MS`), são
+  gravadas. Quem envia só recebe a confirmação com a mensagem entregue ou gravada.
+- **Relays (entre servidores):** uma mensagem para uma conta que se sabe estar no outro relay vai logo
+  para lá, sem ser procurada primeiro neste.
+- **Relays (muita gente ligada):** a limpeza da lista de quem esteve ligado há pouco corre no máximo uma
+  vez por segundo.
+
 ### 25 de dezembro de 2026: espaço no disco dos relays (sem mudanças nas apps)
 
 - **Instalação (limpeza):** o `setup-ec2.sh` passa a deixar só a versão do Rust em uso, a limitar os

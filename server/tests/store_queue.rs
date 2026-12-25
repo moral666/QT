@@ -3,6 +3,7 @@
 //! ou ao mesmo tempo. Precisa de um Redis em 127.0.0.1:6379.
 
 use qt_server::Store;
+use std::future::Future;
 use std::sync::Arc;
 
 fn store(tag: &str) -> Arc<Store> {
@@ -136,4 +137,74 @@ async fn so_contas_registadas_trocam_mensagens() {
     assert!(matches!(s.enqueue_message(&a, b.clone(), vec![], vec![3]).await, Err(StoreError::RecipientDeleted)));
     assert!(s.is_registered(&a).await.unwrap());
     assert!(!s.is_registered(&b).await.unwrap());
+}
+
+// ------------------------------------------------------------ filas vazias na memoria (vazias.rs)
+
+/// O relay ja sabia que a fila estava vazia, e quem enviou perdeu a ligacao antes da resposta: a
+/// mensagem ficou gravada e tem de aparecer na mesma.
+#[tokio::test]
+async fn mensagem_de_quem_perdeu_a_ligacao_a_meio_chega_na_mesma() {
+    let s = store("caiu");
+    let u = "d".repeat(64);
+    reg(&s, &u).await;
+    for i in 0..30u8 {
+        assert_eq!(s.peek_messages(&u, 1_000_000).await.unwrap().len(), 0);
+        // Larga o envio logo que o pedido foi entregue ao escritor.
+        let mut envio = Box::pin(s.enqueue_message(&u, u.clone(), vec![], vec![i; 10]));
+        std::future::poll_fn(|cx| {
+            let _ = envio.as_mut().poll(cx);
+            std::task::Poll::Ready(())
+        })
+        .await;
+        drop(envio);
+        let ate = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let ids = loop {
+            let m = s.peek_messages(&u, 1_000_000).await.unwrap();
+            if !m.is_empty() {
+                assert_eq!(m[0].ciphertext, vec![i; 10]);
+                break m.iter().map(|m| m.id).collect::<Vec<_>>();
+            }
+            assert!(std::time::Instant::now() < ate, "a mensagem {i} ficou escondida");
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        };
+        assert_eq!(s.ack_messages(&u, &ids).await.unwrap(), 1);
+    }
+}
+
+/// Muita gente a perguntar, a enviar e a confirmar ao mesmo tempo: depois de um envio aceite, a
+/// mensagem ve-se sempre, e nenhuma fica para tras.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nenhuma_mensagem_fica_escondida_com_tudo_a_acontecer_ao_mesmo_tempo() {
+    let s = store("corrida");
+    let mut tarefas = Vec::new();
+    for conta in 0..6u8 {
+        let u = format!("{conta:x}").repeat(64);
+        reg(&s, &u).await;
+        // Outra ligacao da mesma conta, sempre a perguntar.
+        let (s2, u2) = (s.clone(), u.clone());
+        let curiosa = tokio::spawn(async move {
+            loop {
+                s2.peek_messages(&u2, 1_000_000).await.unwrap();
+                tokio::task::yield_now().await;
+            }
+        });
+        let s = s.clone();
+        tarefas.push(tokio::spawn(async move {
+            for i in 0..60u8 {
+                let id = s.enqueue_message(&u, u.clone(), vec![], vec![i; 10]).await.unwrap();
+                let vistas = s.peek_messages(&u, 1_000_000).await.unwrap();
+                assert!(vistas.iter().any(|m| m.id == id), "a mensagem {i} foi aceite e nao se ve");
+                if i % 3 != 0 {
+                    let ids: Vec<u64> = vistas.iter().map(|m| m.id).collect();
+                    assert_eq!(s.ack_messages(&u, &ids).await.unwrap(), ids.len());
+                    assert!(s.peek_messages(&u, 1_000_000).await.unwrap().is_empty());
+                }
+            }
+            curiosa.abort();
+        }));
+    }
+    for t in tarefas {
+        t.await.unwrap();
+    }
 }

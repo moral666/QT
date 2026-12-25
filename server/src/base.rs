@@ -11,6 +11,8 @@
 //!   * um erro da base e sempre um erro, nunca "nao existe".
 
 use crate::store::StoreError;
+use crate::direta::Direta;
+use crate::vazias::Vazias;
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 use std::hash::{Hash, Hasher};
@@ -23,6 +25,8 @@ use zeroize::Zeroizing;
 
 /// Quanto o escritor espera por mais pedidos, para irem na mesma transacao (e no mesmo fsync)...
 const ESPERA_DO_GRUPO: Duration = Duration::from_millis(2);
+/// ...a partir de quantos pedidos por segundo espera mais (`BaseConfig::espera_do_grupo`)...
+const MUITOS_PEDIDOS: u32 = 100;
 /// ...e quantos junta, no maximo.
 const MAX_GRUPO: usize = 200;
 /// Paginas no WAL a partir das quais se passam para o ficheiro principal (16 MB).
@@ -211,6 +215,8 @@ fn preparar(c: &Connection, chave: &Chave, mem_kb: i64) -> Result<(), StoreError
     c.execute_batch(&chave.pragma()).map_err(|_| StoreError::Base("a chave nao foi aceite".into()))?;
     c.busy_timeout(Duration::from_secs(5))?;
     c.set_prepared_statement_cache_capacity(64);
+    // Sem isto o SQLite (compilado com STAT4) volta a preparar cada consulta sempre que se usa.
+    c.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
     c.execute_batch(&format!("PRAGMA cache_size = -{mem_kb}; PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON;"))?;
     // Aqui se ve se a chave e esta e se o ficheiro esta inteiro.
     c.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))?;
@@ -273,16 +279,18 @@ trait Trabalho: Send {
     fn responder(self: Box<Self>, grupo: &Result<(), String>);
 }
 
-struct Pedido<T, F> {
+struct Pedido<T, F, D> {
     corre: Option<F>,
     feito: Option<Result<T, StoreError>>,
+    depois: D,
     resposta: tokio::sync::oneshot::Sender<Result<T, StoreError>>,
 }
 
-impl<T, F> Trabalho for Pedido<T, F>
+impl<T, F, D> Trabalho for Pedido<T, F, D>
 where
     T: Send,
     F: FnOnce(&Escrita) -> Result<T, StoreError> + Send,
+    D: FnOnce(&Result<T, StoreError>) + Send,
 {
     fn correr(&mut self, base: &Escrita) -> Result<(), StoreError> {
         let Some(corre) = self.corre.take() else { return Ok(()) };
@@ -313,6 +321,7 @@ where
             (Ok(()), None) => Err(StoreError::Base("pedido por fazer".into())),
             (Err(e), _) => Err(StoreError::Base(e.clone())),
         };
+        (self.depois)(&resposta);
         // Quem pediu pode ja ter ido embora (ligacao fechada): o que se gravou fica gravado.
         let _ = self.resposta.send(resposta);
     }
@@ -327,13 +336,47 @@ fn transacao(base: &Escrita, grupo: &mut [Box<dyn Trabalho>]) -> Result<(), Stor
     Ok(())
 }
 
+/// Quanto esperar por mais pedidos. Com pouco movimento responde-se depressa; com muito, juntar mais
+/// em cada gravacao poupa processador e disco.
+struct Ritmo {
+    longa: Duration,
+    desde: Instant,
+    pedidos: u32,
+    muitos: bool,
+}
+
+impl Ritmo {
+    fn novo(longa: Duration) -> Self {
+        Self { longa: longa.max(ESPERA_DO_GRUPO), desde: Instant::now(), pedidos: 0, muitos: false }
+    }
+
+    /// Foram mais estes pedidos.
+    fn contar(&mut self, pedidos: usize, agora: Instant) {
+        self.pedidos = self.pedidos.saturating_add(pedidos as u32);
+        let passou = agora.saturating_duration_since(self.desde);
+        if passou >= Duration::from_secs(1) {
+            self.muitos = f64::from(self.pedidos) / passou.as_secs_f64() >= f64::from(MUITOS_PEDIDOS);
+            (self.desde, self.pedidos) = (agora, 0);
+        }
+    }
+
+    fn espera(&self) -> Duration {
+        if self.muitos {
+            self.longa
+        } else {
+            ESPERA_DO_GRUPO
+        }
+    }
+}
+
 /// A thread do escritor. Acaba quando ja ninguem lhe pode mandar pedidos.
-fn escritor(mut base: Escrita, pedidos: Receiver<Box<dyn Trabalho>>, wal: Arrumacao) {
+fn escritor(mut base: Escrita, pedidos: Receiver<Box<dyn Trabalho>>, wal: Arrumacao, longa: Duration) {
+    let mut ritmo = Ritmo::novo(longa);
     let paginas = Arc::new(AtomicU64::new(0));
     base.contar_paginas(&paginas);
     while let Ok(primeiro) = pedidos.recv() {
         let mut grupo = vec![primeiro];
-        let ate = Instant::now() + ESPERA_DO_GRUPO;
+        let ate = Instant::now() + ritmo.espera();
         while grupo.len() < MAX_GRUPO {
             match pedidos.recv_timeout(ate.saturating_duration_since(Instant::now())) {
                 Ok(p) => grupo.push(p),
@@ -349,6 +392,7 @@ fn escritor(mut base: Escrita, pedidos: Receiver<Box<dyn Trabalho>>, wal: Arruma
                 e => e.to_string(),
             }
         });
+        ritmo.contar(grupo.len(), Instant::now());
         let falhou = feito.is_err() || grupo.iter().any(|p| p.falhou());
         for pedido in grupo {
             pedido.responder(&feito);
@@ -467,7 +511,8 @@ pub(crate) struct Base {
 
 impl Base {
     /// `contas`: memoria da ligacao a `contas.db` que o escritor das filas usa.
-    fn abrir(nome: &'static str, dir: &Path, chave: &Chave, mem: (i64, i64), contas: Option<i64>) -> Result<Self, StoreError> {
+    fn abrir(nome: &'static str, cfg: &BaseConfig, mem: (i64, i64), contas: Option<i64>) -> Result<Self, StoreError> {
+        let (dir, chave, longa) = (&cfg.dir, &cfg.chave, cfg.espera_do_grupo);
         let caminho = dir.join(nome);
         let modo = |nome: &str, mem_kb, so_leitura| Modo { caminho: dir.join(nome), chave: chave.clone(), mem_kb, so_leitura };
         let abrir = |modo: Modo| modo.abrir().map(|c| (c, modo));
@@ -480,7 +525,7 @@ impl Base {
         let escrita = Escrita { base, modo: modo_base, contas };
         let thread = std::thread::Builder::new()
             .name(nome.to_string())
-            .spawn(move || escritor(escrita, fila, wal))
+            .spawn(move || escritor(escrita, fila, wal, longa))
             .map_err(sem_thread)?;
         Ok(Self {
             nome,
@@ -498,8 +543,19 @@ impl Base {
         T: Send + 'static,
         F: FnOnce(&Escrita) -> Result<T, StoreError> + Send + 'static,
     {
+        self.escrever_e(f, |_| ()).await
+    }
+
+    /// Como `escrever`. `depois` corre na thread do escritor, com o COMMIT feito (ou falhado), pela
+    /// ordem dos pedidos e antes da resposta, mesmo que quem pediu ja tenha ido embora.
+    pub(crate) async fn escrever_e<T, F, D>(&self, f: F, depois: D) -> Result<T, StoreError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Escrita) -> Result<T, StoreError> + Send + 'static,
+        D: FnOnce(&Result<T, StoreError>) + Send + 'static,
+    {
         let (resposta, espera) = tokio::sync::oneshot::channel();
-        let pedido = Box::new(Pedido { corre: Some(f), feito: None, resposta });
+        let pedido = Box::new(Pedido { corre: Some(f), feito: None, depois, resposta });
         let parado = || StoreError::Base("o escritor parou".into());
         self.pedidos.as_ref().ok_or_else(parado)?.send(pedido).map_err(|_| parado())?;
         self.avisar(espera.await.unwrap_or_else(|_| Err(parado())))
@@ -561,11 +617,27 @@ pub struct BaseConfig {
     pub max_filas_bytes: u64,
     /// Com menos espaco livre do que isto no disco nao se aceitam contas novas.
     pub min_livre_bytes: u64,
+    /// Com muito movimento, quanto se espera para juntar mais pedidos na mesma gravacao. E o que
+    /// uma mensagem pode demorar a mais.
+    pub espera_do_grupo: Duration,
+    /// Quanto se espera que quem esta ligado confirme uma mensagem antes de a gravar (`direta.rs`).
+    /// Zero: grava-se sempre.
+    pub direta: Duration,
+    /// So com pelo menos estas mensagens por segundo (0 = sempre).
+    pub direta_desde: u32,
 }
 
 impl BaseConfig {
     pub fn new(dir: impl Into<PathBuf>, chave: Chave) -> Self {
-        Self { dir: dir.into(), chave, max_filas_bytes: 1024 * 1024 * 1024, min_livre_bytes: 2 * 1024 * 1024 * 1024 }
+        Self {
+            dir: dir.into(),
+            chave,
+            max_filas_bytes: 1024 * 1024 * 1024,
+            min_livre_bytes: 2 * 1024 * 1024 * 1024,
+            espera_do_grupo: Duration::from_millis(15),
+            direta: Duration::from_millis(400),
+            direta_desde: MUITOS_PEDIDOS,
+        }
     }
 }
 
@@ -574,6 +646,10 @@ pub(crate) struct Disco {
     pub(crate) filas: Base,
     pub(crate) contas: Base,
     pub(crate) cfg: BaseConfig,
+    /// Contas com a fila vazia de certeza.
+    pub(crate) vazias: Arc<Vazias>,
+    /// Mensagens para quem esta ligado, ainda so em memoria.
+    pub(crate) direta: Arc<Direta>,
     /// Registar, apagar e banir a mesma conta: um de cada vez (mexem nos dois ficheiros).
     vezes: Vec<Arc<tokio::sync::Mutex<()>>>,
     /// Limpeza, copia diaria e verificacao: uma de cada vez.
@@ -584,10 +660,10 @@ pub(crate) struct Disco {
 impl Disco {
     /// Abre os dois ficheiros, que ja tem de existir (ver `mudanca.rs`).
     pub(crate) fn abrir(cfg: BaseConfig, trinco: Trinco) -> Result<Self, StoreError> {
-        let (dir, chave) = (&cfg.dir, &cfg.chave);
-        let contas = Base::abrir(CONTAS, dir, chave, (MEM_CONTAS_ESCRITOR, MEM_CONTAS_LEITOR), None)?;
-        let filas = Base::abrir(FILAS, dir, chave, (MEM_FILAS_ESCRITOR, MEM_FILAS_LEITOR), Some(MEM_CONTAS_DAS_FILAS))?;
-        Ok(Self { filas, contas, cfg, vezes: (0..64).map(|_| Arc::default()).collect(), manutencao: Arc::default(), _trinco: trinco })
+        let contas = Base::abrir(CONTAS, &cfg, (MEM_CONTAS_ESCRITOR, MEM_CONTAS_LEITOR), None)?;
+        let filas = Base::abrir(FILAS, &cfg, (MEM_FILAS_ESCRITOR, MEM_FILAS_LEITOR), Some(MEM_CONTAS_DAS_FILAS))?;
+        let direta = Arc::new(Direta::nova(cfg.direta, cfg.direta_desde));
+        Ok(Self { filas, contas, cfg, direta, vazias: Arc::default(), vezes: (0..64).map(|_| Arc::default()).collect(), manutencao: Arc::default(), _trinco: trinco })
     }
 
     /// A vez desta conta.
@@ -673,6 +749,7 @@ pub(crate) fn temporaria(redis_url: &str, prefixo: &str) -> Result<Arc<Disco>, S
     let chave = Chave::nova(Sha256::new().chain_update(segredo).chain_update(dir.as_os_str().as_encoded_bytes()).finalize().into());
     let mut cfg = BaseConfig::new(&dir, chave);
     cfg.min_livre_bytes = 0;
+    cfg.espera_do_grupo = ESPERA_DO_GRUPO;
     let trinco = Trinco::fechar(&dir).map_err(StoreError::Base)?;
     if !dir.join(CONTAS).exists() {
         crate::mudanca::criar_vazias(&dir, &cfg.chave)?;
@@ -689,12 +766,16 @@ impl crate::store::Store {
     pub async fn sql_de_teste(&self, nas_filas: bool, sql: &str) -> Result<Vec<Vec<rusqlite::types::Value>>, StoreError> {
         let sql = sql.to_string();
         let base = if nas_filas { &self.disco.filas } else { &self.disco.contas };
-        base.escrever(move |c| {
-            let mut st = c.prepare(&sql)?;
-            let colunas = st.column_count();
-            let linhas = st.query_map([], |l| (0..colunas).map(|i| l.get(i)).collect())?;
-            Ok(linhas.collect::<rusqlite::Result<_>>()?)
-        })
+        let vazias = self.disco.vazias.clone();
+        base.escrever_e(
+            move |c| {
+                let mut st = c.prepare(&sql)?;
+                let colunas = st.column_count();
+                let linhas = st.query_map([], |l| (0..colunas).map(|i| l.get(i)).collect())?;
+                Ok(linhas.collect::<rusqlite::Result<_>>()?)
+            },
+            move |_| vazias.esquecer(),
+        )
         .await
     }
 }
@@ -708,5 +789,50 @@ fn apagar_temporarias_velhas() {
         if Path::new("/proc/self").exists() && !Path::new(&format!("/proc/{pid}")).exists() {
             let _ = std::fs::remove_dir_all(p.path());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::StatementStatus;
+
+    /// Uma consulta guardada so se prepara uma vez (`SQLITE_DBCONFIG_ENABLE_QPSG`): voltar a
+    /// prepara-la em cada uso levava um quinto do processador do relay.
+    #[test]
+    fn as_consultas_so_se_preparam_uma_vez() {
+        let c = Connection::open_in_memory().unwrap();
+        preparar(&c, &Chave::nova([7; 32]), 512).unwrap();
+        c.execute_batch(crate::filas::ESQUEMA).unwrap();
+        let outra_vez = |c: &Connection| {
+            for n in 0..5u8 {
+                assert!(crate::filas::proximas(c, &crate::contas::Id::Bytes([n; 32]), 1000, 1).unwrap().is_empty());
+            }
+            c.prepare_cached(crate::filas::PROXIMAS).unwrap().get_status(StatementStatus::RePrepare)
+        };
+        assert_eq!(outra_vez(&c), 0);
+        // Sem isso, volta a prepara-las: e o que este teste esta a vigiar.
+        c.flush_prepared_statement_cache();
+        c.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, false).unwrap();
+        assert!(outra_vez(&c) > 0, "o SQLite ja nao precisa disto?");
+    }
+
+    #[test]
+    fn so_se_espera_mais_com_muitos_pedidos() {
+        let longa = Duration::from_millis(15);
+        let mut r = Ritmo::novo(longa);
+        let t = r.desde;
+        let s = |ms| t + Duration::from_millis(ms);
+        assert_eq!(r.espera(), ESPERA_DO_GRUPO);
+        r.contar(99, s(500));
+        r.contar(1, s(1000));
+        assert_eq!(r.espera(), longa);
+        // Um segundo com pouco, ou uma pausa grande: volta a responder depressa.
+        r.contar(20, s(2000));
+        assert_eq!(r.espera(), ESPERA_DO_GRUPO);
+        r.contar(300, s(3000));
+        assert_eq!(r.espera(), longa);
+        r.contar(1, s(60_000));
+        assert_eq!(r.espera(), ESPERA_DO_GRUPO);
     }
 }

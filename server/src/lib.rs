@@ -33,6 +33,8 @@ pub mod apns;
 pub mod push;
 pub mod stats;
 pub mod store;
+mod vazias;
+mod direta;
 pub mod waiters;
 
 pub use connection::{handle_connection, handle_connection_with, ServerConfig};

@@ -71,7 +71,7 @@ CREATE TABLE copia_parte (
 
 /// Id de uma conta ou de uma copia, como vai para a base: 32 bytes (fora dela sao 64 caracteres
 /// hexadecimais). Outro texto, so nos testes, fica como esta.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Id {
     Bytes([u8; 32]),
     Texto(String),

@@ -192,6 +192,9 @@ pub enum Pedido {
         /// Conta com menos de 7 dias: nao usa a parte final da fila.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         jovem: bool,
+        /// Grava logo: quem envia tem mais mensagens a sair a seguir.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ja: bool,
     },
     /// Bundle de uma conta deste relay (gasta uma one-time prekey). `Bundle` ou `SemBundle`.
     PedirBundle { id: UserId },
@@ -292,6 +295,21 @@ pub enum Resposta {
     OrdemBloqueio { ordem: Option<SignedOrder> },
     /// Resposta a `ConferirCopia`: manda os dados.
     QueroCopia,
+}
+
+/// Mensagem a entregar noutro relay (ver `Pedido::Entregar`).
+pub struct Mensagem<'a> {
+    pub sealed_from: &'a [u8],
+    pub ciphertext: &'a [u8],
+    pub silent: bool,
+    pub wake: Option<WakeKind>,
+    pub jovem: bool,
+    pub ja: bool,
+}
+
+/// O relay de casa disse que nao tem a conta.
+fn desconhecida(r: &Entrega) -> bool {
+    matches!(r, Entrega::Recusado(motivo) if motivo == crate::protocol::RECIPIENT_UNKNOWN)
 }
 
 /// Resultado de entregar uma mensagem noutro relay.
@@ -897,6 +915,7 @@ impl Federacao {
                         silent: false,
                         wake: None,
                         jovem: false,
+                        ja: true,
                     };
                     if !matches!(self.perguntar(par, pedido).await, Some(Resposta::Feito)) {
                         falhou();
@@ -1081,45 +1100,50 @@ impl Federacao {
 
     /// Mensagem para uma conta que nao esta neste relay. Se o relay de casa disser que ja nao a
     /// tem (cache antiga), esquece e procura outra vez (uma vez).
-    pub async fn entregar(
-        &self,
-        to: &str,
-        sealed_from: &[u8],
-        ciphertext: &[u8],
-        silent: bool,
-        wake: Option<WakeKind>,
-        jovem: bool,
-    ) -> Entrega {
+    pub async fn entregar(&self, to: &str, m: &Mensagem<'_>) -> Entrega {
         for tentativa in 0..2 {
             let nome = match self.onde_esta(to).await {
                 Onde::Par(n) => n,
                 Onde::Incerto => return Entrega::Recusado(crate::protocol::FED_UNAVAILABLE.into()),
                 _ => return Entrega::NaoEsta,
             };
-            let Some(par) = self.par(&nome) else { return Entrega::NaoEsta };
-            let pedido = Pedido::Entregar {
-                to: to.to_string(),
-                sealed_from: b64().encode(sealed_from),
-                ciphertext: b64().encode(ciphertext),
-                silent,
-                wake,
-                jovem,
-            };
-            match self.perguntar(par, pedido).await {
-                Some(Resposta::Feito) => return Entrega::Entregue,
-                Some(Resposta::Recusado { motivo }) if motivo == crate::protocol::RECIPIENT_UNKNOWN && tentativa == 0 => {
-                    self.esquecer(to);
-                }
-                Some(Resposta::Recusado { motivo }) => {
-                    if motivo == crate::protocol::RECIPIENT_UNKNOWN {
-                        self.esquecer(to);
-                    }
-                    return Entrega::Recusado(motivo);
-                }
-                _ => return Entrega::Recusado(crate::protocol::FED_UNAVAILABLE.into()),
+            let r = self.entregar_ao_par(&nome, to, m).await;
+            if tentativa == 1 || !desconhecida(&r) {
+                return r;
             }
         }
         Entrega::NaoEsta
+    }
+
+    /// Mensagem para uma conta que ja se sabe estar noutro relay: vai logo para la, sem a procurar
+    /// primeiro aqui. `None`: nao se sabe, ou afinal ja la nao esta. Uma conta que passa para este
+    /// relay sai da cache ao registar-se.
+    pub async fn entregar_conhecida(&self, to: &str, m: &Mensagem<'_>) -> Option<Entrega> {
+        let Onde::Par(nome) = self.da_cache(to)? else { return None };
+        Some(self.entregar_ao_par(&nome, to, m).await).filter(|r| !desconhecida(r) && *r != Entrega::NaoEsta)
+    }
+
+    async fn entregar_ao_par(&self, nome: &str, to: &str, m: &Mensagem<'_>) -> Entrega {
+        let Some(par) = self.par(nome) else { return Entrega::NaoEsta };
+        let pedido = Pedido::Entregar {
+            to: to.to_string(),
+            sealed_from: b64().encode(m.sealed_from),
+            ciphertext: b64().encode(m.ciphertext),
+            silent: m.silent,
+            wake: m.wake,
+            jovem: m.jovem,
+            ja: m.ja,
+        };
+        match self.perguntar(par, pedido).await {
+            Some(Resposta::Feito) => Entrega::Entregue,
+            Some(Resposta::Recusado { motivo }) => {
+                if motivo == crate::protocol::RECIPIENT_UNKNOWN {
+                    self.esquecer(to);
+                }
+                Entrega::Recusado(motivo)
+            }
+            _ => Entrega::Recusado(crate::protocol::FED_UNAVAILABLE.into()),
+        }
     }
 
     /// Bundle de uma conta de outro relay: `PreKeyBundle`, ou `None` (nenhum relay a tem).
@@ -1368,8 +1392,8 @@ impl Federacao {
             Pedido::Admin { .. } => Resposta::Recusado { motivo: crate::ordens::SEM_ASSINATURA.into() },
             Pedido::Ordem { ordem } => self.ordem_recebida(ordem).await,
             Pedido::OrdemBloqueio { ordem } => self.bloqueio_recebido(ordem).await,
-            Pedido::Entregar { to, sealed_from, ciphertext, silent, wake, jovem } => {
-                self.entrega_pedida(to, &sealed_from, &ciphertext, silent, wake, jovem).await
+            Pedido::Entregar { to, sealed_from, ciphertext, silent, wake, jovem, ja } => {
+                self.entrega_pedida(to, &sealed_from, &ciphertext, silent, wake, jovem, ja).await
             }
             Pedido::Bloqueio { .. } => match self.store.premium_enforce_state().await {
                 Ok((on, at)) => Resposta::Bloqueio { on, at },
@@ -1467,6 +1491,7 @@ impl Federacao {
 
     /// Mensagem de uma conta de outro relay para uma conta deste: como um `SendMessage` local,
     /// sem a verificacao de quem envia (esta registado no outro relay, que ja aplicou os limites).
+    #[allow(clippy::too_many_arguments)]
     async fn entrega_pedida(
         &self,
         to: UserId,
@@ -1475,6 +1500,7 @@ impl Federacao {
         silent: bool,
         wake: Option<WakeKind>,
         jovem: bool,
+        ja: bool,
     ) -> Resposta {
         use crate::connection::{MAX_CIPHERTEXT, MAX_SEALED_FROM};
         use crate::store::StoreError;
@@ -1484,11 +1510,16 @@ impl Federacao {
         if !is_valid_user_id(&to) || sealed_from.len() > MAX_SEALED_FROM || ciphertext.is_empty() || ciphertext.len() > MAX_CIPHERTEXT {
             return Resposta::Recusado { motivo: "mensagem com tamanho invalido".into() };
         }
-        match self.store.enqueue_from_peer(to.clone(), sealed_from, ciphertext, jovem).await {
-            Ok(_) => {
+        use crate::store::{Entrada, Sender};
+        match self.store.entregar(Sender::Peer, &to, &sealed_from, &ciphertext, jovem, ja || wake.is_some()).await {
+            Ok(Entrada::Entregue) => {
+                crate::stats::inc(&crate::stats::STATS.fed_in);
+                Resposta::Feito
+            }
+            Ok(Entrada::NaFila { avisada, .. }) => {
                 crate::stats::inc(&crate::stats::STATS.fed_in);
                 crate::waiters::wake(&to);
-                if !silent || wake.is_some() {
+                if (!silent || wake.is_some()) && !avisada {
                     crate::push::after_enqueue(&self.store, &to, wake).await;
                 }
                 Resposta::Feito

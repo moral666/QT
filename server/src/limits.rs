@@ -192,6 +192,11 @@ impl UserSlot {
         })
     }
 
+    /// Ha uma ligacao aberta desta conta, e a conta tem bundle aqui?
+    pub fn any_registered(user_id: &str) -> bool {
+        with(|m| m.get(user_id).is_some_and(|list| list.iter().any(|e| e.registered.load(Ordering::Acquire))))
+    }
+
     /// Fecha todas as ligacoes abertas desta conta (conta banida pelo operador).
     /// Devolve quantas eram.
     pub fn close_all(user_id: &str) -> usize {

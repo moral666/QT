@@ -301,6 +301,7 @@ pub async fn handle_connection_with(
     let mut session = Session {
         slot: &slot,
         delivered: Vec::new(),
+        last_send: None,
         probe: IdaProbe::default(),
         pow_wrong: 0,
         close: false,
@@ -566,6 +567,8 @@ struct Session<'a> {
     /// Ids da ultima pagina entregue: a confirmacao apaga-os logo (`Store::ack_known`), sem ver
     /// onde estao na fila. Vazia (sem memoria) quando nao ha nada por confirmar.
     delivered: Vec<u64>,
+    /// Ultima mensagem enviada por esta ligacao.
+    last_send: Option<Instant>,
     /// Medicao do tempo de ida ate este telemovel (`IdaProbe`).
     probe: IdaProbe,
     /// Provas de trabalho erradas nesta ligacao.
@@ -646,6 +649,24 @@ fn messages(raw: Vec<crate::store::QueuedMessage>) -> ServerMessage {
             .into_iter()
             .map(|m| DeliveredMessage { id: m.id, sealed_from: m.sealed_from, ciphertext: m.ciphertext })
             .collect(),
+    }
+}
+
+/// Resposta a uma mensagem passada a outro relay. `None`: a conta nao esta em nenhum.
+fn entregue_noutro(r: crate::federation::Entrega) -> Option<ServerMessage> {
+    match r {
+        crate::federation::Entrega::Entregue => {
+            stats::inc(&STATS.sends);
+            stats::inc(&STATS.fed_out);
+            Some(ServerMessage::Ack)
+        }
+        crate::federation::Entrega::Recusado(motivo) => {
+            if motivo == crate::protocol::FED_UNAVAILABLE {
+                stats::inc(&STATS.fed_unavailable);
+            }
+            Some(err(&motivo))
+        }
+        crate::federation::Entrega::NaoEsta => None,
     }
 }
 
@@ -813,6 +834,9 @@ async fn handle_client_message(
                 Ok(backup) => {
                     session.slot.set_registered(true);
                     session.movida = None;
+                    if let Some(fed) = &cfg.federacao {
+                        fed.esquecer(me);
+                    }
                     stats::inc(&STATS.bundles_registered);
                     if nova && !recuperada {
                         session.slot.set_created_ms(crate::store::now_ms());
@@ -901,29 +925,39 @@ async fn handle_client_message(
                 false => crate::store::Sender::Check(me),
             };
             let new_sender = session.slot.younger_than(WEEK);
-            let local = store.enqueue_seats(sender, &to, &sealed_from, &ciphertext, new_sender).await;
+            // Envios seguidos (ex.: um grupo) nao esperam que cada um confirme.
+            let ja = wake.is_some() || session.last_send.replace(Instant::now()).is_some_and(|t| t.elapsed() < Duration::from_secs(1));
+            let _a_enviar = store.a_enviar(me);
+            let mensagem = crate::federation::Mensagem {
+                sealed_from: &sealed_from,
+                ciphertext: &ciphertext,
+                silent,
+                wake,
+                jovem: new_sender,
+                ja,
+            };
+            // Ja se sabe que o destinatario esta noutro relay: vai logo para la.
+            if let (Some(fed), crate::store::Sender::Registered) = (&cfg.federacao, sender) {
+                if let Some(r) = fed.entregar_conhecida(&to, &mensagem).await.and_then(entregue_noutro) {
+                    return r;
+                }
+            }
+            let local = store.entregar(sender, &to, &sealed_from, &ciphertext, new_sender, ja).await;
             // Federacao (fase 2): destinatario que nao esta neste relay (ou que apagou a conta
             // AQUI e pode existir noutro). So para quem esta registado neste relay.
             if let (Some(fed), Err(StoreError::RecipientUnknown | StoreError::RecipientDeleted)) = (&cfg.federacao, &local) {
                 if matches!(local, Err(StoreError::RecipientUnknown)) || matches!(session.registered(store, me).await, Ok(true)) {
-                    match fed.entregar(&to, &sealed_from, &ciphertext, silent, wake, new_sender).await {
-                        crate::federation::Entrega::Entregue => {
-                            stats::inc(&STATS.sends);
-                            stats::inc(&STATS.fed_out);
-                            return ServerMessage::Ack;
-                        }
-                        crate::federation::Entrega::Recusado(motivo) => {
-                            if motivo == crate::protocol::FED_UNAVAILABLE {
-                                stats::inc(&STATS.fed_unavailable);
-                            }
-                            return err(&motivo);
-                        }
-                        crate::federation::Entrega::NaoEsta => {}
+                    if let Some(r) = entregue_noutro(fed.entregar(&to, &mensagem).await) {
+                        return r;
                     }
                 }
             }
             match local {
-                Ok(id) => {
+                Ok(crate::store::Entrada::Entregue) => {
+                    stats::inc(&STATS.sends);
+                    ServerMessage::Ack
+                }
+                Ok(crate::store::Entrada::NaFila { id, avisada }) => {
                     stats::inc(&STATS.sends);
                     // Tempo de entrega: so conta se o destinatario estava ligado (app
                     // aberta). Com a app fechada mediria quanto tempo a pessoa demorou
@@ -935,7 +969,7 @@ async fn handle_client_message(
                     crate::waiters::wake(&to);
                     // App fechada (ninguem a espera): campainha pela Google (FCM), vazia.
                     // Recibos, reacoes e presenca (`silent`) nao tocam. Chamadas: campainha marcada.
-                    if !silent || wake.is_some() {
+                    if (!silent || wake.is_some()) && !avisada {
                         crate::push::after_enqueue(store, &to, wake).await;
                     }
                     ServerMessage::Ack

@@ -145,16 +145,16 @@ pub(crate) fn por(
 }
 
 /// O que uma mensagem pesa na resposta: em JSON cada byte ocupa ate 4 caracteres.
-fn estimado(bytes: usize) -> usize {
+pub(crate) fn estimado(bytes: usize) -> usize {
     bytes * 4 + 64
 }
 
+pub(crate) const PROXIMAS: &str = "SELECT m.id, m.selo, m.corpo FROM fila f JOIN mensagem m ON m.fila = f.n
+         WHERE f.id = ?1 AND f.expira > ?2 ORDER BY m.id LIMIT ?3";
+
 /// As proximas mensagens da fila, sem as apagar: ate `max_bytes` estimados, pelo menos uma.
 pub(crate) fn proximas(c: &Connection, id: &Id, max_bytes: usize, agora: i64) -> rusqlite::Result<Vec<QueuedMessage>> {
-    let mut st = c.prepare_cached(
-        "SELECT m.id, m.selo, m.corpo FROM fila f JOIN mensagem m ON m.fila = f.n
-         WHERE f.id = ?1 AND f.expira > ?2 ORDER BY m.id LIMIT ?3",
-    )?;
+    let mut st = c.prepare_cached(PROXIMAS)?;
     let mut linhas = st.query(params![id, agora, PAGINA as i64])?;
     let (mut out, mut soma) = (Vec::new(), 0);
     while let Some(l) = linhas.next()? {
@@ -170,11 +170,11 @@ pub(crate) fn proximas(c: &Connection, id: &Id, max_bytes: usize, agora: i64) ->
 
 /// Apaga as mensagens confirmadas e devolve as que sairam mesmo. As `entregues` (que a ligacao
 /// recebeu) apagam-se pelo id; as `outras` so se estiverem onde uma entrega chega, no inicio da
-/// fila. So saem mensagens desta conta. Nao mexe no prazo da fila.
-pub(crate) fn confirmar(c: &Connection, id: &Id, entregues: &[u64], outras: &[u64], agora: i64) -> rusqlite::Result<Vec<u64>> {
+/// fila. So saem mensagens desta conta. Nao mexe no prazo da fila. Diz tambem se a fila ficou vazia.
+pub(crate) fn confirmar(c: &Connection, id: &Id, entregues: &[u64], outras: &[u64], agora: i64) -> rusqlite::Result<(Vec<u64>, bool)> {
     let fila: Option<i64> =
         c.prepare_cached("SELECT n FROM fila WHERE id = ?1 AND expira > ?2")?.query_row(params![id, agora], |r| r.get(0)).optional()?;
-    let Some(fila) = fila else { return Ok(Vec::new()) };
+    let Some(fila) = fila else { return Ok((Vec::new(), true)) };
     let mut ids = entregues.to_vec();
     if !outras.is_empty() {
         ids.extend(no_inicio(c, fila, outras)?);
@@ -191,8 +191,8 @@ pub(crate) fn confirmar(c: &Connection, id: &Id, entregues: &[u64], outras: &[u6
             sairam.push(id);
         }
     }
-    descontar(c, fila, sairam.len(), bytes)?;
-    Ok(sairam)
+    let vazia = descontar(c, fila, sairam.len(), bytes)?;
+    Ok((sairam, vazia))
 }
 
 /// Dos ids pedidos, os que estao entre as primeiras mensagens: tantas quantos os ids, ou as que
@@ -216,14 +216,13 @@ fn no_inicio(c: &Connection, fila: i64, ids: &[u64]) -> rusqlite::Result<Vec<u64
     Ok(out)
 }
 
-/// A fila perdeu estas mensagens. Sem nenhuma, sai.
-fn descontar(c: &Connection, fila: i64, mensagens: usize, bytes: i64) -> rusqlite::Result<()> {
+/// A fila perdeu estas mensagens. Sem nenhuma, sai (e devolve `true`).
+fn descontar(c: &Connection, fila: i64, mensagens: usize, bytes: i64) -> rusqlite::Result<bool> {
     if mensagens == 0 {
-        return Ok(());
+        return Ok(false);
     }
     c.prepare_cached("UPDATE fila SET mensagens = mensagens - ?2, bytes = bytes - ?3 WHERE n = ?1")?.execute(params![fila, mensagens as i64, bytes])?;
-    c.prepare_cached("DELETE FROM fila WHERE n = ?1 AND mensagens <= 0")?.execute(params![fila])?;
-    Ok(())
+    Ok(c.prepare_cached("DELETE FROM fila WHERE n = ?1 AND mensagens <= 0")?.execute(params![fila])? > 0)
 }
 
 /// Deita fora as mensagens por entregar a uma conta.

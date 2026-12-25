@@ -12,6 +12,7 @@
 
 use crate::base::{BaseConfig, Disco};
 use crate::contas::{self, Dado, Id};
+use crate::direta::{Confirmacao, Direta, Ocupada};
 use crate::filas::{self, Marca};
 use crate::limits::Diario;
 use crate::protocol::UserId;
@@ -482,13 +483,13 @@ impl Store {
         ciphertext: &[u8],
         new_sender: bool,
     ) -> Result<u64, StoreError> {
-        self.enqueue_inner(from, to, sealed_from.to_vec(), ciphertext.to_vec(), new_sender).await
+        self.enqueue_inner(from, to, sealed_from.to_vec(), ciphertext.to_vec(), new_sender, None).await
     }
 
     /// Mensagem vinda de outro relay da federacao (`federation.rs`): quem envia esta registado
     /// LA (o outro relay ja verificou e aplicou os limites dele); aqui so o destinatario conta.
     pub async fn enqueue_from_peer(&self, to: UserId, sealed_from: Vec<u8>, ciphertext: Vec<u8>, new_sender: bool) -> Result<u64, StoreError> {
-        self.enqueue_inner(Sender::Peer, &to, sealed_from, ciphertext, new_sender).await
+        self.enqueue_inner(Sender::Peer, &to, sealed_from, ciphertext, new_sender, None).await
     }
 
     /// Poe a mensagem na fila. As verificacoes (conta apagada, remetente e destinatario
@@ -501,7 +502,55 @@ impl Store {
         sealed_from: Vec<u8>,
         ciphertext: Vec<u8>,
     ) -> Result<u64, StoreError> {
-        self.enqueue_inner(from, &to, sealed_from, ciphertext, false).await
+        self.enqueue_inner(from, &to, sealed_from, ciphertext, false, None).await
+    }
+
+    /// Esta conta esta a enviar, ate se largar o que isto devolve (ver `direta.rs`).
+    pub(crate) fn a_enviar(&self, user_id: &str) -> Ocupada {
+        self.disco.direta.a_enviar(Id::de(user_id))
+    }
+
+    /// Como `enqueue_seats`, mas quem esta ligado recebe a mensagem sem ela passar pelo disco, se
+    /// houver movimento que o justifique (`direta.rs`). `ja`: grava logo (envios seguidos e
+    /// chamadas, que nao podem esperar umas pelas outras).
+    pub(crate) async fn entregar(
+        &self,
+        from: Sender<'_>,
+        to: &str,
+        sealed_from: &[u8],
+        ciphertext: &[u8],
+        new_sender: bool,
+        ja: bool,
+    ) -> Result<Entrada, StoreError> {
+        let direta = &self.disco.direta;
+        let para = Id::de(to);
+        let de_par = matches!(from, Sender::Peer);
+        // Primeiro contar: `compensa` mede tambem o movimento.
+        let pode = direta.compensa()
+            && !ja
+            && !matches!(from, Sender::Check(_))
+            && self.disco.vazias.ver(&para).is_none()
+            && crate::limits::UserSlot::any_registered(to)
+            && crate::waiters::is_online(to);
+        let estava = crate::waiters::is_waiting(to);
+        let posta = if pode { direta.por(&para, sealed_from, ciphertext, de_par) } else { None };
+        let Some(mut posta) = posta else {
+            let id = self.enqueue_seats(from, to, sealed_from, ciphertext, new_sender).await?;
+            return Ok(Entrada::NaFila { id, avisada: false });
+        };
+        crate::latency::queued(posta.id);
+        crate::waiters::wake(to);
+        if posta.confirmada().await || !posta.a_gravar() {
+            return Ok(Entrada::Entregue);
+        }
+        let gravada = self.enqueue_inner(from, to, sealed_from.to_vec(), ciphertext.to_vec(), new_sender, Some(posta.id)).await;
+        if direta.confirmada_a_gravar(posta.id) {
+            if let Ok(id) = gravada {
+                self.ack_messages(to, &[id]).await?;
+            }
+            return Ok(Entrada::Entregue);
+        }
+        Ok(Entrada::NaFila { id: gravada?, avisada: estava })
     }
 
     async fn enqueue_inner(
@@ -511,6 +560,7 @@ impl Store {
         sealed_from: Vec<u8>,
         ciphertext: Vec<u8>,
         new_sender: bool,
+        em_memoria: Option<u64>,
     ) -> Result<u64, StoreError> {
         let parte = |tudo: i64| if new_sender { tudo.saturating_mul(NEW_SENDER_QUEUE_PCT) / 100 } else { tudo };
         let limites = filas::Limites {
@@ -526,9 +576,18 @@ impl Store {
         let prazos = (QUEUE_TTL_SECONDS * 1000, NEVER_READ_QUEUE_TTL_SECONDS * 1000);
         // O id (interno da fila) serve so para confirmar e para medir o tempo de entrega
         // (latency.rs).
+        let (vazias, chegou, direta) = (self.disco.vazias.clone(), para.clone(), self.disco.direta.clone());
         self.disco
             .filas
-            .escrever(move |c| filas::por(c, c.contas()?, de.as_ref(), &para, &sealed_from, &ciphertext, limites, agora(), prazos))
+            .escrever_e(
+                move |c| filas::por(c, c.contas()?, de.as_ref(), &para, &sealed_from, &ciphertext, limites, agora(), prazos),
+                move |r| {
+                    vazias.entrou(&chegou);
+                    if let Some(id) = em_memoria {
+                        direta.gravada(id, r.as_ref().ok().copied());
+                    }
+                },
+            )
             .await
     }
 
@@ -540,7 +599,20 @@ impl Store {
         max_bytes: usize,
     ) -> Result<Vec<QueuedMessage>, StoreError> {
         let id = Id::de(user_id);
-        self.disco.filas.ler(move |c| Ok(filas::proximas(c, &id, max_bytes, agora())?)).await
+        // Primeiro as que estao so em memoria: quem as enviou esta a espera. So la entram com a
+        // fila vazia, por isso nunca passam a frente das que ja ca estavam.
+        let diretas = self.disco.direta.proximas(&id, max_bytes);
+        if !diretas.is_empty() {
+            return Ok(diretas);
+        }
+        // Quase sempre nao ha nada: so se vai ao disco quando pode haver.
+        let Some(entradas) = self.disco.vazias.ver(&id) else { return Ok(Vec::new()) };
+        let de = id.clone();
+        let proximas = self.disco.filas.ler(move |c| Ok(filas::proximas(c, &de, max_bytes, agora())?)).await?;
+        if proximas.is_empty() {
+            self.disco.vazias.li_vazia(id, entradas);
+        }
+        Ok(proximas)
     }
 
     /// Apaga da fila as mensagens confirmadas (por id). So as que estejam no inicio, ate onde uma
@@ -560,10 +632,20 @@ impl Store {
     /// ver onde estao na fila, e saem de `known`. Os outros seguem as regras de `ack_messages`.
     /// Duas confirmacoes do mesmo id (ex.: uma ligacao antiga e a nova) so o tiram uma vez.
     pub async fn ack_known(&self, user_id: &str, ids: &[u64], known: &mut Vec<u64>) -> Result<Vec<u64>, StoreError> {
+        let conta = Id::de(user_id);
         let mut seen = std::collections::HashSet::new();
-        let (mut entregues, mut outras) = (Vec::new(), Vec::new());
+        let (mut entregues, mut outras, mut diretas) = (Vec::new(), Vec::new(), Vec::new());
         for &id in ids {
             if !seen.insert(id) {
+                continue;
+            }
+            if Direta::e_daqui(id) {
+                known.retain(|k| *k != id);
+                match self.disco.direta.confirmar(&conta, id) {
+                    Confirmacao::Saiu => diretas.push(id),
+                    Confirmacao::NaFila(id) => entregues.push(id),
+                    Confirmacao::Desconhecida => {}
+                }
                 continue;
             }
             match known.iter().position(|k| *k == id) {
@@ -574,12 +656,34 @@ impl Store {
         if known.is_empty() {
             *known = Vec::new();
         }
-        if seen.is_empty() {
-            return Ok(Vec::new());
+        if entregues.is_empty() && outras.is_empty() {
+            return Ok(diretas);
         }
-        let id = Id::de(user_id);
-        self.disco.filas.escrever(move |c| Ok(filas::confirmar(c, &id, &entregues, &outras, agora())?)).await
+        let id = conta;
+        let (vazias, de) = (self.disco.vazias.clone(), id.clone());
+        let (mut sairam, _) = self
+            .disco
+            .filas
+            .escrever_e(
+                move |c| Ok(filas::confirmar(c, &id, &entregues, &outras, agora())?),
+                move |r| {
+                    if matches!(r, Ok((_, true))) {
+                        vazias.ficou_vazia(de);
+                    }
+                },
+            )
+            .await?;
+        sairam.append(&mut diretas);
+        Ok(sairam)
     }
+}
+
+/// O que aconteceu a uma mensagem aceite.
+pub(crate) enum Entrada {
+    /// O destinatario ja a confirmou.
+    Entregue,
+    /// Esta na fila. `avisada`: o destinatario estava a espera e ja lhe foi enviada.
+    NaFila { id: u64, avisada: bool },
 }
 
 /// Um trabalho nos dois ficheiros vai ate ao fim, mesmo que quem o pediu feche a ligacao a meio.
