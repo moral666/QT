@@ -12,6 +12,8 @@
 Description=QT relay das chamadas, so voz (UDP 443, salas anonimas)
 After=network-online.target
 Wants=network-online.target
+# Se /var/lib/qt tiver um disco so para ele, primeiro monta-se o disco (docs/deploy-wss.md).
+RequiresMountsFor=/var/lib/qt
 
 [Service]
 Type=simple

@@ -6,6 +6,13 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 25 de dezembro de 2026: espaço no disco dos relays (sem mudanças nas apps)
+
+- **Instalação (limpeza):** o `setup-ec2.sh` passa a deixar só a versão do Rust em uso, a limitar os
+  registos do sistema a 500 MB e a apagar os restos de compilações quando passam de 1 GB.
+- **Instalação (disco das contas):** `/var/lib/qt` pode ter um disco só para ele. Se esse disco faltar, o
+  relay não arranca, em vez de arrancar vazio (`docs/deploy-wss.md`).
+
 ### 25 de dezembro de 2026: contas e mensagens à espera no disco dos relays (sem mudanças nas apps)
 
 - **Relays (contas):** as contas e as mensagens à espera passam da memória (Redis) para dois ficheiros

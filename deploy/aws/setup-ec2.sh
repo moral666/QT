@@ -53,6 +53,21 @@ fi
 DOMAIN="${DOMAINS%% *}"
 log "Nomes publicos do relay: $DOMAINS (principal: $DOMAIN)"
 
+# ---------- 0b. Disco das contas ----------
+# /var/lib/qt pode ter um disco so para ele. Sem esse disco montado a pasta aparecia vazia, e o relay
+# arrancava como novo: sem contas e com outra chave Noise. Depois de o script la ver um disco, os dois
+# servicos so arrancam com ele montado (docs/deploy-wss.md).
+SO_COM_DISCO=/etc/systemd/system/qt-relay.service.d/disco.conf
+if mountpoint -q /var/lib/qt; then
+  for S in qt-relay qt-call-relay; do
+    install -d -m 755 "/etc/systemd/system/$S.service.d"
+    printf '[Unit]\nAssertPathIsMountPoint=/var/lib/qt\n' > "/etc/systemd/system/$S.service.d/disco.conf"
+  done
+elif [ -e "$SO_COM_DISCO" ]; then
+  echo "O disco das contas nao esta montado em /var/lib/qt. Monta-o (sudo mount /var/lib/qt) e corre outra vez. Nada mudou no relay." >&2
+  exit 1
+fi
+
 # ---------- 1. Pacotes ----------
 log "A instalar pacotes (Redis, HAProxy, certbot, ferramentas de compilacao)"
 export DEBIAN_FRONTEND=noninteractive
@@ -73,7 +88,18 @@ if [ "${QT_DISABLE_SSM:-0}" = 1 ]; then
   systemctl disable --now snap.amazon-ssm-agent.amazon-ssm-agent.service amazon-ssm-agent.service >/dev/null 2>&1 || true
 fi
 
-# ---------- 1c. Kernel/TCP para dezenas de milhares de ligacoes paradas ----------
+# ---------- 1c. Registos do sistema ----------
+# Sem limite vao ate 10 % do disco. Saem os mais antigos.
+REGISTOS=/etc/systemd/journald.conf.d/90-qt-relay.conf
+if ! grep -qs '^SystemMaxUse=500M$' "$REGISTOS"; then
+  log "A limitar os registos do sistema a 500 MB"
+  install -d -m 755 "${REGISTOS%/*}"
+  printf '[Journal]\nSystemMaxUse=500M\n' > "$REGISTOS"
+  systemctl restart systemd-journald
+  journalctl --vacuum-size=500M 2>&1 | grep 'freed [1-9]' || true
+fi
+
+# ---------- 1d. Kernel/TCP para dezenas de milhares de ligacoes paradas ----------
 # Cada app tem ligacoes WebSocket quase sempre paradas: buffers pequenos por omissao
 # (crescem sozinhos quando ha trafego), mais portas locais (cada ligacao do HAProxy ao
 # relay em 127.0.0.1 gasta uma porta; o intervalo normal so tem ~28 000) e filas de
@@ -128,6 +154,11 @@ fi
 # shellcheck disable=SC1091
 source /root/.cargo/env
 rustup toolchain install "$RUST" --profile minimal --no-self-update
+# So fica a versao em uso: cada uma das antigas ocupa uns 600 MB.
+rustup default "$RUST"
+rustup toolchain list | awk '{print $1}' | while read -r T; do
+  case "$T" in "$RUST"|"$RUST"-*) ;; *) rustup toolchain uninstall "$T" </dev/null ;; esac
+done
 
 log "A obter o codigo ($BRANCH)"
 if [ -d "$SRC/.git" ]; then
@@ -141,6 +172,13 @@ fi
 if [ "$(sha256sum "$SRC/deploy/aws/setup-ec2.sh" | cut -d' ' -f1)" != "$ESTE" ]; then
   log "O script mudou com o codigo novo: a continuar com o novo"
   exec bash "$SRC/deploy/aws/setup-ec2.sh" "$@"
+fi
+
+# Os restos de compilacoes antigas nunca saem sozinhos. Uma compilacao limpa ocupa uns 600 MB: acima
+# de 1 GB, comeca do zero.
+if [ -d "$SRC/target" ] && [ "$(du -sm "$SRC/target" | cut -f1)" -gt 1000 ]; then
+  log "A apagar os restos de compilacoes antigas"
+  cargo "+$RUST" clean --manifest-path "$SRC/Cargo.toml"
 fi
 
 log "A compilar o relay (release; pode demorar 5-25 min numa instancia pequena, mais da primeira vez)"

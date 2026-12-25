@@ -16,6 +16,8 @@ Description=QT relay (WebSocket + Noise, store-and-forward)
 After=network-online.target redis-server.service
 Requires=redis-server.service
 Wants=network-online.target
+# Se /var/lib/qt tiver um disco so para ele, primeiro monta-se o disco (docs/deploy-wss.md).
+RequiresMountsFor=/var/lib/qt
 
 [Service]
 Type=simple

@@ -257,6 +257,27 @@ for p in qt-relay qt-call-relay; do sudo cp -p /usr/local/bin/$p.anterior /usr/l
 sudo systemctl restart qt-relay qt-call-relay
 ```
 
+## Espaço no disco
+
+O `setup-ec2.sh` trata do que cresce sozinho: os registos do sistema ficam com 500 MB no máximo, só fica
+instalada a versão do Rust em uso e, quando os restos de compilações passam de 1 GB, a compilação começa
+do zero.
+
+Para ter mais espaço, aumenta o volume na consola da AWS (depois não dá para o diminuir) e estende a
+partição e o sistema de ficheiros. O relay continua a trabalhar:
+
+```bash
+lsblk                              # confirma o nome do disco e da partição
+sudo growpart /dev/nvme0n1 1
+sudo resize2fs /dev/nvme0n1p1
+```
+
+`/var/lib/qt` também pode ter um disco só para ele. Depois de o montares lá, com a linha no `/etc/fstab`,
+e de correres o script, o relay e o relay das chamadas só arrancam com esse disco montado. Sem isso, um
+disco em falta dava uma pasta vazia e o relay começava como novo, sem contas e com outra chave. Para
+voltares a ter tudo no mesmo disco, apaga o `disco.conf` de `/etc/systemd/system/qt-relay.service.d/` e
+de `/etc/systemd/system/qt-call-relay.service.d/`.
+
 ## ElastiCache
 
 Se mais tarde usares ElastiCache em vez de Redis local: VPC privada, Security Group que só aceita
