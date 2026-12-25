@@ -7,7 +7,8 @@
 //! Varios pares de utilizadores a conversar durante N minutos,
 //! pelo mesmo caminho que as apps (QtClient + Noise + relay real + Redis), com o
 //! relay morto (kill -9) e reiniciado de tempos a tempos (queda de rede).
-//! No fim verifica que cada mensagem chegou exatamente uma vez.
+//! No fim verifica que cada mensagem chegou exatamente uma vez. O relay do teste tem uma
+//! pasta e uma chave das contas proprias, que saem no fim.
 use futures_util::{SinkExt, StreamExt};
 use qt_ffi::*;
 use qt_ffi::history::*;
@@ -44,7 +45,7 @@ struct Conn {
 impl Conn {
     async fn open(qt: &Arc<QtClient>, url: &str) -> Result<Conn, String> {
         let noise = qt.relay_noise_session_unverified().map_err(s)?;
-        let (mut ws, _) = tokio::time::timeout(Duration::from_secs(5), tokio_tungstenite::connect_async(url))
+        let (mut ws, _) = tokio::time::timeout(Duration::from_secs(5), tokio_tungstenite::connect_async_with_config(url, None, true))
             .await
             .map_err(|_| "timeout ao ligar".to_string())?
             .map_err(s)?;
@@ -98,16 +99,56 @@ struct User {
     peer_relay: String,
 }
 
+/// O relay do teste e a pasta dele. Saem os dois no fim, tambem se o teste falhar a meio.
+struct Relay {
+    processo: std::process::Child,
+    dir: std::path::PathBuf,
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        let _ = self.processo.kill();
+        let _ = self.processo.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Sem os limites das contas novas: aqui todas sao novas, e o teste media a espera por eles.
 fn spawn_relay(bin: &str, dir: &std::path::Path, port: u16, redis: &str) -> std::process::Child {
     std::process::Command::new(bin)
         .env("RELAY_BIND_ADDR", format!("127.0.0.1:{port}"))
         .env("REDIS_URL", redis)
         .env("NOISE_KEY_PATH", dir.join("relay_key.bin"))
+        .env("RELAY_DB_KEY_FILE", dir.join("contas-chave"))
+        .env("RELAY_DB_MIN_FREE_MB", "0")
         .env("RELAY_MAX_CONNECTIONS", "1000")
+        .env("RELAY_NEW_ACCOUNTS_PER_MIN", "0")
+        .env("RELAY_SEND_PER_MIN_NEW", "600")
         .stdout(std::fs::File::create(dir.join("relay.log")).unwrap())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::fs::File::create(dir.join("relay-erros.log")).unwrap())
         .spawn()
         .expect("relay")
+}
+
+/// A chave das contas deste relay, que so ele pode ler.
+fn criar_chave(dir: &std::path::Path) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let chave = qt_transport::generate_static_keypair().unwrap().private;
+    let f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(dir.join("contas-chave"));
+    f.unwrap().write_all(&chave).unwrap();
+}
+
+/// Espera que o relay aceite ligacoes. Se nao aceitar, mostra o que ele disse.
+async fn esperar_relay(port: u16, dir: &std::path::Path) {
+    for _ in 0..100 {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let disse = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    panic!("o relay nao arrancou (o Redis esta ligado?): {}{}", disse("relay.log"), disse("relay-erros.log"));
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
@@ -124,8 +165,9 @@ async fn main() {
     let dir = std::env::temp_dir().join(format!("qt-soak-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
 
-    let relay = Arc::new(Mutex::new(spawn_relay(&bin, &dir, port, &redis)));
-    tokio::time::sleep(Duration::from_millis(800)).await;
+    criar_chave(&dir);
+    let relay = Mutex::new(Relay { processo: spawn_relay(&bin, &dir, port, &redis), dir: dir.clone() });
+    esperar_relay(port, &dir).await;
 
     // Utilizadores: pares (2k, 2k+1); cada um publica o bundle.
     let mut qts = Vec::new();
@@ -262,16 +304,16 @@ async fn main() {
         if kill_every > 0 && Instant::now() >= next_kill {
             {
                 let mut r = relay.lock().unwrap();
-                let _ = r.kill();
-                let _ = r.wait();
+                let _ = r.processo.kill();
+                let _ = r.processo.wait();
             }
             kills += 1;
             tokio::time::sleep(Duration::from_secs(down_s)).await;
-            *relay.lock().unwrap() = spawn_relay(&bin, &dir, port, &redis);
+            relay.lock().unwrap().processo = spawn_relay(&bin, &dir, port, &redis);
             next_kill = Instant::now() + Duration::from_secs(kill_every);
         }
         if Instant::now() >= next_report {
-            let rpid = relay.lock().unwrap().id();
+            let rpid = relay.lock().unwrap().processo.id();
             println!(
                 "{:>3} | {:>8} | {:>9} | {:>10} | {:>13} | {:>7} | {:>6} | {:>12.1} | {:>12.1} | {kills}",
                 t0.elapsed().as_secs() / 60,
@@ -345,6 +387,4 @@ async fn main() {
     println!("enviadas {}  recebidas {}  em falta {}  duplicadas {}  enviadas sem 'Entregue' {}", stats.sent.load(Ordering::Relaxed), stats.received.load(Ordering::Relaxed), missing, dup, not_delivered);
     println!("erros na rececao por tipo: {:?}", stats.error_kinds.lock().unwrap());
     println!("latencia envio->rececao: p50 {} ms  p95 {} ms  p99 {} ms  max {} ms (inclui o tempo com o relay em baixo)", p(0.5), p(0.95), p(0.99), lat.last().copied().unwrap_or(0));
-    let _ = relay.lock().unwrap().kill();
-    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -7,7 +7,7 @@ mod common;
 mod telemovel;
 
 use common::*;
-use qt_ffi::history::MessageStatus;
+use qt_ffi::history::{CallWake, MessageStatus};
 use telemovel::*;
 
 async fn dois(relay: &TestRelay) -> (Telemovel, Telemovel) {
@@ -512,8 +512,9 @@ async fn presenca_foto_reacoes_e_visto() {
     assert!(m.reactions.iter().any(|r| r.emoji == "👍"), "reacao: {:?}", m.reactions);
 }
 
-/// A oferta de chamada vai pela outbox, por ordem: com coisas por enviar e o limite da conta,
-/// quanto tempo demora a tocar do outro lado?
+/// Com muitas mensagens por enviar e o limite da conta, a oferta de chamada passa a frente de todas:
+/// sai no primeiro envio e toca na primeira vez que o outro lado vai buscar. Conta a ordem e nao o
+/// relogio: com o PC ocupado, cifrar e decifrar demora mais e isso nao diz nada do relay.
 #[tokio::test]
 async fn chamada_atras_da_fila_no_limite() {
     let mut cfg = fast_cfg();
@@ -525,21 +526,16 @@ async fn chamada_atras_da_fila_no_limite() {
     for i in 0..80 {
         a.qt.send_text(cb.clone(), format!("m{i}")).unwrap();
     }
+    let por_sair = |a: &Telemovel| a.qt.outbox().unwrap().iter().position(|i| i.wake == Some(CallWake::Call));
     let t0 = std::time::Instant::now();
     a.qt.call_start(cb.clone()).unwrap();
-    let mut tocou = None;
-    for _ in 0..100 {
-        a.flush().await;
-        b.ciclo().await;
-        if b.qt.call_events().unwrap().iter().any(|e| matches!(e, qt_ffi::call::CallEvent::Incoming { .. })) {
-            tocou = Some(t0.elapsed());
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-    }
-    println!("com 80 mensagens a frente e 10 envios/s, tocou ao fim de {tocou:?}");
-    // Desde a 1.0.4 os sinais de chamada saem a frente: toca no primeiro ciclo.
-    assert!(tocou.is_some_and(|d| d < std::time::Duration::from_secs(2)), "{tocou:?}");
+    assert_eq!(por_sair(&a), Some(0), "a oferta e a primeira a sair");
+    a.flush().await;
+    assert_eq!(por_sair(&a), None, "o relay aceitou-a no primeiro envio");
+    b.ciclo().await;
+    let toca = b.qt.call_events().unwrap().iter().any(|e| matches!(e, qt_ffi::call::CallEvent::Incoming { .. }));
+    println!("com 80 mensagens a frente e 10 envios/s, tocou ao fim de {:?}", t0.elapsed());
+    assert!(toca, "toca na primeira vez que o outro lado vai buscar");
     // E as mensagens continuam a chegar todas, pela ordem.
     for _ in 0..60 {
         a.flush().await;

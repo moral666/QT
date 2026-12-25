@@ -399,7 +399,8 @@ cargo run --release -p qt_server --example conntest -- \
   redes móveis, o sistema operativo guarda mais dados em memória por ligação.
 - **Máquina:** o CPU usado não é o da instância da AWS. Os valores de CPU são
   uma indicação, não uma garantia para outra máquina.
-- **Uma só identidade:** todas as ligações usam a mesma identidade. Não houve
+- **Uma só identidade:** nestas medições todas as ligações usaram a mesma. Desde
+  25/12/2026 cada ligação do `conntest` tem a sua conta, como nas apps. Não houve
   envio de mensagens nem de recibos, só os pedidos de mensagens das apps abertas
   (o caso mais frequente). Para envios e latência de ponta a ponta ver
   `server/examples/loadtest.rs`.

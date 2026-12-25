@@ -33,6 +33,9 @@ relay_noise_key*
 # As contas e as filas de um relay local, e a chave delas
 contas-chave*
 /dados/
+# Os anexos e as copias de um relay local
+/anexos/
+/copias/
 
 # Assinatura Android: NUNCA commitar keystores nem passwords
 *.jks

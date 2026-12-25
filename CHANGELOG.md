@@ -6,6 +6,15 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 25 de dezembro de 2026: testes de carga a funcionar com as contas no disco (sem mudanças nas apps nem nos relays)
+
+- **Teste prolongado (`soak`):** cria a chave das contas do relay de teste, sem a qual ele não arrancava, e
+  apaga tudo o que criou, também quando falha a meio.
+- **Teste de ligações (`conntest`):** cada ligação tem a sua conta. Com uma só para todas, o relay fechava
+  quase todas.
+- **Teste da chamada com mensagens à frente:** conta a ordem de saída em vez do relógio, e deixa de falhar
+  com o computador ocupado.
+
 ### 25 de dezembro de 2026: documentação e site em dia (sem mudanças nas apps)
 
 - **Documentação:** quantas pessoas e quantas contas aguentam os relays (`docs/performance.md`), discos de

@@ -35,7 +35,8 @@ impl Ligacao {
 
     pub async fn abrir_com(qt: &QtClient, url: &str, contagem: Contagem) -> Result<Ligacao, String> {
         let noise = qt.relay_noise_session_unverified().map_err(|e| format!("{e:?}"))?;
-        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.map_err(|e| e.to_string())?;
+        // Sem o algoritmo de Nagle: com ele, um envio em cada dois esperava mais 40 ms e isso nao era do relay.
+        let (mut ws, _) = tokio_tungstenite::connect_async_with_config(url, None, true).await.map_err(|e| e.to_string())?;
         while !noise.is_finished() {
             let out = noise.write_step().map_err(|e| format!("{e:?}"))?;
             ws.send(Message::Binary(out)).await.map_err(|e| e.to_string())?;
