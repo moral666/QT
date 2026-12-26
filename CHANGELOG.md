@@ -6,6 +6,12 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 26 de dezembro de 2026: quantas pessoas aguentam os relays, em intervalo (só site e documentação)
+
+- **Site e documentação:** o teste com dois relays foi repetido e o resultado varia de corrida para corrida.
+  Em vez de 42 000 pessoas ao mesmo tempo, passa a dizer entre 36 000 e 43 000 (`docs/performance.md`).
+- **Site:** o texto desse cartão ficou mais curto e já não aparece cortado na vista em grelha.
+
 ### 25 de dezembro de 2026: testes de carga a funcionar com as contas no disco (sem mudanças nas apps nem nos relays)
 
 - **Teste prolongado (`soak`):** cria a chave das contas do relay de teste, sem a qual ele não arrancava, e

@@ -110,7 +110,7 @@ As duas apps usam o **mesmo núcleo em Rust** através do UniFFI. Toda a criptog
 
 ## Números
 
-**Dois relays em federação** (25/12/2026, simulados num PC à velocidade das máquinas da AWS, com TLS): cerca de 42 000 pessoas ligadas ao mesmo tempo, com metade das mensagens a passar de um relay para o outro, mais de 1 200 mensagens, áudios, reações e recibos por segundo e nenhuma falha. No mesmo dia, com os discos dos relays simulados, couberam 1 366 652 contas até encher; para planear contam-se 750 mil.
+**Dois relays em federação** (25 e 26/12/2026, simulados num PC à velocidade das máquinas da AWS, com TLS): entre 36 000 e 43 000 pessoas em simultâneo, conforme a corrida, com metade das mensagens a passar de um relay para o outro, mais de 1 000 mensagens, áudios, reações e recibos por segundo e nenhuma falha. A 25/12, com os discos dos relays simulados, couberam 1 366 652 contas até encher; para planear contam-se 750 mil.
 
 **Servidor sozinho** (15/10/2026, máquina de 2 vCPU, sem TLS nem rede real): 10 000 ligações abertas sem falhas, cerca de 14 KB por ligação, ~3 300 pedidos por segundo e 0 % de CPU com as ligações paradas. Com mensagens sempre a circular, ~16 900 mensagens de 200 B por segundo. Com o HAProxy e TLS: 8 000 ligações sem falhas, cerca de 40 KB por ligação. Desde a 0.9.45 cada app abre uma só ligação ao relay (antes eram três). Detalhes em [`docs/performance.md`](docs/performance.md).
 

@@ -127,8 +127,8 @@ está feito; este ficheiro mostra o que vem a seguir.
 - [x] **Mais contas por relay** (25/12/2026): com discos de 30 GB há lugar para cerca de 375 mil contas
   em cada relay, 750 mil nos dois. Para mais, aumenta-se o disco sem parar o relay.
 - [x] **Menos processador por mensagem** (25/12/2026): quem está ligado recebe as mensagens sem elas
-  passarem pelo disco, e os dois relays simulados aguentaram cerca de 42 000 pessoas ao mesmo tempo
-  (`docs/performance.md`).
+  passarem pelo disco, e os dois relays simulados aguentaram entre 36 000 e 43 000 pessoas ao
+  mesmo tempo, conforme a corrida (`docs/performance.md`).
 - [ ] **Mais pessoas ao mesmo tempo por relay:** o próprio relay a tratar do TLS, em vez do HAProxy, com
   os mesmos limites por IP.
 - [ ] **Grupos maiores:** os grupos atuais (até 10 pessoas) enviam uma cópia
