@@ -6,6 +6,12 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 26 de dezembro de 2026: teste de capacidade repetido com uma simulação melhor (só site e documentação)
+
+- **Documentação:** quantas pessoas aguentam ao mesmo tempo um servidor, dois em federação e um maior, com a
+  velocidade das máquinas da AWS mais bem imitada (`docs/performance.md`).
+- **Site:** o cartão dos testes passa de 43 000 para 46 000 pessoas em simultâneo, nas dez línguas.
+
 ### 26 de dezembro de 2026: quantas pessoas aguentam os relays, em intervalo (só site e documentação)
 
 - **Site e documentação:** o teste com dois relays foi repetido e o resultado varia de corrida para corrida.

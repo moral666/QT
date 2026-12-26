@@ -5,7 +5,32 @@ medido, como repetir a medição e o que ficou de fora.
 
 ---
 
+## 26 de dezembro de 2026: pessoas ao mesmo tempo, com o processador mais bem imitado
+
+O mesmo teste de 25 de dezembro (abaixo), com os relays na versão `0581159`. Mudou a forma de travar o
+processador do PC à velocidade de uma t3.small. O limite do Docker deixava-o parado aos bocados e baixava
+os resultados. Agora uma parte fixa de cada 2 ms fica ocupada em cada núcleo do servidor, e a velocidade é
+medida e acertada antes de cada corrida (margem de 5 %).
+
+| Servidores | Cada um | Pessoas ao mesmo tempo | Mensagens por segundo | O que chegou ao limite |
+|---|---|---|---|---|
+| 1 | 2 núcleos, 2 GB | 33 508 | 975 | a memória, com o processador a 90 % |
+| 2, em federação | 2 núcleos, 2 GB | **46 602** (23 301 em cada) | 1 304 | o processador, a 88 %: os áudios atrasam-se primeiro |
+| 1 | 4 núcleos, 8 GB | 55 443 | 1 400 | o processador |
+
+As mensagens por segundo contam textos, áudios, reações e recibos. Até estes números não houve falhas.
+Dois servidores aguentam 1,4 vezes o que aguenta um, porque metade das mensagens dá trabalho aos dois.
+
+É uma corrida de cada, e com o travão antigo o mesmo programa variou até 17 % entre corridas. Continua a
+ser uma simulação: sem rede real, sem telemóveis lentos e sem os créditos de processador das t3. O travão
+dos relays fica nas 15 000 ligações em cada um.
+
+---
+
 ## 25 de dezembro de 2026: quantas pessoas e quantas contas
+
+Os números de pessoas ao mesmo tempo desta secção foram medidos com um travão do processador que os
+baixava. Para isso valem os de 26 de dezembro, acima. Os das contas no disco mantêm-se.
 
 Testes num PC com contas de teste, sem tocar nos relays. Cada servidor simulado corre o que os relays
 correm (HAProxy com TLS, relay e Redis), com 2 núcleos travados à velocidade medida numa t3.small,
