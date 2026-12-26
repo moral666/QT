@@ -100,7 +100,7 @@ no mesmo grupo.
 | `RELAY_DB_KEY_FILE` | a que o systemd entrega | Ficheiro da chave, para correr sem systemd |
 | `RELAY_QUEUE_MAX_TOTAL_MB` | 1024 | Todas as filas juntas; acima disto, "fila do destinatário cheia" |
 | `RELAY_DB_MIN_FREE_MB` | 2048 | Com menos espaço livre do que isto, o relay não aceita contas novas; quem já tem conta continua |
-| `RELAY_DB_GROUP_MS` | 15 | Com mais de 100 escritas por segundo, quanto se espera para juntar mais no mesmo grupo (até 100). Poupa processador; é o que uma mensagem pode demorar a mais. Com pouco movimento espera-se 2 ms |
+| `RELAY_DB_GROUP_MS` | 25 | Com mais de 100 escritas por segundo, quanto se espera para juntar mais no mesmo grupo (até 100). Poupa processador; é o que uma mensagem pode demorar a mais. Com pouco movimento espera-se 2 ms |
 | `RELAY_DIRECT_MS` | 400 | Com mais de 100 mensagens por segundo, quem está ligado recebe-as sem passarem pelo disco; é quanto se espera pela confirmação antes de gravar (até 1000). 0 grava sempre |
 
 ### A chave

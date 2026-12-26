@@ -634,7 +634,7 @@ impl BaseConfig {
             chave,
             max_filas_bytes: 1024 * 1024 * 1024,
             min_livre_bytes: 2 * 1024 * 1024 * 1024,
-            espera_do_grupo: Duration::from_millis(15),
+            espera_do_grupo: Duration::from_millis(25),
             direta: Duration::from_millis(400),
             direta_desde: MUITOS_PEDIDOS,
         }

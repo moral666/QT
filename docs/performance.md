@@ -34,6 +34,7 @@ atrasam-se, primeiro os áudios. O travão de 15 000 ligações por relay fica a
 - **Consultas:** preparam-se uma só vez.
 - **Filas vazias:** o relay sabe de memória que filas estão vazias, e na dúvida lê o disco.
 - **Gravações:** com mais de 100 escritas por segundo, o grupo junta as que chegam em 15 ms, em vez de 2.
+  Desde 26/12/2026 são 25 ms (ver abaixo).
 - **Entrega direta:** com mais de 100 mensagens por segundo, quem está ligado e sem nada à espera recebe
   a mensagem sem ela ir ao disco. Se não a confirmar em 0,4 segundos, é gravada. O relay só responde
   "aceite" com a mensagem confirmada ou gravada.
@@ -43,6 +44,11 @@ Processador do relay, do HAProxy e do Redis juntos, em percentagem de um núcleo
 ligadas (outra máquina, só serve para comparar; entre medições iguais varia cerca de 5 %): 43 % antes,
 24 % com as três primeiras mudanças. A entrega direta, medida noutra altura e com menos carga, baixou
 de 20,7 % para 17,3 %.
+
+**De 15 para 25 ms (26/12/2026):** com 4 000 pessoas ligadas, uma mensagem de cada uma a cada 10
+segundos e três medições alternadas de cada valor, o relay e o HAProxy passaram de 50,5 % para 46,9 %
+de um núcleo. Em troca, 95 % dos textos chegam em 23 ms em vez de 16. Medido sem os 3 ms por gravação. Os
+números de pessoas ao mesmo tempo, acima, são de antes desta mudança.
 
 ### Contas no disco
 
