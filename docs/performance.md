@@ -34,7 +34,6 @@ atrasam-se, primeiro os áudios. O travão de 15 000 ligações por relay fica a
 - **Consultas:** preparam-se uma só vez.
 - **Filas vazias:** o relay sabe de memória que filas estão vazias, e na dúvida lê o disco.
 - **Gravações:** com mais de 100 escritas por segundo, o grupo junta as que chegam em 15 ms, em vez de 2.
-  Desde 26/12/2026 são 25 ms (ver abaixo).
 - **Entrega direta:** com mais de 100 mensagens por segundo, quem está ligado e sem nada à espera recebe
   a mensagem sem ela ir ao disco. Se não a confirmar em 0,4 segundos, é gravada. O relay só responde
   "aceite" com a mensagem confirmada ou gravada.
@@ -45,10 +44,18 @@ ligadas (outra máquina, só serve para comparar; entre medições iguais varia 
 24 % com as três primeiras mudanças. A entrega direta, medida noutra altura e com menos carga, baixou
 de 20,7 % para 17,3 %.
 
-**De 15 para 25 ms (26/12/2026):** com 4 000 pessoas ligadas, uma mensagem de cada uma a cada 10
-segundos e três medições alternadas de cada valor, o relay e o HAProxy passaram de 50,5 % para 46,9 %
-de um núcleo. Em troca, 95 % dos textos chegam em 23 ms em vez de 16. Medido sem os 3 ms por gravação. Os
-números de pessoas ao mesmo tempo, acima, são de antes desta mudança.
+**Porque são 15 ms e não 25 (26/12/2026):** com um só relay e 4 000 pessoas ligadas, juntar durante 25 ms
+baixava o relay e o HAProxy de 50,5 % para 46,9 % de um núcleo. Com dois relays em federação, em quatro
+corridas seguidas (15, 25, 25 e 15 ms) do teste de cima, não se viu diferença, e ficou nos 15:
+
+| Espera | Pessoas ao mesmo tempo | Processador, entre 10 000 e 30 000 pessoas |
+|---|---|---|
+| 15 ms | 42 994 e 35 792 | 79,6 % e 78,3 % |
+| 25 ms | 42 995 e 42 406 | 78,6 % e 77,6 % |
+
+O próprio teste varia: o mesmo programa, com os mesmos 15 ms, aguentou 42 994 pessoas numa corrida e 35 792
+noutra. Uma corrida anterior, com 25 ms, ficou nas 36 996. Os números da primeira tabela são de uma só
+corrida cada.
 
 ### Contas no disco
 

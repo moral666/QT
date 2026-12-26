@@ -6,12 +6,6 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
-### 26 de dezembro de 2026: relays a juntar mais mensagens em cada gravação (sem mudanças nas apps)
-
-- **Relays (gravações):** com muito movimento, o relay espera até 25 ms para juntar mensagens na mesma
-  gravação, em vez de 15 (`RELAY_DB_GROUP_MS`). Gasta menos 7 % de processador, e 95 % dos textos
-  demoram mais 7 ms (`docs/performance.md`). Com pouco movimento continua nos 2 ms.
-
 ### 25 de dezembro de 2026: testes de carga a funcionar com as contas no disco (sem mudanças nas apps nem nos relays)
 
 - **Teste prolongado (`soak`):** cria a chave das contas do relay de teste, sem a qual ele não arrancava, e
