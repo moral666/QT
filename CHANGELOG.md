@@ -6,6 +6,15 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 26 de dezembro de 2026: testes com um, dois e quatro relays (só documentação)
+
+- **Documentação:** na simulação, quatro relays pequenos em federação aguentaram 89 637 pessoas ao mesmo tempo, e
+  uma máquina só com o dobro dos núcleos de cada um aguentou 55 443. Para crescer, juntam-se relays pequenos
+  (`docs/performance.md`).
+- **Documentação:** a versão de antes das correções de 25 de dezembro foi medida da mesma maneira, com dois
+  relays: 28 601 pessoas, contra 46 602 agora.
+- **Documentação:** o que gasta mais em cada servidor, e o efeito da cópia das contas com muita gente ligada.
+
 ### 26 de dezembro de 2026: teste de capacidade repetido com uma simulação melhor (só site e documentação)
 
 - **Documentação:** quantas pessoas aguentam ao mesmo tempo um servidor, dois em federação e um maior, com a

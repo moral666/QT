@@ -16,10 +16,60 @@ medida e acertada antes de cada corrida (margem de 5 %).
 |---|---|---|---|---|
 | 1 | 2 núcleos, 2 GB | 33 508 | 975 | a memória, com o processador a 90 % |
 | 2, em federação | 2 núcleos, 2 GB | **46 602** (23 301 em cada) | 1 304 | o processador, a 88 %: os áudios atrasam-se primeiro |
-| 1 | 4 núcleos, 8 GB | 55 443 | 1 400 | o processador |
+| 1 | 4 núcleos, 8 GB | 55 443 | 1 400 | o processador; a memória ficou em 2,6 GB |
 
 As mensagens por segundo contam textos, áudios, reações e recibos. Até estes números não houve falhas.
-Dois servidores aguentam 1,4 vezes o que aguenta um, porque metade das mensagens dá trabalho aos dois.
+Nestas corridas, dois servidores aguentaram 1,4 vezes o que aguentou um, porque metade das mensagens dá
+trabalho aos dois.
+
+### Antes e depois das correções de 25 de dezembro
+
+O mesmo teste, com os mesmos dois servidores em federação:
+
+| Versão | Pessoas ao mesmo tempo | Mensagens por segundo |
+|---|---|---|
+| `f50ffb1`, contas no disco, antes das correções | 28 601 | 798 |
+| `0581159`, com as correções | **46 602** | 1 304 |
+
+São mais 63 %. Na versão antiga as mensagens foram-se atrasando a partir das 28 601 pessoas, até 14 segundos
+às 35 801, sem falhas nem quedas. Aí o teste foi parado à mão.
+
+### Um, dois e quatro servidores, medidos da mesma maneira
+
+Para caberem quatro servidores no mesmo PC, cada um passou a usar os dois lados de um só núcleo
+(hyper-threading), com a velocidade acertada 12 % abaixo da dos testes de cima.
+
+| Servidores de 2 núcleos e 2 GB | Pessoas ao mesmo tempo | Em cada | Mensagens por segundo | Processador |
+|---|---|---|---|---|
+| 1 | 28 847 | 28 847 | 854 | 100 % |
+| 2, em federação | 55 575 | 27 787 | 1 483 | 98 % |
+| 4, em federação | **89 637** | 22 409 | 2 479 | 93 % |
+
+O teste com quatro foi feito duas vezes a esta velocidade: 88 398 e 89 637. Sem os 12 % a menos deu 111 062.
+Com quatro, três em cada quatro mensagens passam de um servidor para outro, e cada um aguenta menos.
+
+As duas maneiras de medir não dão o mesmo: com dois servidores, uma deu 46 602 e a outra 55 575. O site usa a
+mais baixa.
+
+### O que os dados mostram
+
+- **A cópia das contas calha a meio do teste.** Cinco minutos depois de arrancar, o relay verifica os ficheiros
+  e faz a cópia do `contas.db`. Durante cerca de 40 segundos gasta mais do dobro do processador, e os áudios
+  passam de 40 para 800 ms ou mais. As 46 602, as 88 398 e as 89 637 pessoas foram atingidas durante essa
+  cópia, por isso o limite sem ela pode ser maior. Nos relays a cópia corre às 03:00, com muito poucas contas.
+  Com centenas de milhares vai pesar, e convém fazê-la mais devagar.
+- **O HAProxy gasta cerca de metade do processador** de cada servidor, e mais memória do que o relay: 478 MB contra 353,
+  com 25 000 pessoas. Tratar do TLS no próprio relay é onde há mais a ganhar.
+- **Entre servidores:** 95 % dos áudios chegam em 132 ms quando vão para outro servidor e em 62 ms dentro do
+  mesmo, com 55 000 pessoas em dois.
+
+### Como crescer
+
+Juntam-se relays pequenos, em vez de trocar por um maior: juntam-se aos poucos, sem trocar de máquina, e se um
+parar, as contas dos outros continuam a funcionar. Mais memória só ajuda um servidor sozinho, e pouco, porque o
+processador já estava a 90 %.
+
+### O que estes números não garantem
 
 É uma corrida de cada, e com o travão antigo o mesmo programa variou até 17 % entre corridas. Continua a
 ser uma simulação: sem rede real, sem telemóveis lentos e sem os créditos de processador das t3. O travão

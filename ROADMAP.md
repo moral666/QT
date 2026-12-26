@@ -129,6 +129,10 @@ está feito; este ficheiro mostra o que vem a seguir.
 - [x] **Menos processador por mensagem** (25/12/2026): quem está ligado recebe as mensagens sem elas
   passarem pelo disco, e os dois relays simulados aguentaram 46 602 pessoas ao mesmo
   tempo (`docs/performance.md`).
+- [ ] **Mais relays quando for preciso:** na simulação, quatro relays pequenos em federação aguentaram 89 637
+  pessoas ao mesmo tempo (`docs/performance.md`).
+- [ ] **Cópia das contas mais leve:** com muitas contas, a cópia diária do `contas.db` atrasa as mensagens
+  enquanto corre. Passa a ser feita mais devagar.
 - [ ] **Mais pessoas ao mesmo tempo por relay:** o próprio relay a tratar do TLS, em vez do HAProxy, com
   os mesmos limites por IP.
 - [ ] **Grupos maiores:** os grupos atuais (até 10 pessoas) enviam uma cópia
