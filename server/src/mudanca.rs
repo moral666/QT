@@ -126,6 +126,12 @@ fn ver_base(dir: &Path, chave: &Chave) -> Result<Option<String>, String> {
     let ver = |caminho: &Path, nome: &str, versao: i64| {
         let c = base::ligar(caminho, chave, 1024)?;
         contas::conferir_versao(&c, nome, versao)?;
+        if nome == CONTAS {
+            // Sem isto o relay trabalha na mesma, so mais devagar: nao e razao para nao arrancar.
+            if let Err(e) = contas::acertar_indice(&c) {
+                eprintln!("AVISO: o indice dos tokens ficou por trocar ({e})");
+            }
+        }
         Ok(contas::info::<String>(&c, ESTADO)?)
     };
     let estado = ver(&contas, CONTAS, contas::VERSAO).map_err(|e| nao_abre(&contas, e))?;

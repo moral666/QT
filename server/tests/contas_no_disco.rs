@@ -469,6 +469,39 @@ async fn com_a_chave_ou_os_ficheiros_errados_nao_arranca_nem_comeca_outra_base()
     assert_eq!(corpos(&s, &id(1)).await, [vec![1]]);
 }
 
+/// Uma base da versao anterior, e uma copia diaria dela, abrem com tudo o que tinham e ficam com o
+/// indice dos tokens de agora.
+#[tokio::test]
+async fn a_base_da_versao_anterior_fica_com_o_indice_novo() {
+    const INDICES: &str = "SELECT group_concat(name) FROM sqlite_schema WHERE type = 'index' AND name LIKE 'conta\\_%' ESCAPE '\\'";
+    let pasta = Pasta::nova("indice");
+    let s = abrir("indice", cfg(&pasta.dados())).await.unwrap();
+    for n in 1..=3 {
+        s.register_bundle(id(n), vec![n]).await.unwrap();
+        s.set_push_token(&id(n), Some(&format!("token-{n}"))).await.unwrap();
+    }
+    s.sql_de_teste(false, "DROP INDEX conta_do_token").await.unwrap();
+    s.sql_de_teste(false, "CREATE INDEX conta_token ON conta (substr(token, -24)) WHERE token IS NOT NULL").await.unwrap();
+    s.copiar_contas().await.unwrap();
+    drop(s);
+    for vez in ["a base", "a copia diaria", "outra vez"] {
+        if vez == "a copia diaria" {
+            repor_copia(&pasta.dados(), &Chave::nova(CHAVE)).unwrap();
+        }
+        let s = abrir("indice", cfg(&pasta.dados())).await.unwrap();
+        assert_eq!(s.sql_de_teste(false, INDICES).await.unwrap()[0][0], Value::Text("conta_do_token".into()), "{vez}");
+        for n in 1..=3 {
+            assert_eq!(s.get_push_token(&id(n)).await.unwrap(), Some(format!("token-{n}")), "{vez}");
+        }
+        // O telemovel da conta 1 passa para a 2: so ela fica com o token.
+        s.set_push_token(&id(2), Some("token-1")).await.unwrap();
+        assert_eq!(s.get_push_token(&id(1)).await.unwrap(), None, "{vez}");
+        s.set_push_token(&id(1), Some("token-1")).await.unwrap();
+        s.set_push_token(&id(2), Some("token-2")).await.unwrap();
+        drop(s);
+    }
+}
+
 #[tokio::test]
 async fn uma_pagina_estragada_da_erro_e_ve_se_na_verificacao() {
     let pasta = Pasta::nova("pagina");

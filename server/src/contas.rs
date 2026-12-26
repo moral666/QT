@@ -33,8 +33,8 @@ CREATE TABLE conta (
     copia_em INTEGER, copia_em_ate INTEGER,
     envio TEXT, envio_ate INTEGER
 );
--- De quem e um token de notificacoes (o fim chega para o encontrar).
-CREATE INDEX conta_token ON conta (substr(token, -24)) WHERE token IS NOT NULL;
+-- De quem e um token de notificacoes.
+CREATE INDEX conta_do_token ON conta (token) WHERE token IS NOT NULL;
 CREATE TABLE bundle (conta INTEGER PRIMARY KEY REFERENCES conta (n) ON DELETE CASCADE, dados BLOB NOT NULL);
 -- As one-time prekeys, umas a seguir as outras (36 bytes cada). Saem do inicio.
 CREATE TABLE prekeys (conta INTEGER PRIMARY KEY REFERENCES conta (n) ON DELETE CASCADE, lote BLOB NOT NULL);
@@ -318,11 +318,25 @@ pub(crate) fn existe(c: &Connection, id: &Id, agora: i64) -> rusqlite::Result<bo
 /// Guarda o token de notificacoes. Um telemovel so acorda por uma conta: se outra tinha este
 /// token, deixa de o ter.
 pub(crate) fn guardar_token(c: &Connection, id: &Id, token: &str, ate: i64) -> rusqlite::Result<()> {
-    c.prepare_cached(
-        "UPDATE conta SET token = NULL, token_ate = NULL WHERE substr(token, -24) = substr(?1, -24) AND token = ?1 AND id <> ?2",
-    )?
-    .execute(params![token, id])?;
+    c.prepare_cached(TIRAR_TOKEN_DE_OUTRAS)?.execute(params![token, id])?;
     guardar(c, id, Dado::Token, token, ate)
+}
+
+const TIRAR_TOKEN_DE_OUTRAS: &str = "UPDATE conta SET token = NULL, token_ate = NULL WHERE token = ?1 AND id <> ?2";
+
+/// Uma base criada antes de 26/12/2026 tem o indice dos tokens com outra forma: troca-o. Os dados
+/// e a versao do ficheiro ficam iguais, por isso o relay anterior continua a abri-lo.
+pub(crate) fn acertar_indice(c: &Connection) -> rusqlite::Result<()> {
+    let antigo: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'conta_token')", [], |r| r.get(0))?;
+    if antigo {
+        let t = c.unchecked_transaction()?;
+        t.execute_batch(
+            "DROP INDEX conta_token;
+             CREATE INDEX IF NOT EXISTS conta_do_token ON conta (token) WHERE token IS NOT NULL;",
+        )?;
+        t.commit()?;
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------ banidas, premium e listas
@@ -512,4 +526,41 @@ pub(crate) fn conferir_versao(c: &Connection, nome: &str, versao: i64) -> Result
         return Err(StoreError::Base(format!("{nome} e de outra versao do relay ({v}; esta conhece a {versao})")));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::StatementStatus;
+
+    const ANTIGO: &str = "DROP INDEX conta_do_token; CREATE INDEX conta_token ON conta (substr(token, -24)) WHERE token IS NOT NULL;";
+
+    /// Procurar de quem e um token custa o mesmo com poucas ou com muitas contas, tambem numa base
+    /// que veio da versao anterior.
+    #[test]
+    fn o_token_de_outra_conta_encontra_se_pelo_indice() {
+        for antiga in [false, true] {
+            let c = Connection::open_in_memory().unwrap();
+            c.execute_batch(ESQUEMA).unwrap();
+            if antiga {
+                c.execute_batch(ANTIGO).unwrap();
+            }
+            let conta = |n: u32| Id::Texto(format!("conta-{n}"));
+            let token = |n: u32| format!("{n:08}-token-de-teste-de-um-telemovel");
+            for n in 0..2000 {
+                guardar(&c, &conta(n), Dado::Token, token(n), 100).unwrap();
+            }
+            acertar_indice(&c).unwrap();
+            acertar_indice(&c).unwrap();
+
+            // O token da conta 7 passa para a 2000, e mais nenhuma o perde.
+            guardar_token(&c, &conta(2000), &token(7), 100).unwrap();
+            let passos = c.prepare_cached(TIRAR_TOKEN_DE_OUTRAS).unwrap().get_status(StatementStatus::VmStep);
+            assert!(passos < 500, "{passos} passos (antiga: {antiga})");
+            assert_eq!(ver::<String>(&c, &conta(7), Dado::Token, 1).unwrap(), None);
+            assert_eq!(ver::<String>(&c, &conta(2000), Dado::Token, 1).unwrap(), Some(token(7)));
+            let com_token: i64 = c.query_row("SELECT count(*) FROM conta WHERE token IS NOT NULL", [], |r| r.get(0)).unwrap();
+            assert_eq!(com_token, 2000);
+        }
+    }
 }
