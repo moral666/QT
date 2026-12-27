@@ -6,6 +6,13 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 27 de dezembro de 2026: o Google deixa de ver cópias das páginas (só site)
+
+- **Site:** `www.sealerapp.com` passa para `sealerapp.com`, em vez de mostrar o mesmo site em dois endereços.
+- **Site:** o endereço oficial de cada página e língua vem já no HTML, sem depender do JavaScript. O do inglês
+  passa a ser o endereço sem `?lang=`, porque os dois mostravam a mesma página aos motores de pesquisa.
+- **Site:** o sitemap passa a ter as dez línguas de cada página.
+
 ### 26 de dezembro de 2026: testes com um, dois e quatro relays (só documentação)
 
 - **Documentação:** na simulação, quatro relays pequenos em federação aguentaram 89 637 pessoas ao mesmo tempo, e

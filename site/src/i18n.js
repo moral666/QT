@@ -19,7 +19,8 @@
  * (email para privacidade@sealerapp.com, com a língua e a página no assunto).
  */
 
-const SUPPORTED = ['pt', 'en', 'fr', 'es', 'de', 'it', 'ja', 'zh', 'hi', 'ar'];
+import { SUPPORTED, officialUrl } from './enderecos.js';
+
 const HTML_LANG = { pt: 'pt-PT', en: 'en', fr: 'fr', es: 'es', de: 'de', it: 'it', ja: 'ja', zh: 'zh-Hans', hi: 'hi', ar: 'ar' };
 /** Línguas escritas da direita para a esquerda. */
 const RTL = new Set(['ar']);
@@ -177,17 +178,15 @@ export function translatePage() {
 }
 
 /**
- * Endereço oficial desta versão da página, para os motores de pesquisa: o mesmo caminho, só com o
- * `?lang=` escolhido (sem ele, a página sem língua, que é a versão x-default). As alternativas de
- * cada língua (hreflang) estão no <head> de cada página.
+ * Endereço oficial desta versão da página (canonical). Quem o põe é o Worker, já no HTML
+ * (worker/index.js); aqui só se acrescenta se faltar (npm run dev ou outro alojamento).
  */
 function setCanonical() {
   try {
-    const url = new URL(location.pathname.replace(/\.html$/, '').replace(/\/index$/, '/'), 'https://sealerapp.com');
-    if (chosen) url.searchParams.set('lang', chosen);
+    if (document.querySelector('link[rel="canonical"]')) return;
     const link = document.createElement('link');
     link.rel = 'canonical';
-    link.href = url.href;
+    link.href = officialUrl(location.pathname, chosen);
     document.head.append(link);
   } catch {
     // Sem canonical, a página funciona na mesma.

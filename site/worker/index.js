@@ -2,7 +2,12 @@
  * Worker "sealer" da Cloudflare.
  *
  * Quase tudo são ficheiros estáticos (pasta dist/), servidos pela Cloudflare sem passar
- * por aqui. Só os pedidos a /api/* correm este código (ver run_worker_first em wrangler.jsonc).
+ * por aqui. Só as páginas e os pedidos a /api/* correm este código (ver run_worker_first em
+ * wrangler.jsonc).
+ *
+ * Páginas
+ *   Para o Google não ver cópias: www.sealerapp.com passa para sealerapp.com, e cada página sai
+ *   já com o seu endereço oficial (canonical) no HTML, conforme o ?lang= (ver src/enderecos.js).
  *
  * GET /api/estado
  *   Diz se o serviço da SEALER na AWS (o relay) está a funcionar. O worker tenta abrir uma
@@ -47,6 +52,7 @@
  */
 
 import { connect } from 'cloudflare:sockets';
+import { SITE, officialUrl } from '../src/enderecos.js';
 
 const CACHE_SECONDS = 30;
 /** Tentativas do ping (fica a menor) e espera máxima de cada uma. */
@@ -67,9 +73,25 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === '/api/estado') return estado(request, env, ctx);
     if (url.pathname.startsWith('/api/')) return json({ erro: 'não encontrado' }, 404, 'no-store');
-    return env.ASSETS.fetch(request);
+    if (url.hostname === 'www.sealerapp.com') {
+      return Response.redirect(SITE + url.pathname + url.search, 301);
+    }
+    return page(url, await env.ASSETS.fetch(request));
   },
 };
+
+/** Acrescenta o canonical ao <head> da página. O que não for uma página HTML passa sem mudar. */
+function page(url, response) {
+  if (response.status !== 200 || !response.headers.get('content-type')?.startsWith('text/html')) return response;
+  const href = officialUrl(url.pathname, url.searchParams.get('lang')).replaceAll('&', '&amp;').replaceAll('"', '&quot;');
+  return new HTMLRewriter()
+    .on('head', {
+      element(head) {
+        head.append(`<link rel="canonical" href="${href}" />`, { html: true });
+      },
+    })
+    .transform(response);
+}
 
 async function estado(request, env, ctx) {
   if (request.method !== 'GET' && request.method !== 'HEAD') {

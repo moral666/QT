@@ -1,8 +1,9 @@
 import { execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { defineConfig } from 'vite';
+import { SUPPORTED, officialUrl } from './src/enderecos.js';
 
 /**
  * Política de segurança de conteúdo (CSP) da página.
@@ -107,10 +108,25 @@ function publishedVersion() {
   };
 }
 
+/** dist/sitemap.xml: cada página de public/sitemap.xml passa a ter uma linha por língua. */
+function sitemapLanguages() {
+  return {
+    name: 'sealer-sitemap',
+    apply: 'build',
+    writeBundle(options) {
+      const file = join(options.dir, 'sitemap.xml');
+      const xml = readFileSync(file, 'utf8').replace(/^.*<loc>(.*?)<\/loc>.*$/gm, (line, loc) =>
+        SUPPORTED.map((l) => line.replace(loc, officialUrl(new URL(loc).pathname, l))).join('\n'),
+      );
+      writeFileSync(file, xml);
+    },
+  };
+}
+
 export default defineConfig({
   // Caminhos relativos: a pasta dist/ funciona na raiz do domínio ou numa subpasta.
   base: './',
-  plugins: [contentSecurityPolicy(), publishedVersion()],
+  plugins: [contentSecurityPolicy(), publishedVersion(), sitemapLanguages()],
   build: {
     target: 'es2020',
     // Nada embutido como data: URI, para a CSP poder ficar em img-src 'self'.

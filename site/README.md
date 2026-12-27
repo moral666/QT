@@ -61,12 +61,13 @@ funcionalidades.html        Tudo o que a app faz, em cartões por secção (sem 
 bastidores.html             "Nos bastidores": o Robot, o apoio técnico da equipa (vídeo public/robot.mp4, print public/robot-painel.jpg; src/bastidores.css; chaves bast.*)
 vite.config.js              Compilação, política de segurança de conteúdo (CSP) e dist/_headers
 wrangler.jsonc              Publicação na Cloudflare (Worker sealer, os dois domínios e o endereço do relay)
-worker/index.js             Código do Worker: só /api/estado (estado do relay na AWS); o resto é estático
+worker/index.js             Código do Worker: /api/estado (estado do relay na AWS), canonical das páginas e www para sealerapp.com
 public/
   favicon-32.png, favicon-192.png, apple-touch-icon.png
   og-image.jpg              Pré-visualização para redes sociais (1200 x 630)
-  robots.txt, sitemap.xml   Para os motores de busca (acrescentar ao sitemap as páginas novas)
+  robots.txt, sitemap.xml   Para os motores de busca (acrescentar ao sitemap as páginas novas; a compilação junta as línguas)
 src/
+  enderecos.js              Endereço oficial de cada página e língua, para os motores de busca
   main.js                   Arranque: modos da página e, se compensar, o logótipo 3D
   layout.js                 Modos: grelha (início e explorar) e lista
   status.js                 Marcador de estado do serviço (ao lado do nome, na barra de topo)
@@ -152,7 +153,7 @@ Depois de editar: `npm run build` e `python3 tests/run_tests.py`.
 
 ## 5. Publicar
 
-O site está na Cloudflare, num Worker chamado `sealer` que só tem ficheiros estáticos, com os domínios `sealerapp.com` e `www.sealerapp.com`. O domínio está registado na dominios.pt e usa os nameservers da Cloudflare. A configuração está em `wrangler.jsonc`.
+O site está na Cloudflare, num Worker chamado `sealer`, quase todo de ficheiros estáticos, com os domínios `sealerapp.com` e `www.sealerapp.com` (o segundo passa para o primeiro). O domínio está registado na dominios.pt e usa os nameservers da Cloudflare. A configuração está em `wrangler.jsonc`.
 
 **Publicar uma versão nova**, dentro desta pasta:
 
@@ -171,6 +172,8 @@ Em `wrangler.jsonc`, `workers_dev: false`: o site só existe em sealerapp.com, s
 **`versao.json`.** A compilação escreve `dist/versao.json` com o commit publicado (`WORKERS_CI_COMMIT_SHA` na Cloudflare, `git rev-parse HEAD` no PC). Abrir `https://sealerapp.com/versao.json` mostra se um push já está no ar.
 
 **`estado.json` do site.** Fica só com `{"versao": 1}`. As apps 0.9.37 a 0.9.52 ainda o pedem (sem resposta útil, continuam a funcionar); as apps 0.9.53 já não o usam. Não confundir com o `estado.json` do relay (`https://<relay>/estado.json`), que é o do marcador de estado.
+
+**Motores de busca.** O endereço oficial (canonical) de cada página é posto pelo Worker, já no HTML, conforme o `?lang=`. O do inglês é o endereço sem `?lang=`, porque é assim que o Google o vê. As regras estão em `src/enderecos.js`. Uma página nova entra em `run_worker_first` (`wrangler.jsonc`), em `public/sitemap.xml` e em `vite.config.js`.
 
 **Noutro alojamento.** Envie o conteúdo de `dist/` para qualquer alojamento de sites estáticos.
 
