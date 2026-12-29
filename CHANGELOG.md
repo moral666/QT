@@ -6,6 +6,11 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 29 de dezembro de 2026: servidores ARM na simulação (só documentação)
+
+- **Desempenho:** o teste de pessoas ao mesmo tempo repetido como se os relays fossem máquinas ARM, com a velocidade
+  suposta e não medida: 60 392 pessoas com dois e 110 066 com quatro (`docs/performance.md`). Os relays não mudam.
+
 ### 29 de dezembro de 2026: documentação em inglês (só documentação)
 
 - **Em inglês:** modelo de ameaças, limitações conhecidas e política de segurança, com ligação a partir das versões

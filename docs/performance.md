@@ -5,6 +5,40 @@ medido, como repetir a medição e o que ficou de fora.
 
 ---
 
+## 29 de dezembro de 2026: e se os servidores fossem ARM
+
+O último teste de 26 de dezembro (abaixo), com os mesmos relays na versão `0581159`, para saber o que mudava ao
+trocar as t3.small por t4g.small, que têm processador ARM e os mesmos 2 núcleos e 2 GB.
+
+**A velocidade do ARM é uma suposição, não foi medida.** O PC do teste não é ARM: cada servidor foi imitado como uma
+t3.small com mais 35 % de processador. O valor vem de números publicados: a AWS anuncia
+[40 % a mais no pico](https://aws.amazon.com/ec2/instance-types/t4/), e a Arm mediu
+[até 35 % a mais no Redis](https://developer.arm.com/community/arm-community-blogs/b/servers-and-cloud-computing-blog/posts/redis-on-aws-graviton2),
+noutras máquinas com o mesmo processador. Os relays continuam em t3.small.
+
+| Servidores, em federação | Pessoas ao mesmo tempo | Em cada | Mensagens por segundo | Processador no limite | Sem memória às |
+|---|---|---|---|---|---|
+| 2 × t3.small (26/12) | 55 575 | 27 787 | 1 483 | 98 % | 57 907 |
+| 2 × t4g.small | **60 392** | 30 196 | 1 761 | 99 % | 64 600 |
+| 4 × t3.small (26/12) | 89 637 | 22 409 | 2 479 | 93 % | 100 442 |
+| 4 × t4g.small | **110 066** | 27 516 | 3 252 | 80 % | 117 034 |
+
+Até aos números da segunda coluna não houve falhas nem quedas.
+
+- **Com dois servidores são mais 9 %,** menos do que o teste já variou entre corridas iguais (até 17 %). Mais processador
+  serve de pouco quando a memória é a mesma: com 2 GB, acaba perto das 32 000 pessoas por servidor.
+- **Com quatro são mais 23 %.** Três em cada quatro mensagens passam de um servidor para outro e gastam mais processador,
+  que é o que aqui se aumentou. Parte da diferença vem da cópia das contas: em 26 de dezembro o teste parou a meio dela,
+  e desta vez houve folga para a acabar.
+- **Com as mesmas pessoas, sobra mais processador:** com 50 000 em dois servidores vai a 67 % em vez de 80 %, e com
+  80 000 em quatro vai a 61 % em vez de 80 %.
+
+É uma corrida de cada. Houve outra com dois servidores, que deu 64 647, e não conta: outro programa ocupava o PC e
+desacertou a velocidade. Falta medir uma t4g.small a sério, e vale tudo o que está em "O que estes números não
+garantem", abaixo.
+
+---
+
 ## 26 de dezembro de 2026: pessoas ao mesmo tempo, com o processador mais bem imitado
 
 O mesmo teste de 25 de dezembro (abaixo), com os relays na versão `0581159`. Mudou a forma de travar o
