@@ -44,6 +44,10 @@ pub struct Programa {
     pub pasta: Pasta,
     pub redis: String,
     pub porta: u16,
+    /// O programa a correr (por omissao, o deste projeto).
+    pub exe: PathBuf,
+    /// Variaveis de ambiente a mais.
+    pub env: Vec<(&'static str, String)>,
 }
 
 impl Programa {
@@ -52,7 +56,7 @@ impl Programa {
         let pasta = Pasta::nova(nome);
         std::fs::write(pasta.0.join("chave"), CHAVE).unwrap();
         let porta = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        Self { pasta, redis: format!("redis://127.0.0.1:6379/{db}"), porta }
+        Self { pasta, redis: format!("redis://127.0.0.1:6379/{db}"), porta, exe: env!("CARGO_BIN_EXE_relay_server").into(), env: Vec::new() }
     }
 
     pub fn registo(&self) -> PathBuf {
@@ -62,7 +66,7 @@ impl Programa {
     fn comando(&self, args: &[&str], morre: Option<&str>) -> Command {
         let p = |n: &str| self.pasta.0.join(n);
         let registo = std::fs::OpenOptions::new().create(true).append(true).open(self.registo()).unwrap();
-        let mut c = Command::new(env!("CARGO_BIN_EXE_relay_server"));
+        let mut c = Command::new(&self.exe);
         c.args(args).env_clear();
         c.env("RELAY_BIND_ADDR", format!("127.0.0.1:{}", self.porta)).env("REDIS_URL", &self.redis);
         c.env("NOISE_KEY_PATH", p("noise.bin")).env("RELAY_DB_KEY_FILE", p("chave")).env("RELAY_DB_DIR", self.pasta.dados());
@@ -71,6 +75,7 @@ impl Programa {
         for limite in ["RELAY_NEW_ACCOUNTS_PER_MIN", "RELAY_SEND_PER_MIN_NEW", "RELAY_SEND_DAILY_MB_NEW", "RELAY_SEND_DAILY_MB"] {
             c.env(limite, "0");
         }
+        c.envs(self.env.iter().map(|(n, v)| (n, v)));
         if let Some(ponto) = morre {
             c.env("QT_TESTE_MORRE", ponto);
         }

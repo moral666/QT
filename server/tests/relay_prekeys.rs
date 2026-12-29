@@ -22,7 +22,7 @@ async fn client(relay: &TestRelay, s: &SigningKeyPair) -> RelayClient {
 }
 
 fn register(s: &SigningKeyPair, pow: Option<u64>, keys: Option<Vec<Vec<u8>>>) -> ClientMessage {
-    ClientMessage::RegisterPreKeyBundle { user_id: uid(s), bundle_bytes: valid_bundle(s, 1), pow, pow_light: None, one_time_pre_keys: keys }
+    ClientMessage::RegisterPreKeyBundle { user_id: uid(s), bundle_bytes: valid_bundle(s, 1), pow, pow_light: None, pow_max: None, one_time_pre_keys: keys }
 }
 
 fn otpk(id: u32) -> Vec<u8> {
@@ -126,6 +126,7 @@ async fn telemovel_novo_sem_lote_nao_deixa_chaves_do_antigo() {
         bundle_bytes,
         pow,
         pow_light: None,
+        pow_max: None,
         one_time_pre_keys: keys,
     };
     let mut b = client(&relay, &bob).await;

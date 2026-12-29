@@ -258,8 +258,13 @@ async fn relay(store: Arc<Store>, cfg: ServerConfig) -> String {
     url
 }
 
+/// `pow_max`: so as apps a partir da 1.3.0.
 fn registar(s: &SigningKeyPair) -> ClientMessage {
-    ClientMessage::RegisterPreKeyBundle { user_id: uid(s), bundle_bytes: valid_bundle(s, 1), pow: None, pow_light: None, one_time_pre_keys: None }
+    registar_com(s, None)
+}
+
+fn registar_com(s: &SigningKeyPair, pow_max: Option<u32>) -> ClientMessage {
+    ClientMessage::RegisterPreKeyBundle { user_id: uid(s), bundle_bytes: valid_bundle(s, 1), pow: None, pow_light: None, pow_max, one_time_pre_keys: None }
 }
 
 #[tokio::test]
@@ -272,8 +277,11 @@ async fn sem_espaco_no_disco_nao_ha_contas_novas_e_as_que_existem_continuam() {
     store.register_bundle(uid(&ana), valid_bundle(&ana, 1)).await.unwrap();
     let url = relay(store.clone(), ServerConfig::default()).await;
     let mut b = ligar(&url, &bruno).await.unwrap();
-    let r = b.request(registar(&bruno)).await.unwrap();
-    assert!(matches!(&r, ServerMessage::Error { reason } if reason == NO_NEW_ACCOUNTS), "{r:?}");
+    // Uma prova maior nao resolvia nada: nao se pede.
+    for pow_max in [None, Some(20)] {
+        let r = b.request(registar_com(&bruno, pow_max)).await.unwrap();
+        assert!(matches!(&r, ServerMessage::Error { reason } if reason == NO_NEW_ACCOUNTS), "{r:?}");
+    }
     let mut a = ligar(&url, &ana).await.unwrap();
     assert!(matches!(a.request(registar(&ana)).await.unwrap(), ServerMessage::Ack));
     a.send_message(&uid(&ana), vec![1; 8], vec![2; 10]).await.unwrap();

@@ -38,6 +38,8 @@ pub enum ClientMessage {
     ///   relay ainda nao tem bundle desta conta (conta nova ou expirada).
     /// - `pow_light`: prova leve de `pow` (`qt_core::pow`), que o relay confere primeiro. As apps
     ///   ate a 1.1.x nao a enviam e entram por uma quota propria, mais pequena.
+    /// - `pow_max`: bits que a app aceita fazer numa prova maior, se o relay lha pedir com
+    ///   `bigger_pow`. Sem ele, uma conta nova que nao caiba recebe `NO_NEW_ACCOUNTS`.
     /// - `one_time_pre_keys`: se vier, SUBSTITUI as one-time prekeys guardadas
     ///   (`[4 numero BE][32 publica]` cada, ate `MAX_OTPKS`). O relay entrega uma
     ///   por cada `FetchPreKeyBundle` e apaga-a.
@@ -48,6 +50,8 @@ pub enum ClientMessage {
         pow: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pow_light: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pow_max: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         one_time_pre_keys: Option<Vec<Vec<u8>>>,
     },
@@ -388,6 +392,17 @@ pub fn elsewhere(relay: Option<&str>) -> String {
 /// Motivo do `Error` a um registo de conta nova num relay que ja nao aceita contas novas
 /// (`RELAY_NOVAS_CONTAS=0`, decidido pelo operador). A app tenta o relay seguinte da lista.
 pub const NO_NEW_ACCOUNTS: &str = "relay sem contas novas";
+
+/// Motivo do `Error` a um registo de conta nova com `pow_max`, quando so ha lugar na segunda faixa
+/// (`faixa.rs`): "prova de trabalho maior: 10". A app faz uma prova com esses bits e volta a pedir.
+pub const BIGGER_POW: &str = "prova de trabalho maior";
+
+pub fn bigger_pow(bits: u32) -> String {
+    format!("{BIGGER_POW}: {bits}")
+}
+
+/// Bits da prova leve que acompanha uma prova maior (as outras levam `qt_core::pow::POW_LIGHT_BITS`).
+pub const BIGGER_POW_LIGHT_BITS: u32 = 24;
 
 /// Motivo do `Error` quando o destinatario esta noutro relay da federacao e esse relay nao
 /// respondeu. A mensagem fica na outbox de quem envia e segue no ciclo seguinte.

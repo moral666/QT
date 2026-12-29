@@ -9,7 +9,7 @@
 //! `copia:{par}` e `encaminhar`.
 
 use crate::contas::{self, Dado, Id};
-use crate::store::{agora, daqui_a, Store, StoreError, BACKUP_TTL_SECONDS};
+use crate::store::{agora, dia_da_copia, dia_daqui_a, Store, StoreError, BACKUP_TTL_SECONDS};
 
 /// Estado da copia de uma conta neste relay.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,12 +38,12 @@ pub(crate) fn copia_mudou(c: &rusqlite::Connection, dona: &Id, prazo: i64) -> ru
 impl Store {
     pub(crate) async fn bk_bump(&self, owner: &str, ttl: i64) -> Result<(), StoreError> {
         let id = Id::de(owner);
-        self.disco.contas.escrever(move |c| Ok(copia_mudou(c, &id, daqui_a(ttl))?)).await
+        self.disco.contas.escrever(move |c| Ok(copia_mudou(c, &id, dia_da_copia(ttl))?)).await
     }
 
     pub(crate) async fn bk_set_at(&self, owner: &str, at: u64, ttl: i64) -> Result<(), StoreError> {
         let id = Id::de(owner);
-        self.disco.contas.escrever(move |c| Ok(contas::guardar(c, &id, Dado::CopiaEm, at as i64, daqui_a(ttl.max(1)))?)).await
+        self.disco.contas.escrever(move |c| Ok(contas::guardar(c, &id, Dado::CopiaEm, at as i64, dia_da_copia(ttl.max(1)))?)).await
     }
 
     pub async fn backup_state(&self, owner: &str) -> Result<EstadoCopia, StoreError> {
@@ -169,7 +169,7 @@ impl Store {
         self.disco
             .contas
             .escrever(move |c| {
-                contas::guardar(c, &id, Dado::Movida, &casa, daqui_a(crate::store::BUNDLE_TTL_SECONDS as i64))?;
+                contas::guardar(c, &id, Dado::Movida, &casa, dia_daqui_a(crate::store::BUNDLE_TTL_SECONDS as i64))?;
                 Ok(contas::lista_por(c, contas::ENCAMINHAR, &id)?)
             })
             .await

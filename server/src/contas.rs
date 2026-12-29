@@ -5,7 +5,7 @@
 //! existisse; a limpeza de hora a hora (`manutencao.rs`) apaga-o depois.
 
 use crate::protocol::OTPK_LEN;
-use crate::store::{StoreError, RENOVAR_MS};
+use crate::store::{StoreError, DIA_MS, RENOVAR_MS};
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSqlOutput, ValueRef};
 use rusqlite::{params, Connection, OptionalExtension, ToSql};
 
@@ -130,7 +130,7 @@ pub(crate) enum Dado {
     Token,
     /// Conta criada ha menos de 30 dias (criada em `idade_ate` menos 30 dias).
     Idade,
-    /// Ultimo registo aqui (ms).
+    /// O dia do ultimo registo aqui (o fim dele, em ms).
     Registada,
     /// Prova do ultimo pedido para apagar (JSON, ver remocao.rs).
     Prova,
@@ -322,6 +322,18 @@ pub(crate) fn guardar_token(c: &Connection, id: &Id, token: &str, ate: i64) -> r
     guardar(c, id, Dado::Token, token, ate)
 }
 
+/// A conta ja tem este token por mais tempo do que `ate` (ou, com `None`, ja nao tem nenhum)?
+pub(crate) fn token_certo(c: &Connection, id: &Id, token: Option<&str>, agora: i64, ate: i64) -> rusqlite::Result<bool> {
+    let tem: Option<(String, i64)> = c
+        .prepare_cached("SELECT token, token_ate FROM conta WHERE id = ?1 AND token IS NOT NULL")?
+        .query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    Ok(match (tem, token) {
+        (Some((tem, fim)), Some(token)) => tem == token && fim > agora && fim >= ate,
+        (tem, token) => tem.is_none() && token.is_none(),
+    })
+}
+
 const TIRAR_TOKEN_DE_OUTRAS: &str = "UPDATE conta SET token = NULL, token_ate = NULL WHERE token = ?1 AND id <> ?2";
 
 /// Uma base criada antes de 26/12/2026 tem o indice dos tokens com outra forma: troca-o. Os dados
@@ -336,6 +348,45 @@ pub(crate) fn acertar_indice(c: &Connection) -> rusqlite::Result<()> {
         )?;
         t.commit()?;
     }
+    Ok(())
+}
+
+/// Os prazos que se renovam quando a app abre. Os outros (idade, prova e copia a meio do envio)
+/// ficam com a hora.
+const PRAZOS_EM_DIAS: [&str; 8] =
+    ["bundle_ate", "prekeys_ate", "token_ate", "registada_ate", "por_verificar_ate", "movida_ate", "copia_ate", "copia_em_ate"];
+
+/// Como `store::fim_do_dia`, em SQL. Sem prazo, continua sem ele.
+fn fim_do_dia_sql(coluna: &str) -> String {
+    format!("({coluna} + {DIA_MS} - 1) / {DIA_MS} * {DIA_MS}")
+}
+
+/// Uma base anterior a 29/12/2026 tem horas onde agora so fica o dia: acerta as contas com `n`
+/// maior do que `depois_de`, ate `max`. Devolve a ultima que acertou, ou `None` se ja nao faltam.
+/// O que esta certo fica como estava, por isso so ha trabalho no primeiro arranque.
+pub(crate) fn acertar_dias(c: &Connection, depois_de: i64, max: usize) -> rusqlite::Result<Option<i64>> {
+    let com_hora: Vec<String> = PRAZOS_EM_DIAS.iter().chain(&["registada"]).map(|p| format!("{p} % {DIA_MS} <> 0")).collect();
+    let contas: Vec<i64> = c
+        .prepare_cached(&format!("SELECT n FROM conta WHERE n > ?1 AND ({}) ORDER BY n LIMIT ?2", com_hora.join(" OR ")))?
+        .query_map(params![depois_de, max as i64], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let muda: Vec<String> = PRAZOS_EM_DIAS.iter().chain(&["registada"]).map(|p| format!("{p} = {}", fim_do_dia_sql(p))).collect();
+    let mut acertar = c.prepare_cached(&format!("UPDATE conta SET {} WHERE n = ?1", muda.join(", ")))?;
+    contas.iter().try_for_each(|n| acertar.execute(params![n]).map(drop))?;
+    Ok(contas.last().copied())
+}
+
+/// O mesmo para as copias publicadas. As partes de uma que esta a meio do envio ficam com a hora.
+pub(crate) fn acertar_dias_das_copias(c: &Connection) -> rusqlite::Result<()> {
+    let fim = fim_do_dia_sql("expira");
+    c.execute(&format!("UPDATE copia SET expira = {fim} WHERE expira % {DIA_MS} <> 0"), [])?;
+    c.execute(
+        &format!(
+            "UPDATE copia_parte SET expira = {fim} WHERE expira % {DIA_MS} <> 0
+             AND EXISTS (SELECT 1 FROM copia k WHERE k.lookup = copia_parte.lookup AND k.geracao = copia_parte.geracao)"
+        ),
+        [],
+    )?;
     Ok(())
 }
 

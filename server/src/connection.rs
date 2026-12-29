@@ -44,8 +44,8 @@ const MONTH: u64 = 30 * DAY;
 const MAX_WRONG_POW: u8 = 3;
 /// Verificacoes de prova de trabalho ao mesmo tempo, em todo o relay.
 const POW_AT_ONCE: usize = 2;
-/// Quanto espera pela vaga a prova de uma app antiga.
-const OLD_POW_WAIT: Duration = Duration::from_secs(2);
+/// Quanto espera uma prova pela vaga.
+const POW_WAIT: Duration = Duration::from_secs(2);
 
 fn pow_slots() -> &'static tokio::sync::Semaphore {
     static SLOTS: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
@@ -96,6 +96,10 @@ pub struct ServerConfig {
     pub pow_rate_old: crate::limits::Rate,
     /// Contas novas em todo o relay.
     pub new_accounts: crate::limits::Rate,
+    /// A segunda faixa de contas novas, com uma prova maior (`faixa.rs`).
+    pub faixa: Arc<crate::faixa::Faixa>,
+    /// `RegisterPushToken` por conta.
+    pub push_token_rate: crate::limits::Rate,
     /// Ligacoes autenticadas sem conta neste relay, no total (0 = sem limites para elas).
     pub max_unregistered: usize,
     /// Tempo de inatividade de uma ligacao sem conta.
@@ -155,6 +159,9 @@ impl Default for ServerConfig {
             pow_rate: crate::limits::Rate { burst: 120, per_minute: 600 },
             pow_rate_old: crate::limits::Rate { burst: 30, per_minute: 150 },
             new_accounts: crate::limits::Rate { burst: 300, per_minute: 30 },
+            faixa: Arc::default(),
+            // A app manda o token cada vez que se liga.
+            push_token_rate: crate::limits::Rate { burst: 20, per_minute: 10 },
             max_unregistered: 2000,
             unregistered_idle: Duration::from_secs(30),
             unregistered_life: Duration::from_secs(120),
@@ -722,7 +729,7 @@ async fn handle_client_message(
     let young = session.slot.younger_than(DAY);
     match msg {
         ClientMessage::Authenticate { .. } => err("ja autenticado"),
-        ClientMessage::RegisterPreKeyBundle { user_id, bundle_bytes, pow, pow_light, one_time_pre_keys } => {
+        ClientMessage::RegisterPreKeyBundle { user_id, bundle_bytes, pow, pow_light, pow_max, one_time_pre_keys } => {
             if user_id != me {
                 return err("so podes registar o teu proprio bundle");
             }
@@ -758,12 +765,17 @@ async fn handle_client_message(
                 Ok(yes) => !yes,
                 Err(e) => return internal(e),
             };
+            // Sem lugar para mais contas nenhumas, em nenhuma das faixas.
+            let fechado = nova && (!cfg.novas_contas || store.sem_espaco_para_contas() || crate::limits::redis_tight());
+            // A prova chega para a segunda faixa (`faixa.rs`)?
+            let mut maior = false;
             if nova && cfg.require_pow {
-                match check_pow(signing, pow, pow_light, cfg).await {
+                match check_pow(signing, pow, pow_light, pow_max, cfg).await {
                     PowCheck::Valid => {}
-                    PowCheck::Busy => {
+                    PowCheck::Bigger => maior = true,
+                    PowCheck::Busy { maior } => {
                         stats::inc(&STATS.pow_limited);
-                        return err(crate::protocol::NO_NEW_ACCOUNTS);
+                        return sem_vaga(cfg, pow_max.filter(|_| !fechado && !maior));
                     }
                     PowCheck::Wrong => {
                         stats::inc(&STATS.pow_rejected);
@@ -784,12 +796,8 @@ async fn handle_client_message(
             };
             // Teto de contas novas por relay, ou pouco espaco no disco: quem chega passa ao relay
             // seguinte da lista.
-            let cap = nova
-                && !recuperada
-                && cfg.novas_contas
-                && (store.sem_espaco_para_contas()
-                    || crate::limits::redis_tight()
-                    || !crate::limits::allow(crate::limits::Limited::NewAccount, "*", cfg.new_accounts));
+            let normal = || crate::limits::allow(crate::limits::Limited::NewAccount, "*", cfg.new_accounts);
+            let cap = nova && !recuperada && cfg.novas_contas && (fechado || !((maior && cfg.faixa.conta()) || normal()));
             if cap {
                 stats::inc(&STATS.accounts_new_refused);
             }
@@ -801,7 +809,7 @@ async fn handle_client_message(
                         return err(&crate::protocol::elsewhere(Some(&n)));
                     }
                 }
-                return err(crate::protocol::NO_NEW_ACCOUNTS);
+                return sem_vaga(cfg, pow_max.filter(|_| !fechado && !maior));
             }
             // Federacao: uma conta so existe num relay. So contas novas perguntam aos outros;
             // renovar o bundle (cada vez que a app abre) nao gasta nenhum pedido.
@@ -1024,6 +1032,11 @@ async fn handle_client_message(
             }
             if !token.is_empty() && !crate::protocol::is_valid_push_token(&token) {
                 return err("token invalido");
+            }
+            // Desligar as notificacoes (token vazio) nunca se recusa.
+            if !token.is_empty() && !crate::limits::allow(crate::limits::Limited::PushToken, me, cfg.push_token_rate) {
+                stats::inc(&STATS.rate_limited);
+                return err(crate::protocol::RATE_LIMITED);
             }
             // Guardar um token (ate 4 KB, 90 dias) so com conta registada: chaves
             // descartaveis enchiam o relay. Apagar (token vazio) e sempre permitido.
@@ -1558,9 +1571,26 @@ async fn handle_client_message(
 
 enum PowCheck {
     Valid,
+    /// Chega para a segunda faixa (`faixa.rs`).
+    Bigger,
     Wrong,
-    /// Demasiadas provas a verificar ao mesmo tempo em todo o relay.
-    Busy,
+    /// Demasiadas provas a verificar ao mesmo tempo em todo o relay. `maior`: vinha com a prova
+    /// leve da segunda faixa.
+    Busy { maior: bool },
+}
+
+/// Nao ha lugar para esta conta nova. `pow_max`: o que a app aceita fazer para entrar pela segunda
+/// faixa; sem ele (ou se nao chegar), passa ao relay seguinte da lista.
+fn sem_vaga(cfg: &ServerConfig, pow_max: Option<u32>) -> ServerMessage {
+    match pow_max.and_then(|max| cfg.faixa.pedir(max)) {
+        Some(bits) => err(&crate::protocol::bigger_pow(bits)),
+        None => err(crate::protocol::NO_NEW_ACCOUNTS),
+    }
+}
+
+/// Espera um pouco pela vaga (a quota ja diz quantas podem esperar).
+async fn vaga(slots: &tokio::sync::Semaphore) -> Option<tokio::sync::SemaphorePermit<'_>> {
+    tokio::time::timeout(POW_WAIT, slots.acquire()).await.ok().and_then(Result::ok)
 }
 
 /// Provas leves certas cuja prova principal estava errada (parte do hash delas): repetidas, ja
@@ -1575,41 +1605,45 @@ fn failed_pow() -> std::sync::MutexGuard<'static, std::collections::HashSet<[u8;
 /// Verifica a prova de trabalho fora das threads do relay, poucas de cada vez. Primeiro a prova
 /// leve (um SHA-256): errada, acaba aqui sem gastar a quota. Sem ela (apps antigas), uma quota e
 /// uma vaga so delas.
-async fn check_pow(signing: [u8; 32], pow: Option<u64>, light: Option<u64>, cfg: &ServerConfig) -> PowCheck {
+///
+/// Com `pow_max` e a prova leve da segunda faixa, usa a quota e a vaga dessa faixa; se estiverem
+/// ocupadas, as normais. Quem diz em que faixa a conta entra sao os bits da prova principal: uma
+/// prova normal cuja prova leve calhe a ter mais bits continua a ser normal.
+async fn check_pow(signing: [u8; 32], pow: Option<u64>, light: Option<u64>, pow_max: Option<u32>, cfg: &ServerConfig) -> PowCheck {
     use crate::limits::{allow, Limited};
     let Some(nonce) = pow else { return PowCheck::Wrong };
+    let leve = |bits| qt_core::pow::pow_light_verify(&signing, nonce, light?, bits);
     let mut light_id = None;
-    let slot = match light {
-        Some(light) => {
-            let Some(h) = qt_core::pow::pow_light_verify(&signing, nonce, light, qt_core::pow::POW_LIGHT_BITS) else {
-                return PowCheck::Wrong;
-            };
-            let mut id = [0u8; 16];
-            id.copy_from_slice(&h[16..]);
-            if failed_pow().contains(&id) {
-                return PowCheck::Wrong;
-            }
-            light_id = Some(id);
-            if !allow(Limited::Pow, "*", cfg.pow_rate) {
-                return PowCheck::Busy;
-            }
-            pow_slots().try_acquire().ok()
+    if light.is_some() {
+        let Some(h) = leve(qt_core::pow::POW_LIGHT_BITS) else { return PowCheck::Wrong };
+        let mut id = [0u8; 16];
+        id.copy_from_slice(&h[16..]);
+        if failed_pow().contains(&id) {
+            return PowCheck::Wrong;
         }
-        None => {
-            if !allow(Limited::PowOld, "*", cfg.pow_rate_old) {
-                return PowCheck::Busy;
-            }
-            // Ha uma so vaga: espera um pouco por ela (a quota ja diz quantas podem esperar).
-            tokio::time::timeout(OLD_POW_WAIT, old_pow_slots().acquire()).await.ok().and_then(Result::ok)
-        }
-    };
-    if slot.is_none() {
-        return PowCheck::Busy;
+        light_id = Some(id);
     }
-    let check = tokio::task::spawn_blocking(move || qt_core::pow::pow_verify(&signing, nonce, qt_core::pow::POW_BITS));
-    match check.await {
-        Ok(true) => PowCheck::Valid,
-        Ok(false) => {
+    let maior = pow_max.is_some() && leve(crate::protocol::BIGGER_POW_LIGHT_BITS).is_some();
+    let mut slot = None;
+    if maior && cfg.faixa.verificar() {
+        slot = vaga(&cfg.faixa.vaga).await;
+    }
+    if slot.is_none() {
+        let (quota, rate, slots) = match light {
+            Some(_) => (Limited::Pow, cfg.pow_rate, pow_slots()),
+            None => (Limited::PowOld, cfg.pow_rate_old, old_pow_slots()),
+        };
+        if allow(quota, "*", rate) {
+            slot = vaga(slots).await;
+        }
+    }
+    if slot.is_none() {
+        return PowCheck::Busy { maior };
+    }
+    match tokio::task::spawn_blocking(move || qt_core::pow::pow_bits(&signing, nonce)).await {
+        Ok(Some(bits)) if maior && cfg.faixa.serve(bits) => PowCheck::Bigger,
+        Ok(Some(qt_core::pow::POW_BITS..)) => PowCheck::Valid,
+        Ok(_) => {
             if let Some(id) = light_id {
                 let mut failed = failed_pow();
                 if failed.len() >= MAX_FAILED_POW {

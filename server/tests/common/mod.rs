@@ -149,3 +149,14 @@ pub async fn registar(relay: &TestRelay, user_id: &str) {
     let s = qt_server::Store::with_prefix("redis://127.0.0.1:6379", &relay.prefix).unwrap();
     s.register_bundle(user_id.to_string(), vec![0xB0]).await.unwrap();
 }
+
+/// Para os testes do que se passa num so dia (UTC): a menos de um minuto da meia-noite, espera por
+/// ela.
+#[allow(dead_code)]
+pub async fn longe_da_meia_noite() {
+    let agora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let falta = 86_400 - agora % 86_400;
+    if falta < 60 {
+        tokio::time::sleep(std::time::Duration::from_secs(falta + 1)).await;
+    }
+}

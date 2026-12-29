@@ -12,6 +12,8 @@
 //!      de rede); `BlobInfo` diz quantos bytes ja chegaram.
 //!   3. O destinatario faz `BlobGet { blob_id, offset }` ate ao fim e depois
 //!      `BlobDelete { blob_id }`. O ficheiro e apagado logo.
+//!      Um envio tem 2 horas no maximo (`MAX_UPLOAD`) e perde o lugar com 15
+//!      minutos parado (`UNFINISHED_TTL`).
 //!   4. O que ninguem descarregar e apagado ao fim de 24 horas (TTL no Redis e
 //!      limpeza periodica do disco, `sweep_blobs`).
 //!
@@ -21,6 +23,7 @@
 //! enviou hoje (`limits::Diarios`), sem ligacao aos ficheiros.
 
 use crate::limits::Diario;
+use crate::relogio::Relogio;
 use crate::store::{Store, StoreError};
 use base64::Engine;
 use redis::AsyncCommands;
@@ -37,6 +40,8 @@ pub const BLOB_CHUNK: usize = 40 * 1024;
 pub const MAX_BLOB_BYTES: u64 = 27 * 1024 * 1024;
 /// Um envio parado ha mais disto deixa de ter lugar reservado.
 pub const UNFINISHED_TTL: Duration = Duration::from_secs(15 * 60);
+/// Um envio tem de acabar dentro deste tempo, contado desde que foi criado.
+pub const MAX_UPLOAD: Duration = Duration::from_secs(2 * 60 * 60);
 /// Um anexo pode ser descarregado ate perfazer este numero de vezes o seu tamanho (grupo de 10
 /// com repeticoes de blocos).
 pub const MAX_DOWNLOADS: u64 = 15;
@@ -62,6 +67,8 @@ pub struct BlobConfig {
     /// disto (o registo e criado logo a seguir ao ficheiro), e um ficheiro so e
     /// apagado por idade depois de `ttl + grace`.
     pub grace: Duration,
+    /// As horas (os testes adiantam-nas).
+    pub relogio: Relogio,
 }
 
 impl BlobConfig {
@@ -75,6 +82,7 @@ impl BlobConfig {
             free_share_pct: 25,
             grace: Duration::from_secs(600),
             min_free_bytes: 1024 * 1024 * 1024,
+            relogio: Relogio::default(),
         }
     }
 }
@@ -194,43 +202,82 @@ impl Blobs {
     }
 }
 
-/// Espaco reservado por cada ficheiro (tamanho declarado; `true` = conta sem premium) e as somas.
-/// Cada ficheiro entra e sai uma so vez, sempre com o trinco fechado: largar um anexo enquanto a
-/// limpeza corre nunca desacerta a conta.
+/// O lugar de um ficheiro no disco.
+#[derive(Clone, Copy)]
+struct Reserva {
+    /// Tamanho declarado.
+    size: u64,
+    /// De uma conta sem premium.
+    free: bool,
+    /// Bytes que ja estao no disco.
+    chegou: u64,
+    /// Ate quando o envio tem de acabar (ms); `None`: ja acabou.
+    prazo: Option<u64>,
+}
+
+/// Os limites do espaco para um anexo novo.
+struct Limites {
+    max: u64,
+    max_gratis: u64,
+    /// O que se pode ainda ocupar no disco (`None`: nao se sabe).
+    livre: Option<u64>,
+}
+
+/// As reservas e as somas. Cada ficheiro entra e sai uma so vez, sempre com o trinco fechado:
+/// largar um anexo enquanto a limpeza corre nunca desacerta a conta.
 #[derive(Default)]
 struct Espaco {
-    reservas: std::collections::HashMap<String, (u64, bool)>,
+    reservas: std::collections::HashMap<String, Reserva>,
     total: u64,
     /// A parte de `total` de contas sem premium.
     gratis: u64,
+    /// A parte de `total` que ainda nao chegou ao disco.
+    por_chegar: u64,
 }
 
 impl Espaco {
-    /// `false`: nao cabe em `max` ou, sem premium, em `max_gratis` (nada fica reservado).
-    fn reservar(&mut self, id: &str, size: u64, free: bool, max: u64, max_gratis: u64) -> bool {
-        if self.total.saturating_add(size) > max || (free && self.gratis.saturating_add(size) > max_gratis) {
+    /// `false`: nao cabe (nada fica reservado). No disco conta tambem o que ja foi prometido a
+    /// outros envios e ainda nao chegou.
+    fn reservar(&mut self, id: &str, r: Reserva, l: &Limites) -> bool {
+        if self.total.saturating_add(r.size) > l.max
+            || (r.free && self.gratis.saturating_add(r.size) > l.max_gratis)
+            || l.livre.is_some_and(|livre| self.por_chegar.saturating_add(r.size) > livre)
+        {
             return false;
         }
-        self.por(id, size, free);
+        self.por(id, r);
         true
     }
 
-    fn por(&mut self, id: &str, size: u64, free: bool) {
+    fn por(&mut self, id: &str, r: Reserva) {
         self.largar(id);
-        self.reservas.insert(id.to_string(), (size, free));
-        self.total += size;
-        if free {
-            self.gratis += size;
+        self.total += r.size;
+        self.por_chegar += r.size.saturating_sub(r.chegou);
+        if r.free {
+            self.gratis += r.size;
         }
+        self.reservas.insert(id.to_string(), r);
     }
 
     fn largar(&mut self, id: &str) {
-        if let Some((size, free)) = self.reservas.remove(id) {
-            self.total -= size;
-            if free {
-                self.gratis -= size;
+        if let Some(r) = self.reservas.remove(id) {
+            self.total -= r.size;
+            self.por_chegar -= r.size.saturating_sub(r.chegou);
+            if r.free {
+                self.gratis -= r.size;
             }
         }
+    }
+
+    /// Chegaram mais bytes de um ficheiro que ainda tem lugar.
+    fn chegou(&mut self, id: &str, bytes: u64, prazo: Option<u64>) {
+        if let Some(r) = self.reservas.get(id).copied() {
+            self.por(id, Reserva { chegou: bytes, prazo, ..r });
+        }
+    }
+
+    fn fora_do_prazo(&self, id: &str, agora: u64) -> bool {
+        self.reservas.get(id).and_then(|r| r.prazo).is_some_and(|p| p <= agora)
     }
 }
 
@@ -238,6 +285,13 @@ struct Meta {
     size: u64,
     token_hash: String,
     complete: bool,
+    /// Quando o envio foi criado (ms); `None` nos que ja estavam a meio antes de isto se guardar.
+    desde: Option<u64>,
+}
+
+/// Ate quando um envio criado em `desde` tem de acabar.
+fn prazo(desde: u64) -> u64 {
+    desde.saturating_add(MAX_UPLOAD.as_millis() as u64)
 }
 
 impl Store {
@@ -265,7 +319,14 @@ impl Store {
             size,
             token_hash: m.get("token").cloned().unwrap_or_default(),
             complete: m.get("complete").map(|v| v == "1").unwrap_or(false),
+            desde: m.get("desde").and_then(|s| s.parse().ok()),
         })
+    }
+
+    /// Segundos que o registo de um envio por acabar ainda dura sem receber nada.
+    fn blob_espera(&self, blobs: &Blobs, prazo: u64) -> i64 {
+        let resto = Duration::from_millis(prazo.saturating_sub(blobs.cfg.relogio.agora_ms()));
+        blobs.cfg.ttl.min(UNFINISHED_TTL).min(resto).as_secs().max(1) as i64
     }
 
     /// Reserva espaco para um ficheiro de `size` bytes enviado por `owner`.
@@ -279,7 +340,12 @@ impl Store {
         if size == 0 || size > MAX_BLOB_BYTES {
             return Err(BlobError::BadSize);
         }
-        if free_bytes(&blobs.cfg.dir).is_some_and(|free| free < size.saturating_add(blobs.cfg.min_free_bytes)) {
+        let limites = Limites {
+            max: blobs.cfg.max_total_bytes,
+            max_gratis: blobs.cfg.max_total_bytes / 100 * blobs.cfg.free_share_pct,
+            livre: free_bytes(&blobs.cfg.dir).map(|b| b.saturating_sub(blobs.cfg.min_free_bytes)),
+        };
+        if limites.livre.is_some_and(|livre| livre < size) {
             return Err(BlobError::NoSpace);
         }
         let mut conn = self.connection().await?;
@@ -305,8 +371,8 @@ impl Store {
         }
         // O ficheiro antes da reserva: uma reserva sem ficheiro e sempre uma sobra (`sweep_blobs`).
         opts.open(&path).map_err(|e| desfazer(e.into()))?;
-        let max_gratis = blobs.cfg.max_total_bytes / 100 * blobs.cfg.free_share_pct;
-        if !blobs.espaco().reservar(&id, size, free, blobs.cfg.max_total_bytes, max_gratis) {
+        let desde = blobs.cfg.relogio.agora_ms();
+        if !blobs.espaco().reservar(&id, Reserva { size, free, chegou: 0, prazo: Some(prazo(desde)) }, &limites) {
             return Err(desfazer(BlobError::NoSpace));
         }
         let key = self.blob_key(&id);
@@ -318,10 +384,11 @@ impl Store {
                     ("token", token_hash(&token)),
                     ("complete", "0".to_string()),
                     ("free", if free { "1" } else { "0" }.to_string()),
+                    ("desde", desde.to_string()),
                 ],
             )
             .ignore()
-            .expire(&key, blobs.cfg.ttl.min(UNFINISHED_TTL).as_secs() as i64)
+            .expire(&key, self.blob_espera(blobs, prazo(desde)))
             .ignore()
             .query_async::<_, ()>(&mut conn)
             .await
@@ -330,12 +397,19 @@ impl Store {
     }
 
     /// Acrescenta um bloco. Tem de comecar onde o ficheiro acaba; um bloco que
-    /// ja tinha chegado (reenvio depois de uma falha) e aceite sem mudar nada.
+    /// ja tinha chegado (reenvio depois de uma falha) e aceite sem mudar nada. Passado o prazo do
+    /// envio, e como se o anexo ja nao existisse.
     pub async fn blob_put(&self, id: &str, token: &str, offset: u64, data_b64: &str) -> Result<BlobStatus, BlobError> {
         let blobs = self.blobs()?;
         let meta = self.blob_meta(id).await?;
         if !same(&token_hash(token), &meta.token_hash) {
             return Err(BlobError::Forbidden);
+        }
+        // Um envio que ja estava a meio quando o relay foi atualizado conta desde agora.
+        let agora = blobs.cfg.relogio.agora_ms();
+        let ate = prazo(meta.desde.unwrap_or(agora));
+        if !meta.complete && ate <= agora {
+            return Err(BlobError::NotFound);
         }
         if data_b64.len() > BLOB_CHUNK.div_ceil(3) * 4 {
             return Err(BlobError::BadSize);
@@ -360,19 +434,24 @@ impl Store {
         .map_err(|_| tarefa())?;
         let (received, escreveu) = escrita?;
         let complete = received == size;
+        blobs.espaco().chegou(id, received, (!complete).then_some(ate));
         let mut conn = self.connection().await?;
         let key = self.blob_key(id);
         if complete && (escreveu || !meta.complete) {
             // Acabou de chegar: fica o prazo inteiro a espera de quem o descarregue.
             redis::pipe()
-                .hset(&key, "complete", "1")
+                .hset_multiple(&key, &[("complete", "1"), ("desde", "0")])
                 .ignore()
                 .expire(&key, blobs.cfg.ttl.as_secs() as i64)
                 .ignore()
                 .query_async::<_, ()>(&mut conn)
                 .await?;
         } else if escreveu {
-            conn.expire::<_, ()>(&key, blobs.cfg.ttl.min(UNFINISHED_TTL).as_secs() as i64).await?;
+            let mut p = redis::pipe();
+            if meta.desde.is_none() {
+                p.hset(&key, "desde", agora).ignore();
+            }
+            p.expire(&key, self.blob_espera(blobs, ate)).ignore().query_async::<_, ()>(&mut conn).await?;
         }
         Ok(BlobStatus { size, received, complete })
     }
@@ -381,6 +460,9 @@ impl Store {
     pub async fn blob_info(&self, id: &str) -> Result<BlobStatus, BlobError> {
         let blobs = self.blobs()?;
         let meta = self.blob_meta(id).await?;
+        if !meta.complete && meta.desde.is_some_and(|d| prazo(d) <= blobs.cfg.relogio.agora_ms()) {
+            return Err(BlobError::NotFound);
+        }
         let path = blobs.path(id);
         let received = tokio::task::spawn_blocking(move || std::fs::metadata(path).map(|m| m.len()))
             .await
@@ -435,13 +517,42 @@ impl Store {
         Ok(())
     }
 
-    /// Limpeza periodica: apaga ficheiros expirados ou sem registo no Redis e
-    /// acerta o espaco ocupado com o disco. Devolve (ficheiros apagados, bytes reservados).
+    /// Apaga um envio que nao acabou dentro do prazo. `false`: afinal acabou (ou nao se apagou).
+    async fn blob_fora_do_prazo(&self, blobs: &Blobs, id: &str) -> Result<bool, BlobError> {
+        // Com o trinco da escrita: o ultimo bloco pode estar a chegar neste momento.
+        let _trinco = blobs.write_lock.lock().await;
+        let mut conn = self.connection().await?;
+        let key = self.blob_key(id);
+        let acabou: Option<String> = conn.hget(&key, "complete").await?;
+        if acabou.as_deref() == Some("1") || !apagado(&blobs.path(id)) {
+            return Ok(false);
+        }
+        blobs.espaco().largar(id);
+        conn.del::<_, ()>(&key).await?;
+        Ok(true)
+    }
+
+    /// Um envio por acabar sem hora de inicio passa a te-la. O prazo do registo fica como estava.
+    async fn blob_marcar_inicio(&self, blobs: &Blobs, id: &str, agora: u64) -> Result<(), BlobError> {
+        let _trinco = blobs.write_lock.lock().await;
+        let mut conn = self.connection().await?;
+        let key = self.blob_key(id);
+        let (acabou, desde, ttl): (Option<String>, Option<u64>, i64) =
+            redis::pipe().hget(&key, "complete").hget(&key, "desde").ttl(&key).query_async(&mut conn).await?;
+        if acabou.as_deref() == Some("0") && desde.is_none() && ttl > 0 {
+            redis::pipe().hset(&key, "desde", agora).ignore().expire(&key, ttl).ignore().query_async::<_, ()>(&mut conn).await?;
+        }
+        Ok(())
+    }
+
+    /// Limpeza periodica: apaga ficheiros expirados, sem registo no Redis ou de envios que nao
+    /// acabaram a tempo, e acerta o espaco ocupado com o disco. Devolve (ficheiros apagados, bytes reservados).
     pub async fn sweep_blobs(&self) -> Result<(u64, u64), BlobError> {
         let blobs = self.blobs()?;
         // Reservas anteriores a listagem: as que ja nao tiverem ficheiro saem no fim.
         let antes: Vec<String> = blobs.espaco().reservas.keys().cloned().collect();
-        let entries: Vec<(String, PathBuf, Duration)> = {
+        let agora = blobs.cfg.relogio.agora_ms();
+        let entries: Vec<(String, PathBuf, Duration, u64)> = {
             let mut v = Vec::new();
             for e in std::fs::read_dir(&blobs.cfg.dir)? {
                 let e = e?;
@@ -449,22 +560,33 @@ impl Store {
                 if !is_valid_blob_id(&name) {
                     continue; // nao e nosso: nao mexe
                 }
-                let age = e
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| SystemTime::now().duration_since(t).ok())
-                    .unwrap_or_default();
-                v.push((name, e.path(), age));
+                let (age, len) = e.metadata().map(|m| (idade(&m, agora), m.len())).unwrap_or_default();
+                v.push((name, e.path(), age, len));
             }
             v
         };
         let mut conn = self.connection().await?;
         let mut removed = 0u64;
         let mut alive = std::collections::HashSet::new();
-        for (id, path, age) in entries {
+        for (id, path, age, len) in entries {
             let key = self.blob_key(&id);
-            let (size, free): (Option<u64>, Option<String>) = redis::pipe().hget(&key, "size").hget(&key, "free").query_async(&mut conn).await?;
+            let (size, free, complete, desde): (Option<u64>, Option<String>, Option<String>, Option<u64>) = redis::pipe()
+                .hget(&key, "size")
+                .hget(&key, "free")
+                .hget(&key, "complete")
+                .hget(&key, "desde")
+                .query_async(&mut conn)
+                .await?;
+            let por_acabar = size.is_some() && complete.as_deref() != Some("1");
+            // Ja estava a meio antes de se guardar quando comecou: conta desde agora.
+            if por_acabar && desde.is_none() {
+                self.blob_marcar_inicio(blobs, &id, agora).await?;
+            }
+            let ate = por_acabar.then(|| prazo(desde.unwrap_or(agora)));
+            if (ate.is_some_and(|p| p <= agora) || blobs.espaco().fora_do_prazo(&id, agora)) && self.blob_fora_do_prazo(blobs, &id).await? {
+                removed += 1;
+                continue;
+            }
             let too_old = age > blobs.cfg.ttl + blobs.cfg.grace;
             let orphan = size.is_none() && age >= blobs.cfg.grace;
             if too_old || orphan {
@@ -478,7 +600,7 @@ impl Store {
                     // So falta aqui o que ja ca estava quando o relay arrancou.
                     let mut espaco = blobs.espaco();
                     if !espaco.reservas.contains_key(&id) && path.exists() {
-                        espaco.por(&id, size, free.as_deref() == Some("1"));
+                        espaco.por(&id, Reserva { size, free: free.as_deref() == Some("1"), chegou: len.min(size), prazo: ate });
                     }
                 }
                 alive.insert(id);
@@ -520,6 +642,12 @@ fn apagado(path: &Path) -> bool {
         Ok(()) => true,
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     }
+}
+
+/// Ha quanto tempo nao se escreve no ficheiro.
+fn idade(m: &std::fs::Metadata, agora_ms: u64) -> Duration {
+    let mudou = m.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
+    mudou.and_then(|t| Duration::from_millis(agora_ms).checked_sub(t)).unwrap_or_default()
 }
 
 fn tarefa() -> BlobError {

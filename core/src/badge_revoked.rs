@@ -103,8 +103,7 @@ impl RevokedList {
         if n > MAX_ENTRIES || bytes.len() != HEADER + n * 32 + 64 {
             return None;
         }
-        let hashes: Vec<[u8; 32]> =
-            bytes[HEADER..HEADER + n * 32].chunks_exact(32).map(|c| c.try_into().expect("32 bytes")).collect();
+        let hashes: Vec<[u8; 32]> = bytes[HEADER..HEADER + n * 32].as_chunks::<32>().0.to_vec();
         hashes.windows(2).all(|w| w[0] < w[1]).then_some(RevokedList { number, at_ms, hashes })
     }
 

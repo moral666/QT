@@ -6,7 +6,7 @@ mod common;
 use common::guardado;
 
 use qt_server::store::{StoreError, BACKUP_TTL_SECONDS};
-use qt_server::{BackupConfig, Store};
+use qt_server::{BackupConfig, Relogio, Store};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -19,6 +19,7 @@ const G2: &str = "2222222222222222";
 struct Lugar {
     prefix: String,
     dir: PathBuf,
+    relogio: Relogio,
 }
 
 impl Lugar {
@@ -26,7 +27,7 @@ impl Lugar {
         let prefix = format!("disco-{}-{nome}", std::process::id());
         let dir = std::env::temp_dir().join(format!("qt-copias-{prefix}"));
         let _ = std::fs::remove_dir_all(&dir);
-        Self { prefix, dir }
+        Self { prefix, dir, relogio: Relogio::default() }
     }
 
     /// Como o relay de agora: copias no disco.
@@ -38,6 +39,7 @@ impl Lugar {
         let mut s = self.store_so_base();
         let mut cfg = BackupConfig::new(&self.dir);
         cfg.min_free_bytes = min_free_bytes;
+        cfg.relogio = self.relogio.clone();
         s.enable_backups(cfg).unwrap();
         s
     }
@@ -98,6 +100,45 @@ fn idade_em_dias(path: &Path) -> u64 {
     std::fs::metadata(path).unwrap().modified().unwrap().elapsed().unwrap_or_default().as_secs() / DAY
 }
 
+/// As datas do ficheiro: do conteudo e da ultima mudanca.
+fn tocado(path: &Path) -> (SystemTime, i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path).unwrap();
+    (m.modified().unwrap(), m.ctime(), m.ctime_nsec())
+}
+
+fn so_o_dia(path: &Path) {
+    let data = std::fs::metadata(path).unwrap().modified().unwrap().duration_since(SystemTime::UNIX_EPOCH).unwrap();
+    assert_eq!(data.as_nanos() % (u128::from(DAY) * 1_000_000_000), 0, "{data:?}");
+}
+
+/// A limpeza acerta as datas uma vez por dia, sem mexer nas de hoje nem encurtar os 90 dias.
+#[tokio::test]
+async fn a_data_do_ficheiro_e_o_dia_em_que_a_app_abriu() {
+    let l = Lugar::new("datas");
+    let s = l.store();
+    let (parada, sem_indice) = (id('a'), id('b'));
+    put(&s, &id('1'), &parada, G1, &[vec![1; 10]]).await.unwrap();
+    put(&s, &id('2'), &sem_indice, G1, &[vec![1; 10]]).await.unwrap();
+    // A app abriu ha 20 dias, e o ficheiro ainda diz 50.
+    let ate = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs().div_ceil(DAY) * DAY + 70 * DAY;
+    s.sql_de_teste(false, &format!("UPDATE copia SET expira = {ate}000 WHERE lookup = X'{parada}'")).await.unwrap();
+    envelhecer(&l.file(&parada), 50);
+    l.esquecer_indice(&sem_indice).await;
+    envelhecer(&l.file(&sem_indice), 50);
+    assert_eq!(s.sweep_backups().await.unwrap(), 0);
+    for (lookup, dias) in [(&parada, 19..=20), (&sem_indice, 49..=50)] {
+        so_o_dia(&l.file(lookup));
+        assert!(dias.contains(&idade_em_dias(&l.file(lookup))), "{}", idade_em_dias(&l.file(lookup)));
+    }
+    // Uma de hoje espera pelo fim do dia, e as certas ja nao se tocam.
+    put(&s, &id('3'), &id('c'), G1, &[vec![1; 10]]).await.unwrap();
+    let antes = [&parada, &sem_indice, &id('c')].map(|f| tocado(&l.file(f)));
+    let s = l.store();
+    s.sweep_backups().await.unwrap();
+    assert_eq!([&parada, &sem_indice, &id('c')].map(|f| tocado(&l.file(f))), antes);
+}
+
 #[tokio::test]
 async fn o_conteudo_vai_para_um_ficheiro_e_a_base_so_fica_com_o_indice() {
     let l = Lugar::new("onde");
@@ -116,7 +157,7 @@ async fn o_conteudo_vai_para_um_ficheiro_e_a_base_so_fica_com_o_indice() {
         assert!(!l.existe(format!("bkpart:{lookup}:{G1}:{i}")).await, "parte {i} ainda na base");
     }
     let ttl = l.ttl(format!("bkhead:{lookup}")).await;
-    assert!(ttl > 89 * DAY as i64 && ttl <= BACKUP_TTL_SECONDS, "{ttl}");
+    assert!(ttl > 89 * DAY as i64 && ttl <= BACKUP_TTL_SECONDS + DAY as i64, "{ttl}");
     assert_eq!(get(&s, &lookup).await, Some(chunks));
     assert_eq!(s.backup_get(&lookup, 2).await.unwrap(), None);
     assert_eq!(get(&s, &id('3')).await, None);
@@ -153,10 +194,15 @@ async fn copia_na_base_le_se_na_mesma_e_passa_para_um_ficheiro_quando_a_app_abre
     }
     assert_eq!(get(&s, &lookup).await, Some(chunks.clone()));
 
-    // Aberturas seguintes: so a data do ficheiro (e o prazo do indice).
+    // Aberturas seguintes: so o prazo do indice. O ficheiro fica como estava ate ao dia seguinte.
     envelhecer(&l.file(&lookup), 40);
+    let antes = tocado(&l.file(&lookup));
     s.renew_backup(&owner).await.unwrap();
+    assert_eq!(tocado(&l.file(&lookup)), antes);
+    l.relogio.adiantar(Duration::from_secs(DAY));
+    assert_eq!(s.sweep_backups().await.unwrap(), 0);
     assert_eq!(idade_em_dias(&l.file(&lookup)), 0);
+    so_o_dia(&l.file(&lookup));
 
     // Um reenvio que ficou a meio, com a mesma geracao, nao estraga nada.
     s.backup_put(&owner, &lookup, G1, 0, 2, chunks[0].clone()).await.unwrap();
@@ -237,12 +283,16 @@ async fn banida_o_ficheiro_dura_30_dias_e_volta_aos_90() {
     put(&s, &owner, &lookup, G1, &[vec![1; 10]]).await.unwrap();
     s.ban(&owner).await.unwrap();
     s.expire_backup_of_banned(&owner).await.unwrap();
-    assert!(l.ttl(format!("bkhead:{lookup}")).await <= 30 * DAY as i64);
-    assert_eq!(idade_em_dias(&l.file(&lookup)), 60);
+    assert!(l.ttl(format!("bkhead:{lookup}")).await <= 31 * DAY as i64);
+    // Os prazos acabam no fim do dia.
+    assert!((59..=60).contains(&idade_em_dias(&l.file(&lookup))));
+    so_o_dia(&l.file(&lookup));
     assert_eq!(get(&s, &lookup).await, Some(vec![vec![1; 10]]));
     s.unban(&owner).await.unwrap();
     s.renew_backup_of(&owner, &lookup).await.unwrap();
-    assert!(l.ttl(format!("bkhead:{lookup}")).await > 30 * DAY as i64);
+    assert!(l.ttl(format!("bkhead:{lookup}")).await > 31 * DAY as i64);
+    l.relogio.adiantar(Duration::from_secs(DAY));
+    s.sweep_backups().await.unwrap();
     assert_eq!(idade_em_dias(&l.file(&lookup)), 0);
     s.delete_backup(&owner).await.unwrap();
 }

@@ -16,7 +16,7 @@ async fn register(relay: &TestRelay, s: &SigningKeyPair, pow: u64, pow_light: Op
     let n = qt_transport::generate_static_keypair().unwrap();
     let mut c = RelayClient::connect(&relay.url, n.private, s.to_bytes(), RelayConfig::default()).await.unwrap();
     let user_id = user_id_from_signing_public(&s.verifying_key.to_bytes());
-    let msg = ClientMessage::RegisterPreKeyBundle { user_id, bundle_bytes: valid_bundle(s, 1), pow: Some(pow), pow_light, one_time_pre_keys: None };
+    let msg = ClientMessage::RegisterPreKeyBundle { user_id, bundle_bytes: valid_bundle(s, 1), pow: Some(pow), pow_light, pow_max: None, one_time_pre_keys: None };
     match c.request(msg).await.unwrap() {
         ServerMessage::Ack => "ok".into(),
         ServerMessage::Error { reason } => reason,

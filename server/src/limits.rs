@@ -310,6 +310,8 @@ pub enum Limited {
     Otpk,
     /// Notificacoes por dia a uma conta.
     Push,
+    /// `RegisterPushToken` por conta.
+    PushToken,
 }
 
 /// `burst = 0` desliga o limite.

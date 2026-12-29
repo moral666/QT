@@ -203,7 +203,7 @@ Noise), `/etc/qt` (com a chave das contas) e o Redis.
 
 O relay guarda os anexos, já cifrados pelas apps, em ficheiros no disco e
 apaga-os quando o destinatário os descarrega ou ao fim de 24 horas (um varrimento
-de 10 em 10 minutos apanha os que ficaram para trás). Configuração em
+de 10 em 10 minutos apanha os que ficaram para trás). Um envio tem 2 horas para acabar. Configuração em
 `/etc/qt/relay.env` (exemplo em `deploy/systemd/qt-relay.env.example`):
 
 | Variável | Omissão | Para quê |

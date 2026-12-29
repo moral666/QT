@@ -22,6 +22,8 @@ use std::time::{Duration, Instant};
 
 const OFF: Rate = Rate { burst: 0, per_minute: 0 };
 const SEED: [u8; 32] = [42u8; 32];
+/// Os prazos de uma conta acabam ao fim do dia: podem ter ate um dia a mais.
+const DIA: i64 = 86_400;
 
 fn cfg() -> ServerConfig {
     ServerConfig { require_pow: false, new_accounts: OFF, ..ServerConfig::default() }
@@ -42,7 +44,7 @@ fn store(relay: &TestRelay) -> Store {
 }
 
 fn register(s: &SigningKeyPair, pow: Option<u64>, keys: Option<Vec<Vec<u8>>>) -> ClientMessage {
-    ClientMessage::RegisterPreKeyBundle { user_id: uid(s), bundle_bytes: valid_bundle(s, 1), pow, pow_light: None, one_time_pre_keys: keys }
+    ClientMessage::RegisterPreKeyBundle { user_id: uid(s), bundle_bytes: valid_bundle(s, 1), pow, pow_light: None, pow_max: None, one_time_pre_keys: keys }
 }
 
 fn otpk(id: u32) -> Vec<u8> {
@@ -193,7 +195,7 @@ async fn primeiras_24_horas_da_conta() {
     assert!(matches!(c.request(register(&s, None, Some(keys))).await.unwrap(), ServerMessage::Ack));
     assert_eq!(llen(format!("{p}:otpk:{me}")).await, NEW_ACCOUNT_OTPKS as i64);
     let days = ttl(format!("{p}:bundle:{me}")).await;
-    assert!(days > 0 && days <= NEW_BUNDLE_TTL_SECONDS, "{days}");
+    assert!(days > 0 && days <= NEW_BUNDLE_TTL_SECONDS + DIA, "{days}");
 
     // Mensagens por minuto mais baixas nas primeiras 24 horas.
     let friend = SigningKeyPair::generate();
@@ -207,13 +209,13 @@ async fn primeiras_24_horas_da_conta() {
     let keys: Vec<Vec<u8>> = (1..=50).map(otpk).collect();
     assert!(matches!(c.request(register(&s, None, Some(keys))).await.unwrap(), ServerMessage::Ack));
     assert_eq!(llen(format!("{p}:otpk:{me}")).await, NEW_ACCOUNT_OTPKS as i64);
-    assert!(ttl(format!("{p}:bundle:{me}")).await <= NEW_BUNDLE_TTL_SECONDS);
+    assert!(ttl(format!("{p}:bundle:{me}")).await <= NEW_BUNDLE_TTL_SECONDS + DIA);
 
     // Passadas as 24 horas, a app volta a ligar-se e o bundle fica com o prazo normal.
     expirar(format!("{p}:idade:{me}"), AGE_MARK_SECONDS - 25 * 3600).await;
     drop(c);
     let mut c = client(&relay, &s).await.unwrap();
-    assert!(ttl(format!("{p}:bundle:{me}")).await > NEW_BUNDLE_TTL_SECONDS);
+    assert!(ttl(format!("{p}:bundle:{me}")).await > NEW_BUNDLE_TTL_SECONDS + DIA);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(matches!(c.request(send_to(&uid(&friend), 100)).await.unwrap(), ServerMessage::Ack));
 }
@@ -288,8 +290,8 @@ async fn fila_de_quem_nunca_leu_dura_menos() {
     s.enqueue(Sender::Registered, to.clone(), vec![], vec![1; 10]).await.unwrap();
     assert!(ttl(format!("{p}:queue:{to}")).await <= 7 * 86_400);
     s.mark_read(&to).await.unwrap();
-    assert!(ttl(format!("{p}:bundle:{to}")).await > NEW_BUNDLE_TTL_SECONDS, "conta em uso");
-    assert!(ttl(format!("{p}:bundle:{to}")).await <= BUNDLE_TTL_SECONDS as i64);
+    assert!(ttl(format!("{p}:bundle:{to}")).await > NEW_BUNDLE_TTL_SECONDS + DIA, "conta em uso");
+    assert!(ttl(format!("{p}:bundle:{to}")).await <= BUNDLE_TTL_SECONDS as i64 + DIA);
     s.enqueue(Sender::Registered, to.clone(), vec![], vec![1; 10]).await.unwrap();
     assert!(ttl(format!("{p}:queue:{to}")).await > 7 * 86_400 && ttl(format!("{p}:queue:{to}")).await <= QUEUE_TTL_SECONDS);
     s.delete_account(&to).await.unwrap();
@@ -331,11 +333,11 @@ async fn banir_guarda_a_copia_durante_30_dias() {
     s.expire_backup_of_banned(&owner).await.unwrap();
     assert_eq!(s.backup_get(&lookup, 0).await.unwrap().unwrap().1, vec![1; 100]);
     let left = ttl(format!("{p}:bkpart:{lookup}:{g}:0")).await;
-    assert!(left > 0 && left <= 30 * 86_400, "{left}");
+    assert!(left > 0 && left <= 30 * 86_400 + DIA, "{left}");
     // Levantado o banimento, a copia volta ao prazo normal quando a app abre.
     s.unban(&owner).await.unwrap();
     s.renew_backup_of(&owner, &lookup).await.unwrap();
-    assert!(ttl(format!("{p}:bkpart:{lookup}:{g}:0")).await > 30 * 86_400);
+    assert!(ttl(format!("{p}:bkpart:{lookup}:{g}:0")).await > 30 * 86_400 + DIA);
     s.delete_backup(&owner).await.unwrap();
 }
 

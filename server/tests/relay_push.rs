@@ -7,6 +7,7 @@ use common::*;
 
 use qt_core::primitives::SigningKeyPair;
 use qt_server::client::{RelayClient, RelayConfig};
+use qt_server::limits::Rate;
 use qt_server::protocol::*;
 use qt_server::{ServerConfig, Store};
 use qt_transport::generate_static_keypair;
@@ -64,6 +65,39 @@ async fn so_o_proprio_e_so_tokens_validos() {
         assert!(matches!(r, ServerMessage::Error { .. }), "{bad}: {r:?}");
     }
     assert_eq!(store.get_push_token(&uid(&eve)).await.unwrap(), None);
+}
+
+/// A app manda o token cada vez que se liga: igual, nao muda nada no disco. Com muitos pedidos
+/// seguidos a conta espera, mas desligar as notificacoes e sempre aceite.
+#[tokio::test]
+async fn o_mesmo_token_nao_se_grava_outra_vez_e_ha_um_limite_por_conta() {
+    longe_da_meia_noite().await;
+    let relay = TestRelay::start(ServerConfig { push_token_rate: Rate { burst: 6, per_minute: 1 }, ..ServerConfig::default() }).await;
+    let store = Store::with_prefix("redis://127.0.0.1:6379", &relay.prefix).unwrap();
+    // Conta as escritas na linha da conta.
+    store.sql_de_teste(false, "CREATE TABLE escritas (n INTEGER)").await.unwrap();
+    store.sql_de_teste(false, "CREATE TRIGGER conta_escritas AFTER UPDATE OF token_ate ON conta BEGIN INSERT INTO escritas VALUES (1); END").await.unwrap();
+    let bob = SigningKeyPair::generate();
+    let mut b = client(&relay, &bob).await;
+    let quero = |token: &str| ClientMessage::RegisterPushToken { user_id: uid(&bob), token: token.into() };
+    // (token, escritas ate ai)
+    let hora = "UPDATE conta SET token_ate = token_ate - 86400000";
+    for (token, escritas) in [("", 0), ("um", 1), ("um", 1), ("um", 1), ("dois", 2)] {
+        assert!(matches!(b.request(quero(token)).await.unwrap(), ServerMessage::Ack));
+        assert_eq!(store.sql_de_teste(false, "SELECT n FROM escritas").await.unwrap().len(), escritas, "{token}");
+    }
+    // No dia seguinte o prazo renova-se.
+    store.sql_de_teste(false, hora).await.unwrap();
+    assert!(matches!(b.request(quero("dois")).await.unwrap(), ServerMessage::Ack));
+    assert_eq!(store.sql_de_teste(false, "SELECT n FROM escritas").await.unwrap().len(), 4);
+    assert!(matches!(b.request(quero("tres")).await.unwrap(), ServerMessage::Ack));
+    let r = b.request(quero("quatro")).await.unwrap();
+    assert!(matches!(&r, ServerMessage::Error { reason } if reason == RATE_LIMITED), "{r:?}");
+    assert_eq!(store.get_push_token(&uid(&bob)).await.unwrap().as_deref(), Some("tres"));
+    for _ in 0..3 {
+        assert!(matches!(b.request(quero("")).await.unwrap(), ServerMessage::Ack));
+    }
+    assert_eq!(store.get_push_token(&uid(&bob)).await.unwrap(), None);
 }
 
 #[test]

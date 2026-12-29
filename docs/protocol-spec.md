@@ -463,7 +463,7 @@ Um pedido ↔ uma resposta, sequenciais.
    `signature = Ed25519(IK_sign, "QT-RELAY-AUTH-v1" ‖ hash_do_handshake_Noise)`.
    O `user_id` passa a ser `hex(signing_public)`. Sem autenticação válida → erro
    e fecho. A assinatura liga-se à sessão (channel binding): não é reutilizável.
-2. `RegisterPreKeyBundle{user_id, bundle_bytes, pow?, pow_light?, one_time_pre_keys?}`: só para o próprio
+2. `RegisterPreKeyBundle{user_id, bundle_bytes, pow?, pow_light?, pow_max?, one_time_pre_keys?}`: só para o próprio
    `user_id`; ≤ 24 000 bytes. **Conta nova** (o relay ainda não tem bundle dela): exige `pow`,
    um `nonce` tal que `Argon2id(m = 8 MiB, t = 1, p = 1, "QT-POW-v1" ‖ signing_public ‖ nonce)`
    comece por 7 bits a zero (`core/src/pow.rs`; uns segundos num telemóvel, uma vez por conta).
@@ -471,7 +471,8 @@ Um pedido ↔ uma resposta, sequenciais.
    `SHA-256("QTPOWL1" ‖ signing_public ‖ nonce BE ‖ pow_light BE)` comece por 20 bits a zero. O relay
    verifica-a primeiro e só depois calcula o Argon2id. Um pedido sem ela (apps até à 1.1.x)
    continua a ser aceite, com uma quota e uma vaga só suas, mais pequenas do que as das apps novas
-   (tabela abaixo). Um relay antigo ignora o campo.
+   (tabela abaixo). Um relay antigo ignora o campo. `pow_max` diz quantos bits a app aceita fazer
+   se o relay lhe pedir uma prova maior (secção 11.1).
    `one_time_pre_keys` (até 200, `[4 número BE][32 pública]` cada) substitui as guardadas. Sem
    elas, um bundle de outra instalação (signed pre-key diferente, com número igual ou menor) apaga
    as guardadas, que já ninguém consegue usar (desde 26/11/2026). A app manda um lote por dia e,
@@ -548,9 +549,10 @@ Limites de uso (`server/src/limits.rs`, omissão; só contagens em memória, sem
 |---|---|
 | Ligações autenticadas sem conta neste relay | 2 000, 30 s de inatividade, 120 s no máximo, 200 pedidos; são as primeiras a fechar com o relay cheio |
 | Pedidos sem conta | registo, fila, confirmações, token vazio, estado do acesso, `BackupGet`, `BackupDelete`, `DeleteAccount`; os outros respondem `NOT_REGISTERED` |
-| Registo | 20 seguidos e 10 por minuto por conta; a prova leve é vista primeiro; o Argon2id corre fora das threads do relay, 2 de cada vez, até 10/s; 3 provas erradas fecham a ligação |
+| Registo | 20 seguidos e 10 por minuto por conta; a prova leve é vista primeiro; o Argon2id corre fora das threads do relay, 2 de cada vez (as outras esperam a vez até 2 s), até 10/s; 3 provas erradas fecham a ligação |
 | Registo sem prova leve (apps antigas) | quota à parte: 150 provas por minuto (rajada de 30), uma de cada vez; não gasta a das apps novas |
 | Contas novas | 30 por minuto por relay (rajada de 300), resposta `NO_NEW_ACCOUNTS`: a app passa ao relay seguinte |
+| Contas novas com prova maior (secção 11.1) | à parte das outras: 10 por minuto por relay (rajada de 60) e 600 provas por minuto (rajada de 120), uma de cada vez |
 | Primeiras 24 h da conta | 60 envelopes por minuto, 5 MB/dia em filas, 400 KB/dia de cópias, 200 MB/dia de saída, 20 one-time prekeys, bundle com 7 dias (90 quando a app volta depois das 24 h ou confirma mensagens) |
 | Por conta, por dia | 20 MB em filas, 3 MB de cópias, 2 GB de saída (acabando, ficam só as mensagens) |
 | Saída | 2 MB/s por ligação; páginas de mensagens acima de 240 por minuto demoram mais 1 s |
@@ -558,8 +560,8 @@ Limites de uso (`server/src/limits.rs`, omissão; só contagens em memória, sem
 | Cópias | uma por acabar por conta: a seguinte apaga a anterior |
 | Anexos sem acesso alargado | 20 MB/dia, 60 por hora, 25 % do espaço |
 | Anexos das outras contas | 300 por hora |
-| Anexos | envio parado 15 min perde o lugar; cada um serve até 15 vezes o seu tamanho |
-| Notificações | 1 a cada 10 s; depois de 500 num dia, 1 por minuto |
+| Anexos | envio parado 15 min, ou por acabar 2 h depois de criado, perde o lugar; cada um serve até 15 vezes o seu tamanho |
+| Notificações | 1 a cada 10 s; depois de 500 num dia, 1 por minuto; `RegisterPushToken` com token: 20 seguidos e 10 por minuto por conta |
 | Redis acima de 80 % da memória | contas novas fechadas; contas com menos de 24 h não escrevem |
 | Filas de todas as contas juntas | 1 GB (`RELAY_QUEUE_MAX_TOTAL_MB`); acima disso a resposta é a de fila cheia |
 | Espaço livre no disco | abaixo de 2 GB (`RELAY_DB_MIN_FREE_MB`) contas novas fechadas; quem já tem conta continua |
@@ -567,6 +569,70 @@ Limites de uso (`server/src/limits.rs`, omissão; só contagens em memória, sem
 Com o bloqueio de acesso desligado, só as contas com menos de 24 h contam como "sem acesso alargado".
 Qualquer frame Noise inválido/repetido/fora de ordem encerra a sessão.
 Entrega *at-least-once*: o cliente tem de deduplicar (o `QtClient` faz-o).
+
+### 11.1 Contas novas com uma prova maior (desde 29/12/2026)
+
+Com a quota normal de contas novas cheia, o relay ainda aceita algumas, por uma segunda faixa com quotas
+próprias (`server/src/faixa.rs`), a quem fizer uma prova de trabalho maior. A mesma prova de sempre, com
+mais bits a zero.
+
+1. A app regista-se como até aqui e junta `pow_max`: os bits que aceita fazer.
+2. Há lugar: `Ack`, sem mais trabalho. A quota normal está cheia: `Error{"prova de trabalho maior: <bits>"}`.
+   A resposta é `NO_NEW_ACCOUNTS` se `pow_max` não chegar aos bits pedidos, se faltar (apps até à
+   1.2.0) ou se o relay não puder ter mais contas nenhumas (fechado pelo operador, pouco disco ou
+   Redis quase cheio). Um relay antigo ignora `pow_max` e responde sempre `NO_NEW_ACCOUNTS`.
+3. A app procura outro `nonce` com esses bits, uma `pow_light` para ele com **24 bits** a zero em vez de 20,
+   e repete o pedido, outra vez com `pow_max`.
+
+Pedem-se 9 bits com a faixa folgada e mais um por cada quarto dela já gasto, até 12; descem sozinhos.
+Uma prova com os bits pedidos nos últimos 10 minutos serve, mesmo que agora se peçam mais. Uma prova com
+bits a menos recebe outra vez o pedido; uma errada, `POW_REQUIRED`. O relay só guarda contagens da faixa
+inteira, em memória.
+
+Tempo para fazer cada prova, em `--release`, num só núcleo de um servidor (Xeon a 2,6 GHz, 4,6 ms por
+tentativa). Falta medir num telemóvel:
+
+| Bits | Média | 95 % das vezes, até |
+|---|---|---|
+| 7 (a normal) | 0,6 s | 1,8 s |
+| 9 | 2,3 s | 7 s |
+| 10 | 4,7 s | 14 s |
+| 11 | 9,4 s | 28 s |
+| 12 | 19 s | 56 s |
+
+A `pow_light` de 24 bits junta 1 a 2 s. O relay gasta o mesmo a verificar qualquer uma: uma tentativa.
+
+**Como a app deve usar isto** (ainda nenhuma versão o faz):
+
+* Mandar `pow_max` só no ecrã de criar conta. Pôr 14 e não 12, para o relay poder vir a pedir mais sem uma
+  versão nova da app, e confirmar o valor com medidas num telemóvel lento. Se o relay responder
+  `NO_NEW_ACCOUNTS`, passar ao seguinte da lista, como hoje.
+* Com mais do que um relay na lista, perguntar primeiro a todos com a prova normal. Só quando nenhum
+  tiver lugar é que vale a pena fazer a prova maior, no que pedir menos bits.
+* Fazer a prova em segundo plano, com todos os núcleos menos um, e dizer à pessoa que há muita gente a
+  criar conta e que pode demorar. Deixar cancelar.
+* Guardar o `nonce` e a `pow_light` assim que existirem e, se a ligação cair, repetir o pedido com eles.
+  A prova não está ligada ao relay: serve em qualquer um, também nos antigos, e continua a servir
+  para renovar o registo.
+* Se o pedido voltar com mais bits (passaram os 10 minutos), continuar a procurar a partir do `nonce`
+  onde ia, e não do princípio.
+
+### 11.2 O que fica no disco com data
+
+Desde 29/12/2026, o que o relay guarda por conta em `contas.db` diz só o dia (UTC). A hora do último registo
+e os prazos do bundle, das one-time prekeys, do token das notificações, da cópia de recuperação e das marcas da
+federação são sempre o fim de um dia, e por isso podem durar até um dia a mais do que o indicado neste
+documento. O mesmo vale para a data dos ficheiros das cópias. O que uma versão anterior tenha gravado
+com horas é acertado quando o relay arranca. O esquema da base não muda.
+
+Para o pedido de apagar vindo de outro relay (25.1), que compara a hora assinada com a do último registo,
+a hora exata fica em memória 48 h. Sem ela (o relay reiniciou), vale a hora da última escrita na base antes
+de parar, com 2 minutos de folga. Se nem assim se souber qual foi primeiro, a conta fica, e a
+pessoa volta a pedir.
+
+Continuam com hora: a criação da conta (30 dias, para os limites das contas novas), a última alteração da
+cópia (`copia_em`, que ordena as mudanças entre relays e só muda quando a cópia muda ou é reenviada), a
+prova do pedido de apagar e a marca de conta apagada.
 
 ## 12. Mensagem dentro do ratchet (payload v1) e estados
 
@@ -727,8 +793,11 @@ cliente descarrega os blocos, verifica tudo e pede ao relay `BlobDelete` (so nas
 conversas a dois; nos grupos o relay apaga-o ao fim de 24 h, ver secao 15).
 
 **No relay.** Bytes opacos num ficheiro por anexo (`anexos/<blob_id>`, 0600),
-registo no Redis com TTL de 24 h (`size`, hash do token, completo/incompleto) e
-limpeza do disco de 10 em 10 minutos. Nao fica registado quem criou cada
+registo no Redis (`size`, hash do token, completo/incompleto) e limpeza do disco de 10 em 10
+minutos. Um ficheiro completo fica 24 h. Um envio por acabar perde o lugar ao fim de 15 minutos
+parado ou 2 h depois de criado (desde 29/12/2026; os que estavam a meio contam a partir da
+atualizacao do relay); a app recebe `BlobNotFound` e recomeca. O espaco de um envio por acabar conta
+logo por inteiro. Nao fica registado quem criou cada
 ficheiro. Limites: 27 MiB por ficheiro, espaco total configuravel, espaco minimo livre
 no disco (1 GiB por omissao), anexos novos por conta e por hora, e bytes enviados por conta e por dia (contagem
 so em memoria, que recomeca quando o relay reinicia).
@@ -827,7 +896,9 @@ Implementado em `server/src/push.rs` (relay) e `android/.../Push.kt` (app). Test
 **Registo.** A app, sempre que se liga, envia `RegisterPushToken { user_id, token }` com o token
 do Firebase Cloud Messaging deste telemóvel (só letras, dígitos e `-_:.`, até 4096). Só o próprio
 `user_id` autenticado; `token` vazio apaga (interruptor "Notificações" desligado). Fica em
-`contas.db` durante 90 dias (como o bundle) e é apagado também com `DeleteAccount`.
+`contas.db` durante 90 dias (como o bundle) e é apagado também com `DeleteAccount`. Igual ao que já lá
+está, não se volta a gravar. Acima do limite por conta (secção 11) a resposta é "demasiados pedidos";
+apagar nunca se recusa.
 Desde a 0.9.23 um token só acorda uma conta, a que o registou por último. Se o mesmo token chegar de outra conta (ex.: "Esqueci-me do código"
 apaga a conta só no telemóvel e cria outra), a conta anterior deixa de o ter, se ainda for o dela.
 
@@ -1485,7 +1556,7 @@ continuam a fazer os mesmos pedidos ao seu relay.
   (`{ conta, at_ms, sig }`) é a assinatura do dono (secção 11, ponto 6), guardada 30 dias no relay onde ele fez o
   pedido (`{p}:prova:<conta>`, apagada se a conta se voltar a registar). Uma conta registada no par, ou que
   passou dele para outro relay, e a cópia dela só saem com essa prova, e só se a conta se registou
-  lá pela última vez antes da hora assinada (`{p}:regem:<conta>`); sem ela, a resposta é `Recusado` e fica tudo como estava. A cópia
+  lá pela última vez antes da hora assinada (`regem`: no disco só o dia, ver secção 11.2); sem ela, a resposta é `Recusado` e fica tudo como estava. A cópia
   de uma conta que não é do par sai como antes. `at`
   é a hora da última alteração (`bkat:<conta>`): ganha a mais recente, uma cópia velha nunca passa por
   cima de uma nova nem volta depois de apagada. O que falta enviar a cada par fica numa lista

@@ -148,6 +148,25 @@ pub(crate) fn daqui_a(segundos: i64) -> i64 {
     agora().saturating_add(segundos.saturating_mul(1000))
 }
 
+pub(crate) const DIA_MS: i64 = 86_400_000;
+
+/// O fim do dia (UTC) em que `ms` cai. O que ja e o fim de um dia fica igual.
+pub(crate) fn fim_do_dia(ms: i64) -> i64 {
+    ms.saturating_add(DIA_MS - 1).div_euclid(DIA_MS) * DIA_MS
+}
+
+/// O prazo de um dado de uma conta que acaba daqui a `segundos`: no fim desse dia. Assim a base
+/// guarda os dias e nunca a que horas a app abriu.
+pub(crate) fn dia_daqui_a(segundos: i64) -> i64 {
+    fim_do_dia(daqui_a(segundos))
+}
+
+/// Como `dia_daqui_a`, para a copia de recuperacao. Entre relays os prazos viajam em segundos que
+/// faltam: a hora de folga faz com que o fim de um dia chegue ao outro lado no mesmo dia.
+pub(crate) fn dia_da_copia(segundos: i64) -> i64 {
+    fim_do_dia(daqui_a(segundos).saturating_sub(RENOVAR_MS))
+}
+
 /// Uma renovacao que ganhe menos do que isto (ms) nao se grava.
 pub(crate) const RENOVAR_MS: i64 = 60 * 60 * 1000;
 
@@ -281,7 +300,7 @@ impl Store {
 
     /// Conta em uso: bundle e one-time prekeys passam ao prazo normal.
     pub async fn renew_bundle(&self, user_id: &str) -> Result<(), StoreError> {
-        let (id, prazo) = (Id::de(user_id), daqui_a(BUNDLE_TTL_SECONDS as i64));
+        let (id, prazo) = (Id::de(user_id), dia_daqui_a(BUNDLE_TTL_SECONDS as i64));
         let i = id.clone();
         if self.disco.contas.ler(move |c| Ok(contas::por_renovar(c, &i, agora(), prazo - RENOVAR_MS)?)).await? {
             self.disco.contas.escrever(move |c| Ok(contas::renovar(c, &id, agora(), prazo)?)).await?;
@@ -332,15 +351,16 @@ impl Store {
         let id = Id::de(user_id);
         if new_account == NewAccount::Created {
             let i = id.clone();
-            self.disco.filas.escrever(move |c| Ok(filas::marcar(c, &i, Marca::Nunca, daqui_a(AGE_MARK_SECONDS))?)).await?;
+            self.disco.filas.escrever(move |c| Ok(filas::marcar(c, &i, Marca::Nunca, dia_daqui_a(AGE_MARK_SECONDS))?)).await?;
         }
         let young = new_account != NewAccount::No;
         let prekeys = one_time_pre_keys.map(|keys| if young { keys[..keys.len().min(NEW_ACCOUNT_OTPKS)].to_vec() } else { keys.to_vec() });
+        self.disco.registos.registou(&id);
         self.disco
             .contas
             .escrever(move |c| {
                 let agora = agora();
-                let prazo = daqui_a(if young { NEW_BUNDLE_TTL_SECONDS } else { BUNDLE_TTL_SECONDS as i64 });
+                let prazo = dia_daqui_a(if young { NEW_BUNDLE_TTL_SECONDS } else { BUNDLE_TTL_SECONDS as i64 });
                 match prekeys {
                     Some(p) => contas::trocar_prekeys(c, &id, &p, prazo)?,
                     // Telemovel novo (recuperacao) a registar sem lote (a app manda-o uma vez por
@@ -371,7 +391,7 @@ impl Store {
         let id = Id::de(&user_id);
         self.disco
             .contas
-            .escrever(move |c| Ok(contas::guardar_bundle(c, &id, &bundle_bytes, daqui_a(BUNDLE_TTL_SECONDS as i64))?))
+            .escrever(move |c| Ok(contas::guardar_bundle(c, &id, &bundle_bytes, dia_daqui_a(BUNDLE_TTL_SECONDS as i64))?))
             .await
     }
 
@@ -395,6 +415,7 @@ impl Store {
         ate_ao_fim(async move {
             let _vez = vez;
             let i = id.clone();
+            disco.registos.esquecer(&id);
             disco
                 .filas
                 .escrever(move |c| {
@@ -416,10 +437,16 @@ impl Store {
     /// deixa de o ter. Antes o telemovel continuava a tocar por chamadas para a conta antiga.
     pub async fn set_push_token(&self, user_id: &str, token: Option<&str>) -> Result<(), StoreError> {
         let (id, token) = (Id::de(user_id), token.map(str::to_string));
+        let prazo = dia_daqui_a(PUSH_TTL_SECONDS as i64);
+        // A app manda-o cada vez que se liga: quase sempre ja ca esta.
+        let (i, t) = (id.clone(), token.clone());
+        if self.disco.contas.ler(move |c| Ok(contas::token_certo(c, &i, t.as_deref(), agora(), prazo - RENOVAR_MS)?)).await? {
+            return Ok(());
+        }
         self.disco
             .contas
             .escrever(move |c| match token {
-                Some(t) => Ok(contas::guardar_token(c, &id, &t, daqui_a(PUSH_TTL_SECONDS as i64))?),
+                Some(t) => Ok(contas::guardar_token(c, &id, &t, prazo)?),
                 None => Ok(contas::tirar(c, &id, Dado::Token)?),
             })
             .await
@@ -432,7 +459,7 @@ impl Store {
     /// Substitui as one-time prekeys do utilizador (com o prazo do bundle).
     pub async fn replace_one_time_prekeys(&self, user_id: &str, keys: &[Vec<u8>]) -> Result<(), StoreError> {
         let (id, keys) = (Id::de(user_id), keys.to_vec());
-        self.disco.contas.escrever(move |c| Ok(contas::trocar_prekeys(c, &id, &keys, daqui_a(BUNDLE_TTL_SECONDS as i64))?)).await
+        self.disco.contas.escrever(move |c| Ok(contas::trocar_prekeys(c, &id, &keys, dia_daqui_a(BUNDLE_TTL_SECONDS as i64))?)).await
     }
 
     /// Tira (e apaga) uma one-time prekey do utilizador, se houver. So sai daqui depois de estar
@@ -1126,7 +1153,7 @@ impl Store {
             .disco
             .contas
             .escrever(move |c| {
-                let (agora, prazo) = (agora(), daqui_a(ttl));
+                let (agora, prazo) = (agora(), dia_da_copia(ttl));
                 match contas::copia(c, &l, agora)? {
                     Some(old) if old.geracao != g => contas::tirar_partes(c, &l, &old.geracao)?,
                     _ => {}
@@ -1149,7 +1176,7 @@ impl Store {
             .await?;
         // O ficheiro "envelhece" o que ja passou do prazo, para a limpeza o apagar na altura.
         if let (Some(b), true) = (&self.backups, ttl < BACKUP_TTL_SECONDS) {
-            b.set_age(lookup, std::time::Duration::from_secs((BACKUP_TTL_SECONDS - ttl) as u64)).await?;
+            b.datar(lookup, dia_da_copia(ttl)).await?;
         }
         drop(turn);
         // Palavras novas: a copia das palavras antigas desta conta deixa de servir.
@@ -1250,7 +1277,7 @@ impl Store {
             .disco
             .contas
             .escrever(move |c| {
-                let (agora, prazo) = (agora(), daqui_a(ttl));
+                let (agora, prazo) = (agora(), dia_da_copia(ttl));
                 let Some(copia) = contas::copia(c, &l, agora)? else { return Ok(false) };
                 contas::prolongar(c, &id, Dado::Copia, agora, prazo)?;
                 contas::prolongar(c, &id, Dado::CopiaEm, agora, prazo)?;
@@ -1262,12 +1289,13 @@ impl Store {
             })
             .await?;
         if let (true, Some(b)) = (ha_copia, &self.backups) {
-            if ttl == BACKUP_TTL_SECONDS {
-                // App aberta: uma copia que ainda esteja na base passa para um ficheiro.
-                self.backup_move_or_touch(b, lookup).await?;
+            if ttl > BACKUP_TTL_SECONDS - 86_400 {
+                // App aberta: uma copia que ainda esteja na base passa para um ficheiro. A data do
+                // ficheiro acerta-a a limpeza, no dia seguinte (`sweep_backups`).
+                self.backup_move(b, lookup).await?;
             } else {
                 // Banida: o ficheiro envelhece, para a limpeza o apagar quando o indice expirar.
-                b.set_age(lookup, std::time::Duration::from_secs((BACKUP_TTL_SECONDS - ttl).max(0) as u64)).await?;
+                b.datar(lookup, dia_da_copia(ttl)).await?;
             }
         }
         Ok(())
@@ -1425,7 +1453,7 @@ impl Store {
         self.disco
             .contas
             .escrever(move |c| {
-                contas::guardar(c, &id, Dado::PorVerificar, 1, daqui_a(BUNDLE_TTL_SECONDS as i64))?;
+                contas::guardar(c, &id, Dado::PorVerificar, 1, dia_daqui_a(BUNDLE_TTL_SECONDS as i64))?;
                 Ok(contas::lista_por(c, contas::VERIFICAR, &id)?)
             })
             .await

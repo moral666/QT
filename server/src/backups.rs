@@ -14,9 +14,11 @@
 //! Ficheiro: `SBK1`, numero de partes (1 byte), tamanho de cada parte (4 bytes LE) e as partes.
 
 use crate::contas::{self, Id};
-use crate::store::{agora, Store, StoreError, BACKUP_TTL_SECONDS};
+use crate::relogio::Relogio;
+use crate::store::{agora, fim_do_dia, Store, StoreError, BACKUP_TTL_SECONDS, DIA_MS};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -36,11 +38,13 @@ pub struct BackupConfig {
     /// Espaco que fica sempre livre no disco: abaixo disto nao se escrevem copias. Maior que o
     /// dos anexos, para as copias nunca lhes tirarem o lugar.
     pub min_free_bytes: u64,
+    /// As horas (os testes adiantam-nas).
+    pub relogio: Relogio,
 }
 
 impl BackupConfig {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into(), min_free_bytes: 2 * 1024 * 1024 * 1024 }
+        Self { dir: dir.into(), min_free_bytes: 2 * 1024 * 1024 * 1024, relogio: Relogio::default() }
     }
 }
 
@@ -49,6 +53,8 @@ pub(crate) struct Backups {
     /// Escrever, passar da base para ficheiro, apagar e limpar: um de cada vez. Sao raros e curtos, e assim
     /// uma copia antiga a ser movida nunca passa por cima de uma nova.
     lock: Arc<Mutex<()>>,
+    /// O dia (ms) em que a limpeza acertou as datas dos ficheiros.
+    acertadas: AtomicI64,
 }
 
 impl Backups {
@@ -58,7 +64,7 @@ impl Backups {
         let probe = cfg.dir.join("teste.tmp");
         std::fs::write(&probe, b"ok")?;
         std::fs::remove_file(&probe)?;
-        Ok(Self { cfg, lock: Arc::default() })
+        Ok(Self { cfg, lock: Arc::default(), acertadas: Default::default() })
     }
 
     pub(crate) async fn turn(&self) -> Turn {
@@ -131,17 +137,62 @@ impl Backups {
         .await
     }
 
-    /// A data do ficheiro passa a ser `ago` atras (zero = agora). E dela que a limpeza conta os
-    /// 90 dias. Um ficheiro que nao exista nao e erro.
-    pub(crate) async fn set_age(&self, lookup: &str, ago: Duration) -> Result<(), StoreError> {
+    /// Uma copia que acaba em `prazo` (ms): a data do ficheiro passa a ser 90 dias antes. E dela
+    /// que a limpeza conta os 90 dias. Um ficheiro que nao exista nao e erro.
+    pub(crate) async fn datar(&self, lookup: &str, prazo: i64) -> Result<(), StoreError> {
         let lookup = lookup.to_string();
-        self.blocking(move |cfg| match std::fs::OpenOptions::new().write(true).open(file_path(&cfg.dir, &lookup)?) {
-            Ok(f) => f.set_modified(SystemTime::now() - ago),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e),
+        self.blocking(move |cfg| {
+            let data = prazo - BACKUP_TTL_MS;
+            if data >= cfg.relogio.agora_ms() as i64 {
+                return Ok(());
+            }
+            datar_ficheiro(&file_path(&cfg.dir, &lookup)?, None, data)
         })
         .await
     }
+
+    /// Os ficheiros com data de antes de `hoje` (ms), por lookup, na pasta `{prefixo}`.
+    async fn datas(&self, prefixo: u8, hoje: i64) -> Result<Vec<(String, i64)>, StoreError> {
+        self.blocking(move |cfg| {
+            let entries = match std::fs::read_dir(cfg.dir.join(format!("{prefixo:02x}"))) {
+                Ok(e) => e,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+                Err(e) => return Err(e),
+            };
+            let mut out = Vec::new();
+            for entry in entries {
+                let entry = entry?;
+                let name = entry.file_name().to_string_lossy().into_owned();
+                // Apagado entretanto: nada a acertar.
+                let Some(data) = entry.metadata().ok().and_then(|m| data_ms(&m)) else { continue };
+                if data < hoje && crate::protocol::is_hex_of_len(&name, 64) {
+                    out.push((name, data));
+                }
+            }
+            Ok(out)
+        })
+        .await
+    }
+}
+
+const BACKUP_TTL_MS: i64 = BACKUP_TTL_SECONDS * 1000;
+
+fn data_ms(m: &std::fs::Metadata) -> Option<i64> {
+    Some(m.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_millis() as i64)
+}
+
+/// `era`: so se a data ainda for esta (senao, entretanto chegou uma copia nova).
+fn datar_ficheiro(path: &Path, era: Option<i64>, data: i64) -> io::Result<()> {
+    let f = match std::fs::OpenOptions::new().write(true).open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let atual = data_ms(&f.metadata()?);
+    if atual == Some(data) || (era.is_some() && atual != era) {
+        return Ok(());
+    }
+    f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(data.max(0) as u64))
 }
 
 /// `lookup` vai para o nome do ficheiro: so 64 caracteres hexadecimais.
@@ -235,7 +286,7 @@ fn write_file(cfg: &BackupConfig, lookup: &str, parts: &[Vec<u8>]) -> io::Result
 
 /// Candidatos a apagar: copias paradas ha mais de 90 dias (`Some(lookup)`, falta confirmar que
 /// nao tem indice) e temporarios abandonados (`None`). Ficheiros com outros nomes ficam.
-fn old_files(dir: &Path) -> io::Result<Vec<(Option<String>, PathBuf)>> {
+fn old_files(dir: &Path, agora_ms: u64) -> io::Result<Vec<(Option<String>, PathBuf)>> {
     let mut out = Vec::new();
     for sub in std::fs::read_dir(dir)? {
         let sub = sub?;
@@ -246,7 +297,7 @@ fn old_files(dir: &Path) -> io::Result<Vec<(Option<String>, PathBuf)>> {
             let file = file?;
             let name = file.file_name().to_string_lossy().into_owned();
             // Apagado entretanto ou com data no futuro: fica para a proxima.
-            let Some(age) = file.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()) else { continue };
+            let Some(age) = file.metadata().ok().and_then(|m| data_ms(&m)).and_then(|d| agora_ms.checked_sub(d as u64)).map(Duration::from_millis) else { continue };
             if name.ends_with(".tmp") {
                 if age > TMP_MAX_AGE {
                     out.push((None, file.path()));
@@ -260,17 +311,16 @@ fn old_files(dir: &Path) -> io::Result<Vec<(Option<String>, PathBuf)>> {
 }
 
 impl Store {
-    /// Passa para um ficheiro a copia que ainda esta na base (so sai de la depois de gravada); se
-    /// ja esta num ficheiro, marca-o como usado agora.
-    pub(crate) async fn backup_move_or_touch(&self, backups: &Backups, lookup: &str) -> Result<(), StoreError> {
+    /// Passa para um ficheiro a copia que ainda esta na base (so sai de la depois de gravada).
+    pub(crate) async fn backup_move(&self, backups: &Backups, lookup: &str) -> Result<(), StoreError> {
         if self.copia_na_base(lookup).await?.is_none() {
-            return backups.set_age(lookup, Duration::ZERO).await;
+            return Ok(());
         }
         let turn = backups.turn().await;
         // Relido ja na nossa vez: entretanto pode ter chegado uma copia nova ou ter sido apagada.
         // Se na base so ha parte (um reenvio a meio), a copia inteira e a do ficheiro.
         let Some((geracao, chunks)) = self.copia_na_base(lookup).await? else {
-            return backups.set_age(lookup, Duration::ZERO).await;
+            return Ok(());
         };
         let _turn = backups.write(turn, lookup, chunks).await?;
         let l = Id::de(lookup);
@@ -290,12 +340,50 @@ impl Store {
             .await
     }
 
+    /// Uma vez por dia: a data de cada ficheiro passa a ser o fim do ultimo dia em que a app dessa
+    /// conta abriu (o prazo do indice menos 90 dias). Ao abrir a app nao se toca no ficheiro, para o
+    /// disco nao ficar com a hora.
+    async fn acertar_datas(&self, backups: &Backups) -> Result<(), StoreError> {
+        let hoje = (backups.cfg.relogio.agora_ms() / DIA_MS as u64) as i64 * DIA_MS;
+        if backups.acertadas.load(Ordering::Relaxed) == hoje {
+            return Ok(());
+        }
+        for prefixo in 0..=u8::MAX {
+            let ficheiros = backups.datas(prefixo, hoje).await?;
+            if ficheiros.is_empty() {
+                continue;
+            }
+            let mudam: Vec<(String, i64, i64)> = self
+                .disco
+                .contas
+                .ler(move |c| {
+                    let mut mudam = Vec::new();
+                    for (lookup, era) in ficheiros {
+                        let do_indice = contas::copia(c, &Id::de(&lookup), agora())?.map(|k| fim_do_dia(k.expira) - BACKUP_TTL_MS);
+                        let data = do_indice.filter(|d| *d <= hoje).unwrap_or(fim_do_dia(era));
+                        if data != era {
+                            mudam.push((lookup, era, data));
+                        }
+                    }
+                    Ok(mudam)
+                })
+                .await?;
+            if !mudam.is_empty() {
+                let _turn = backups.turn().await;
+                backups.blocking(move |cfg| mudam.iter().try_for_each(|(l, era, data)| datar_ficheiro(&file_path(&cfg.dir, l)?, Some(*era), *data))).await?;
+            }
+        }
+        backups.acertadas.store(hoje, Ordering::Relaxed);
+        Ok(())
+    }
+
     /// Limpeza das copias em ficheiros. Um ficheiro so sai se estiver parado ha mais de 90 dias E
     /// ja nao tiver indice: uma base reposta de uma copia antiga nao leva os ficheiros logo.
     /// Devolve quantos apagou.
     pub async fn sweep_backups(&self) -> Result<u64, StoreError> {
         let Some(backups) = &self.backups else { return Ok(0) };
-        let candidates = backups.blocking(|cfg| old_files(&cfg.dir)).await?;
+        self.acertar_datas(backups).await?;
+        let candidates = backups.blocking(|cfg| old_files(&cfg.dir, cfg.relogio.agora_ms())).await?;
         let mut removed = 0;
         for (lookup, path) in candidates {
             let _turn = backups.turn().await;

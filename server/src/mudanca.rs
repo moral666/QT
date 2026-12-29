@@ -61,6 +61,8 @@ fn erro_de_ficheiro(o_que: &str) -> impl Fn(std::io::Error) -> StoreError + '_ {
 pub(crate) async fn abrir(cliente: &redis::Client, prefixo: &str, cfg: BaseConfig) -> Result<Disco, String> {
     let trinco = Trinco::fechar(&cfg.dir)?;
     let dir = cfg.dir.clone();
+    // Antes de tudo: abrir a base ja lhe pode mexer.
+    let ultima_escrita = base::ultima_escrita(&dir);
     let mut estado = ver_base(&dir, &cfg.chave)?;
     if estado.as_deref() == Some(DEVOLVIDA) {
         // A volta ao Redis acabou, menos a mudanca de nome destes ficheiros.
@@ -79,8 +81,9 @@ pub(crate) async fn abrir(cliente: &redis::Client, prefixo: &str, cfg: BaseConfi
         ponto("antes-de-acabar");
         guardar_estado(&dir, &cfg.chave, FEITA).map_err(|e| e.to_string())?;
     }
-    let disco = Disco::abrir(cfg, trinco).map_err(|e| e.to_string())?;
+    let disco = Disco::abrir(cfg, trinco, ultima_escrita).map_err(|e| e.to_string())?;
     acertar(&disco).await.map_err(|e| e.to_string())?;
+    acertar_dias(&disco).await.map_err(|e| e.to_string())?;
     if estado.as_deref() == Some(FEITA) {
         avisar_de_contas_no_redis(cliente.clone(), prefixo.to_string());
     }
@@ -202,6 +205,20 @@ async fn acertar(disco: &Disco) -> Result<(), StoreError> {
     }
     let banidas = disco.contas.ler(|c| Ok(contas::banidas(c)?)).await?;
     disco.filas.escrever(move |c| Ok(banidas.iter().try_for_each(|id| filas::esvaziar(c, id))?)).await
+}
+
+/// Contas de cada vez, para nao encher o `-wal`.
+const LOTE_DO_ACERTO: usize = 2_000;
+
+/// O que veio do Redis ou de um relay anterior a 29/12/2026 passa a ter so o dia (ver
+/// `contas::acertar_dias`). Nas vezes seguintes nao ha nada para mudar.
+async fn acertar_dias(disco: &Disco) -> Result<(), StoreError> {
+    let mut depois_de = i64::MIN;
+    while let Some(ultima) = disco.contas.escrever(move |c| Ok(contas::acertar_dias(c, depois_de, LOTE_DO_ACERTO)?)).await? {
+        depois_de = ultima;
+    }
+    disco.contas.escrever(|c| Ok(contas::acertar_dias_das_copias(c)?)).await?;
+    disco.filas.escrever(|c| Ok(filas::acertar_dias(c)?)).await
 }
 
 /// Uma base vazia, ja em uso (testes e demonstracoes).

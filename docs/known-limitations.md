@@ -35,7 +35,8 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
     60 pedidos de bundle por minuto por conta, e prova de trabalho (Argon2id, uns segundos)
     para criar conta. As apps novas juntam uma prova leve, que o relay verifica primeiro; as que
     não a mandam (até à 1.1.x) têm uma quota própria mais pequena, por isso, com muita gente a criar
-    conta ao mesmo tempo, podem ter de tentar mais vezes. Um atacante com muitas máquinas continua a conseguir criar contas.
+    conta ao mesmo tempo, podem ter de tentar mais vezes. Desde 29/12/2026 há mais 10 contas novas por minuto
+    para quem fizer uma prova maior, mas nenhuma app a pede ainda. Um atacante com muitas máquinas continua a conseguir criar contas.
     Desde 19/10/2026 há limites de ligações (100 por IP no HAProxy, 2 000 por autenticar e 8 por
     conta no relay), mas criar contas custa pouco, por isso os limites por conta contornam-se
     com contas novas. Desde 22/10/2026 só contas registadas (com bundle) escrevem no relay, e só

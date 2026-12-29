@@ -92,6 +92,7 @@ async fn login(url: &str, s: &SigningKeyPair) -> Result<(Ws, NoiseTransport), St
         bundle_bytes,
         pow: qt_core::pow::pow_solve(&s.verifying_key.to_bytes(), qt_core::pow::POW_BITS),
         pow_light: None,
+        pow_max: None,
         one_time_pre_keys: None,
     };
     match req(&mut ws, &mut n, &reg).await? {

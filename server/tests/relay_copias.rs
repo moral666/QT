@@ -167,7 +167,7 @@ fn uid(s: &SigningKeyPair) -> String {
 
 async fn registar_em(c: &mut RelayClient, s: &SigningKeyPair) -> ServerMessage {
     let pow = qt_core::pow::pow_solve(&s.verifying_key.to_bytes(), qt_core::pow::POW_BITS);
-    c.request(ClientMessage::RegisterPreKeyBundle { user_id: uid(s), bundle_bytes: valid_bundle(s, 1), pow, pow_light: None, one_time_pre_keys: None })
+    c.request(ClientMessage::RegisterPreKeyBundle { user_id: uid(s), bundle_bytes: valid_bundle(s, 1), pow, pow_light: None, pow_max: None, one_time_pre_keys: None })
         .await
         .unwrap()
 }
@@ -458,6 +458,70 @@ async fn conta_registada_depois_do_pedido_nao_sai() {
     assert_eq!(apagada_no_b_com_o_a_parado(Pedir::ContaAssinada, None, true).await, (Estado::Tenho, true));
 }
 
+/// O que acontece ao relay da conta entre o registo e a chegada do pedido para a apagar.
+#[derive(Clone, Copy, PartialEq)]
+enum Reinicio {
+    Nao,
+    /// Ja estava parado quando o dono fez o pedido no outro.
+    ParadoNoPedido,
+    /// Reiniciou depois do pedido.
+    DepoisDoPedido,
+}
+
+/// O dono abre a app no relay a e, no mesmo dia, apaga a conta no b, com o a sem responder.
+/// `de_novo`: volta a registar-se no a depois do pedido. Devolve o estado da conta no a.
+async fn abrir_e_apagar_no_mesmo_dia(de_novo: bool, reinicio: Reinicio) -> Estado {
+    let d = Dois::novos().await;
+    let (alice, mut c) = conta(&d.a).await;
+    ack(registar_em(&mut c, &alice).await);
+    drop(c);
+    d.cortar().await;
+    let mut no_b = ligar(&d.b.url, &alice).await;
+    ack(registar_em(&mut no_b, &alice).await);
+    let hora = agora();
+    let sig = Some(assinar(Removal::Account, &alice, hora));
+    ack(no_b.request(ClientMessage::DeleteAccount { user_id: uid(&alice), at_ms: Some(hora), sig }).await.unwrap());
+    if de_novo {
+        ack(registar_em(&mut ligar(&d.a.url, &alice).await, &alice).await);
+    }
+    match reinicio {
+        Reinicio::Nao => {}
+        Reinicio::ParadoNoPedido => d.a.store.reiniciado_de_teste(hora - 5 * 60_000),
+        Reinicio::DepoisDoPedido => d.a.store.reiniciado_de_teste(agora()),
+    }
+    d.repor().await;
+    d.b.fed.copia_mudou(&uid(&alice)).await;
+    let mut vazia = 0;
+    while vazia < 10 {
+        vazia = if d.b.store.bk_sync_len("a").await.unwrap() == 0 { vazia + 1 } else { 0 };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    d.a.store.fed_estado(&uid(&alice)).await.unwrap()
+}
+
+#[tokio::test]
+async fn abrir_a_app_e_apagar_a_conta_no_mesmo_dia_apaga() {
+    longe_da_meia_noite().await;
+    let (seguido, parado) =
+        tokio::join!(abrir_e_apagar_no_mesmo_dia(false, Reinicio::Nao), abrir_e_apagar_no_mesmo_dia(false, Reinicio::ParadoNoPedido));
+    assert_eq!((seguido, parado), (Estado::Apagada, Estado::Apagada));
+}
+
+#[tokio::test]
+async fn apagar_e_voltar_a_registar_no_mesmo_dia_fica() {
+    longe_da_meia_noite().await;
+    let (seguido, reiniciado) =
+        tokio::join!(abrir_e_apagar_no_mesmo_dia(true, Reinicio::Nao), abrir_e_apagar_no_mesmo_dia(true, Reinicio::DepoisDoPedido));
+    assert_eq!((seguido, reiniciado), (Estado::Tenho, Estado::Tenho));
+}
+
+/// Reiniciou entretanto e ja nao se sabe o que veio primeiro: a conta fica.
+#[tokio::test]
+async fn sem_se_saber_o_que_veio_primeiro_a_conta_fica() {
+    longe_da_meia_noite().await;
+    assert_eq!(abrir_e_apagar_no_mesmo_dia(false, Reinicio::DepoisDoPedido).await, Estado::Tenho);
+}
+
 #[tokio::test]
 async fn falhas_com_um_par_em_baixo_ficam_contadas() {
     use qt_server::stats::STATS;
@@ -499,7 +563,7 @@ async fn copia_antiga_vai_na_revisao_e_o_prazo_acompanha() {
     d.a.fed.copia_mudou(&id).await;
     for _ in 0..100 {
         let ttl = d.b.store.backup_state(&id).await.unwrap().copia.map_or(0, |c| c.ttl);
-        if ttl > 0 && ttl <= qt_server::store::BANNED_BACKUP_TTL_SECONDS {
+        if ttl > 0 && ttl <= qt_server::store::BANNED_BACKUP_TTL_SECONDS + 86_400 {
             return;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;

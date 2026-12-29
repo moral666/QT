@@ -108,6 +108,39 @@ async fn token_de_notificacoes_so_com_conta_registada() {
     assert!(matches!(c.request(token("abc:def")).await.unwrap(), ServerMessage::Ack));
 }
 
+/// So duas provas se verificam de cada vez: as outras esperam pela vez delas, nao sao recusadas.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dez_registos_ao_mesmo_tempo_entram_todos() {
+    use qt_core::pow::{pow_light_solve, pow_solve, POW_BITS, POW_LIGHT_BITS};
+    let relay = TestRelay::start(fast_cfg()).await;
+    let provas: Vec<_> = (0..10)
+        .map(|_| {
+            std::thread::spawn(|| {
+                let s = SigningKeyPair::generate();
+                let chave = s.verifying_key.to_bytes();
+                let pow = pow_solve(&chave, POW_BITS).unwrap();
+                (s, pow, pow_light_solve(&chave, pow, POW_LIGHT_BITS))
+            })
+        })
+        .collect();
+    let mut ligadas = Vec::new();
+    for p in provas {
+        let (s, pow, pow_light) = p.join().unwrap();
+        ligadas.push((ligar(&relay, &s).await, s, pow, pow_light));
+    }
+    let mut pedidos = tokio::task::JoinSet::new();
+    for (mut c, s, pow, pow_light) in ligadas {
+        pedidos.spawn(async move {
+            let msg = ClientMessage::RegisterPreKeyBundle { user_id: uid(&s), bundle_bytes: valid_bundle(&s, 1), pow: Some(pow), pow_light, pow_max: None, one_time_pre_keys: None };
+            c.request(msg).await.unwrap()
+        });
+    }
+    while let Some(r) = pedidos.join_next().await {
+        let r = r.unwrap();
+        assert!(matches!(r, ServerMessage::Ack), "{r:?}");
+    }
+}
+
 #[tokio::test]
 async fn anexo_novo_so_com_conta_registada() {
     let dir = std::env::temp_dir().join(format!("qt-registo-anexos-{}", std::process::id()));

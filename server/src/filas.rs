@@ -5,7 +5,7 @@
 //! continua "cego": `selo` (quem enviou) e `corpo` chegam cifrados e ficam como chegaram.
 
 use crate::contas::{self, Id};
-use crate::store::{QueuedMessage, StoreError};
+use crate::store::{QueuedMessage, StoreError, DIA_MS};
 use rusqlite::{params, Connection, OptionalExtension};
 
 pub(crate) const VERSAO: i64 = 1;
@@ -76,6 +76,12 @@ pub(crate) fn marcada(c: &Connection, id: &Id, marca: Marca, agora: i64) -> rusq
 
 pub(crate) fn marcadas(c: &Connection, marca: Marca, agora: i64) -> rusqlite::Result<Vec<Id>> {
     c.prepare_cached("SELECT id FROM marca WHERE tipo = ?1 AND expira > ?2")?.query_map(params![marca as i64, agora], |r| r.get(0))?.collect()
+}
+
+/// Como `contas::acertar_dias`: a marca de quem ainda nao leu nada tem a data em que a conta nasceu.
+pub(crate) fn acertar_dias(c: &Connection) -> rusqlite::Result<()> {
+    c.execute("UPDATE marca SET expira = (expira + ?1 - 1) / ?1 * ?1 WHERE tipo = ?2 AND expira % ?1 <> 0", params![DIA_MS, Marca::Nunca as i64])?;
+    Ok(())
 }
 
 /// Os limites de uma fila e o de todas juntas (0 = sem limite).

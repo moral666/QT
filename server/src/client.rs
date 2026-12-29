@@ -215,7 +215,7 @@ impl RelayClient {
         let pow = qt_core::pow::pow_solve(&key, qt_core::pow::POW_BITS);
         let pow_light = pow.and_then(|n| qt_core::pow::pow_light_solve(&key, n, qt_core::pow::POW_LIGHT_BITS));
         Self::expect_ack(
-            self.request(ClientMessage::RegisterPreKeyBundle { user_id: uid, bundle_bytes, pow, pow_light, one_time_pre_keys: None })
+            self.request(ClientMessage::RegisterPreKeyBundle { user_id: uid, bundle_bytes, pow, pow_light, pow_max: None, one_time_pre_keys: None })
                 .await?,
         )
     }

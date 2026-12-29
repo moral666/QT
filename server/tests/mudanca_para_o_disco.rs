@@ -29,6 +29,20 @@ fn das_contas(tudo: &BTreeMap<String, common::antes::Chave>) -> BTreeMap<String,
     tudo.iter().filter(|(n, _)| !e_global(n)).map(|(n, v)| (n.clone(), v.clone())).collect()
 }
 
+/// O prazo que faltava no Redis e o que falta agora. O que se renova ao abrir a app passa a acabar
+/// ao fim do dia (UTC); o resto fica igual.
+fn mesmo_prazo(nome: &str, antes: i64, agora: i64, folga: i64) -> bool {
+    const DO_DIA: [&str; 13] =
+        ["bundle:", "otpk:", "push:", "pushowner:", "regem:", "fed:pv:", "fed:movida:", "bkof:", "bkat:", "bkhead:", "bkown:", "bkpart:", "nunca:"];
+    // As partes de uma copia a meio do envio duram meia hora.
+    if antes < DIA || !DO_DIA.iter().any(|n| nome.starts_with(n)) {
+        return (antes - agora).abs() <= folga;
+    }
+    let ja = agora_ms() / 1000;
+    let fim = |falta: i64| (ja + falta + DIA - 1) / DIA * DIA - ja;
+    [-folga, 0, folga].iter().any(|f| (fim(antes + f) - agora).abs() <= folga)
+}
+
 /// A base tem tudo o que o Redis tinha, com os mesmos prazos e mais nada.
 async fn conferir_nomes_e_prazos(s: &Store, antes: &BTreeMap<String, common::antes::Chave>) {
     let mut falta: BTreeMap<String, common::antes::Chave> =
@@ -43,7 +57,7 @@ async fn conferir_nomes_e_prazos(s: &Store, antes: &BTreeMap<String, common::ant
             n => n.to_string(),
         };
         let (valores, ttl) = falta.remove(&nome).unwrap_or_else(|| panic!("a mais na base: {nome}"));
-        assert!((g.ttl - ttl).abs() <= 5, "{nome}: faltavam {ttl} s e agora faltam {}", g.ttl);
+        assert!(mesmo_prazo(&nome, ttl, g.ttl, 5), "{nome}: faltavam {ttl} s e agora faltam {}", g.ttl);
         assert_eq!(g.len, valores.len() as i64, "{nome}");
     }
     assert!(falta.is_empty(), "falta na base: {:?}", falta.keys());
@@ -121,7 +135,7 @@ async fn tudo_passa_para_o_disco_com_os_mesmos_prazos_e_volta_ao_redis() {
 
     // Voltar atras: tudo como estava no Redis, menos as one-time prekeys.
     voltar_ao_redis(REDIS, &p, &pasta.dados(), &Chave::nova(CHAVE)).await.unwrap();
-    conferir_a_volta(&antes, &redis.tudo().await);
+    conferir_a_volta(&antes, &redis.tudo().await, 15);
     assert!(pasta.ficheiros().iter().all(|f| f == "trinco" || f.contains(".devolvida-")), "{:?}", pasta.ficheiros());
 
     // E outra vez para o disco.
@@ -134,12 +148,12 @@ async fn tudo_passa_para_o_disco_com_os_mesmos_prazos_e_volta_ao_redis() {
 }
 
 /// O Redis depois de voltar atras contra o que la estava antes de tudo.
-fn conferir_a_volta(antes: &BTreeMap<String, common::antes::Chave>, depois: &BTreeMap<String, common::antes::Chave>) {
+fn conferir_a_volta(antes: &BTreeMap<String, common::antes::Chave>, depois: &BTreeMap<String, common::antes::Chave>, folga: i64) {
     let antes: BTreeMap<_, _> = antes.iter().filter(|(n, _)| !n.starts_with("otpk:")).collect();
     assert_eq!(depois.keys().collect::<Vec<_>>(), antes.keys().copied().collect::<Vec<_>>());
     for (nome, (valor, ttl)) in depois {
         let (era, ttl_antes) = antes[nome];
-        assert!((ttl - ttl_antes).abs() <= 15, "{nome}: prazo {ttl_antes} e agora {ttl}");
+        assert!(mesmo_prazo(nome, *ttl_antes, *ttl, folga), "{nome}: prazo {ttl_antes} e agora {ttl}");
         if nome == "seq" {
             let n = |v: &[Vec<u8>]| String::from_utf8(v[0].clone()).unwrap().parse::<u64>().unwrap();
             assert!(n(valor) >= n(era), "os ids nunca recuam");
@@ -147,6 +161,11 @@ fn conferir_a_volta(antes: &BTreeMap<String, common::antes::Chave>, depois: &BTr
             // As mensagens tem ids novos; o resto e igual.
             let sem_id = |v: &[Vec<u8>]| v.iter().map(|e| e[8..].to_vec()).collect::<Vec<_>>();
             assert_eq!(sem_id(valor), sem_id(era), "{nome}");
+        } else if nome.starts_with("regem:") {
+            // Do ultimo registo fica so o dia.
+            let n = |v: &[Vec<u8>]| String::from_utf8(v[0].clone()).unwrap().parse::<i64>().unwrap();
+            let dia = DIA * 1000;
+            assert_eq!(n(valor), (n(era) + dia - 1) / dia * dia, "{nome}");
         } else {
             assert_eq!(valor, era, "{nome}");
         }
@@ -237,7 +256,7 @@ async fn conferir_nomes_e_prazos_de_muitas(s: &Store, antes: &BTreeMap<String, c
             continue;
         }
         let agora = na_base.get(&nome).unwrap_or_else(|| panic!("falta na base: {nome}"));
-        assert!((ttl - agora).abs() <= 90, "{nome}: faltavam {ttl} s e agora faltam {agora}");
+        assert!(mesmo_prazo(&nome, ttl, *agora, 90), "{nome}: faltavam {ttl} s e agora faltam {agora}");
     }
 }
 
@@ -264,7 +283,7 @@ fn a_volta_ao_redis_recomeca_de_onde_parou() {
             }
             if acabar {
                 assert!(p.correr(&["voltar-ao-redis"], None).success(), "{ponto}: {}", p.ler_registo());
-                conferir_a_volta_com_folga(&antes, &redis.tudo().await);
+                conferir_a_volta(&antes, &redis.tudo().await, 90);
                 assert!(!p.ficheiro("contas.db").exists() && !p.ficheiro("filas.db").exists());
             }
             // O relay novo arranca sempre: com a base que tem, ou a trazer tudo outra vez.
@@ -282,12 +301,6 @@ fn a_volta_ao_redis_recomeca_de_onde_parou() {
         }
     });
     ao_mesmo_tempo(casos.collect());
-}
-
-fn conferir_a_volta_com_folga(antes: &BTreeMap<String, common::antes::Chave>, depois: &BTreeMap<String, common::antes::Chave>) {
-    // Os prazos continuaram a contar durante o teste.
-    let certo = depois.iter().map(|(n, (v, ttl))| (n.clone(), (v.clone(), if *ttl > 0 { antes.get(n).map_or(*ttl, |a| if (a.1 - ttl).abs() < 90 { a.1 } else { *ttl }) } else { *ttl })));
-    conferir_a_volta(antes, &certo.collect());
 }
 
 /// Se a versao anterior correu entretanto e ja tem contas no Redis, nada se estraga.

@@ -650,6 +650,8 @@ pub(crate) struct Disco {
     pub(crate) vazias: Arc<Vazias>,
     /// Mensagens para quem esta ligado, ainda so em memoria.
     pub(crate) direta: Arc<Direta>,
+    /// A que horas as contas se registaram (so em memoria; na base fica o dia).
+    pub(crate) registos: crate::remocao::Registos,
     /// Registar, apagar e banir a mesma conta: um de cada vez (mexem nos dois ficheiros).
     vezes: Vec<Arc<tokio::sync::Mutex<()>>>,
     /// Limpeza, copia diaria e verificacao: uma de cada vez.
@@ -659,11 +661,14 @@ pub(crate) struct Disco {
 
 impl Disco {
     /// Abre os dois ficheiros, que ja tem de existir (ver `mudanca.rs`).
-    pub(crate) fn abrir(cfg: BaseConfig, trinco: Trinco) -> Result<Self, StoreError> {
+    ///
+    /// `ultima_escrita`: a das contas antes de se lhes mexer neste arranque (`ultima_escrita`).
+    pub(crate) fn abrir(cfg: BaseConfig, trinco: Trinco, ultima_escrita: Option<i64>) -> Result<Self, StoreError> {
+        let registos = crate::remocao::Registos::novos(ultima_escrita);
         let contas = Base::abrir(CONTAS, &cfg, (MEM_CONTAS_ESCRITOR, MEM_CONTAS_LEITOR), None)?;
         let filas = Base::abrir(FILAS, &cfg, (MEM_FILAS_ESCRITOR, MEM_FILAS_LEITOR), Some(MEM_CONTAS_DAS_FILAS))?;
         let direta = Arc::new(Direta::nova(cfg.direta, cfg.direta_desde));
-        Ok(Self { filas, contas, cfg, direta, vazias: Arc::default(), vezes: (0..64).map(|_| Arc::default()).collect(), manutencao: Arc::default(), _trinco: trinco })
+        Ok(Self { filas, contas, cfg, direta, registos, vazias: Arc::default(), vezes: (0..64).map(|_| Arc::default()).collect(), manutencao: Arc::default(), _trinco: trinco })
     }
 
     /// A vez desta conta.
@@ -677,6 +682,15 @@ impl Disco {
     pub(crate) fn sem_espaco(&self) -> bool {
         crate::blobs::free_bytes(&self.cfg.dir).is_some_and(|livre| livre < self.cfg.min_livre_bytes)
     }
+}
+
+/// Quando se escreveu pela ultima vez em `contas.db` (ms).
+pub(crate) fn ultima_escrita(dir: &Path) -> Option<i64> {
+    let escrito = |nome: &str| {
+        let t = std::fs::metadata(dir.join(nome)).ok()?.modified().ok()?;
+        Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64)
+    };
+    escrito(CONTAS).max(escrito(&format!("{CONTAS}-wal")))
 }
 
 /// Com o disco cheio o SQLite so diz "disk I/O error": junta-se ao erro o que se passa.
@@ -751,10 +765,11 @@ pub(crate) fn temporaria(redis_url: &str, prefixo: &str) -> Result<Arc<Disco>, S
     cfg.min_livre_bytes = 0;
     cfg.espera_do_grupo = ESPERA_DO_GRUPO;
     let trinco = Trinco::fechar(&dir).map_err(StoreError::Base)?;
+    let escrita = ultima_escrita(&dir);
     if !dir.join(CONTAS).exists() {
         crate::mudanca::criar_vazias(&dir, &cfg.chave)?;
     }
-    let disco = Arc::new(Disco::abrir(cfg, trinco)?);
+    let disco = Arc::new(Disco::abrir(cfg, trinco, escrita)?);
     abertas.push((dir, Arc::downgrade(&disco)));
     Ok(disco)
 }

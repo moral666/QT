@@ -124,8 +124,8 @@ e depois alimenta a root key do Double Ratchet.
   contas e as mensagens à espera ficam no disco do relay, em SQLCipher). Isto protege um ficheiro que
   saia sozinho de lá. Não protege de quem tenha root no relay, nem de quem fique com uma cópia do disco
   inteiro (um *snapshot*, por exemplo), que leva as duas coisas. Quem as tiver vê que contas existem, os
-  tokens das notificações e quantas mensagens cada uma tem à espera, de que tamanho; o conteúdo continua
-  cifrado de ponta a ponta. O que se apaga é apagado também dentro dos ficheiros (`secure_delete`, e
+  tokens das notificações, o dia (não a hora) em que cada uma abriu a app pela última vez, e quantas
+  mensagens tem à espera, de que tamanho; o conteúdo continua cifrado de ponta a ponta. O que se apaga é apagado também dentro dos ficheiros (`secure_delete`, e
   de hora a hora nos `-wal`), mas a cópia diária do `contas.db` guarda até um dia o que já saiu dele.
 * **O relay pode censurar, atrasar, descartar ou reordenar** (disponibilidade
   não é garantida). Na federação, o relay de casa de cada conta pode fazer o mesmo ao que lhe chega do

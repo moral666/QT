@@ -6,6 +6,20 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 29 de dezembro de 2026: relays prontos para receber mais gente (sem mudanças nas apps)
+
+- **Relays (anexos):** um envio tem 2 horas para acabar, além dos 15 minutos parado que já tinha. O espaço de um
+  envio a meio conta por inteiro desde o início.
+- **Relays (contas no disco):** o que se renova ao abrir a app fica guardado só com o dia, sem a hora: o último
+  registo e os prazos do bundle, das notificações e da cópia de recuperação. O que já lá estava é
+  acertado no primeiro arranque. A base continua a abrir com a versão anterior.
+- **Relays (contas novas):** um registo espera até 2 segundos pela sua vez, em vez de ser logo recusado com
+  outros dois a decorrer.
+- **Relays (contas novas):** com a quota por minuto cheia, passa a haver mais 10 lugares por minuto para quem fizer
+  uma prova de trabalho maior. As apps ainda não a usam; o protocolo está em `docs/protocol-spec.md`, secção 11.1.
+- **Relays (notificações):** limite de registos do token por conta, e o mesmo token não se grava outra vez.
+- **Relays:** o exemplo de configuração diz o limite de ligações que está em uso (15 000).
+
 ### 27 de dezembro de 2026: o Google deixa de ver cópias das páginas (só site)
 
 - **Site:** `www.sealerapp.com` passa para `sealerapp.com`, em vez de mostrar o mesmo site em dois endereços.

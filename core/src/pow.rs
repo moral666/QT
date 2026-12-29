@@ -73,6 +73,11 @@ fn leading_zero_bits(h: &[u8]) -> u32 {
     bits
 }
 
+/// Quantos bits de trabalho prova este `nonce` para esta conta.
+pub fn pow_bits(signing_public: &[u8; 32], nonce: u64) -> Option<u32> {
+    pow_hash(signing_public, nonce).map(|h| leading_zero_bits(&h))
+}
+
 /// O `nonce` prova `bits` bits de trabalho para esta conta?
 pub fn pow_verify(signing_public: &[u8; 32], nonce: u64, bits: u32) -> bool {
     pow_hash(signing_public, nonce).is_some_and(|h| leading_zero_bits(&h) >= bits)

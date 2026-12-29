@@ -9,7 +9,7 @@ use crate::base::{self, Chave, Trinco, CONTAS, FILAS};
 use crate::contas::{self, Dado, Id};
 use crate::filas::{self, Marca};
 use crate::mudanca::{self, apagar_se_houver, novo, por_no_sitio};
-use crate::store::{agora, daqui_a, Store, StoreError, BACKUP_TTL_SECONDS};
+use crate::store::{agora, dia_da_copia, Store, StoreError, BACKUP_TTL_SECONDS};
 use rusqlite::types::Value;
 use rusqlite::{params, Connection};
 use std::path::Path;
@@ -242,7 +242,7 @@ fn trocar_pela_copia(dir: &Path, chave: &Chave) -> Result<String, StoreError> {
             if let Some(lookup) = contas::ver::<Id>(&t, &id, Dado::Copia, agora())? {
                 contas::tirar_copia(&t, &lookup)?;
                 contas::tirar(&t, &id, Dado::Copia)?;
-                crate::replicas::copia_mudou(&t, &id, daqui_a(BACKUP_TTL_SECONDS))?;
+                crate::replicas::copia_mudou(&t, &id, dia_da_copia(BACKUP_TTL_SECONDS))?;
             }
         }
         for id in filas::marcadas(&f, Marca::Banida, agora())? {

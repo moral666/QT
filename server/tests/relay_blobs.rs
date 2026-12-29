@@ -335,3 +335,121 @@ async fn escrita_de_anexos_nao_para_o_relay() {
     assert_eq!(s.blob_info(&id).await.unwrap().size, 1_000);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+const DUAS_HORAS: Duration = qt_server::blobs::MAX_UPLOAD;
+const MINUTO: Duration = Duration::from_secs(60);
+
+fn dono() -> String {
+    format!("{:064x}", rand_u32())
+}
+
+#[tokio::test]
+async fn um_envio_lento_acaba_as_duas_horas_e_o_espaco_volta() {
+    let dir = tmpdir("lento-2h");
+    let mut c = cfg(dir.clone());
+    c.max_total_bytes = 1_000;
+    let relogio = c.relogio.clone();
+    let s = store_com("lento-2h", c);
+    let (id, token) = s.blob_create(&dono(), 900).await.unwrap();
+    // Um bloco a cada 14 minutos: nunca para tempo suficiente para perder o lugar.
+    for n in 0..8u64 {
+        s.blob_put(&id, &token, n, &b64(&[1])).await.unwrap();
+        relogio.adiantar(14 * MINUTO);
+        assert_eq!(s.sweep_blobs().await.unwrap(), (0, 900), "{n}");
+        assert!(matches!(s.blob_create(&dono(), 900).await, Err(qt_server::blobs::BlobError::NoSpace)));
+    }
+    assert_eq!(s.blob_info(&id).await.unwrap().received, 8);
+    relogio.adiantar(DUAS_HORAS - 8 * 14 * MINUTO);
+    assert!(matches!(s.blob_put(&id, &token, 8, &b64(&[1])).await, Err(qt_server::blobs::BlobError::NotFound)));
+    assert!(matches!(s.blob_info(&id).await, Err(qt_server::blobs::BlobError::NotFound)));
+    assert_eq!(s.sweep_blobs().await.unwrap(), (1, 0));
+    assert!(!dir.join(&id).exists());
+    s.blob_create(&dono(), 900).await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn um_envio_retomado_e_acabado_a_tempo_fica_as_24_horas() {
+    let dir = tmpdir("retomado");
+    let c = cfg(dir.clone());
+    let relogio = c.relogio.clone();
+    let prefixo = format!("t-retomado-{}", rand_u32());
+    let abrir = || {
+        let mut s = Store::with_prefix("redis://127.0.0.1:6379", &prefixo).unwrap();
+        s.enable_blobs(c.clone()).unwrap();
+        s
+    };
+    let s = abrir();
+    let (id, token) = s.blob_create(&dono(), 30).await.unwrap();
+    s.blob_put(&id, &token, 0, &b64(&[1; 10])).await.unwrap();
+    relogio.adiantar(60 * MINUTO);
+    // O relay reinicia a meio: o prazo continua a contar de quando o envio comecou.
+    let s = { drop(s); abrir() };
+    assert_eq!(s.sweep_blobs().await.unwrap(), (0, 30));
+    assert_eq!(s.blob_info(&id).await.unwrap().received, 10);
+    s.blob_put(&id, &token, 10, &b64(&[2; 10])).await.unwrap();
+    relogio.adiantar(59 * MINUTO);
+    assert!(s.blob_put(&id, &token, 20, &b64(&[3; 10])).await.unwrap().complete);
+    let falta = guardado::ttl(format!("{prefixo}:blob:{id}")).await;
+    assert!(falta > 24 * 3600 - 30, "o prazo inteiro: {falta}");
+    // Ja acabado, as duas horas nao contam; repetir o ultimo bloco continua a nao mudar nada.
+    relogio.adiantar(20 * 60 * MINUTO);
+    assert_eq!(s.sweep_blobs().await.unwrap(), (0, 30));
+    assert!(s.blob_put(&id, &token, 20, &b64(&[3; 10])).await.unwrap().complete);
+    assert_eq!(s.blob_get(&id, 0).await.unwrap().1, [[1u8; 10], [2; 10], [3; 10]].concat());
+    // Passadas as 24 horas (e a folga da limpeza) sai, como sempre.
+    relogio.adiantar(5 * 60 * MINUTO);
+    assert_eq!(s.sweep_blobs().await.unwrap(), (1, 0));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn um_envio_a_meio_durante_a_atualizacao_conta_desde_que_o_relay_novo_o_ve() {
+    for retomado in [true, false] {
+        let dir = tmpdir("atualizado");
+        let c = cfg(dir.clone());
+        let relogio = c.relogio.clone();
+        let prefixo = format!("t-atualizado-{}", rand_u32());
+        let mut s = Store::with_prefix("redis://127.0.0.1:6379", &prefixo).unwrap();
+        s.enable_blobs(c).unwrap();
+        let (id, token) = s.blob_create(&dono(), 30).await.unwrap();
+        s.blob_put(&id, &token, 0, &b64(&[1; 10])).await.unwrap();
+        // Como o relay anterior o deixava: sem hora de inicio.
+        let chave = format!("{prefixo}:blob:{id}");
+        let mut r = guardado::redis().await;
+        let _: () = redis::cmd("HDEL").arg(&chave).arg("desde").query_async(&mut r).await.unwrap();
+        relogio.adiantar(3 * DUAS_HORAS);
+        let mut s = Store::with_prefix("redis://127.0.0.1:6379", &prefixo).unwrap();
+        let mut c = cfg(dir.clone());
+        c.relogio = relogio.clone();
+        s.enable_blobs(c).unwrap();
+        if retomado {
+            s.blob_put(&id, &token, 10, &b64(&[1; 10])).await.unwrap();
+        }
+        assert_eq!(s.sweep_blobs().await.unwrap(), (0, 30), "retomado: {retomado}");
+        assert!(guardado::ttl(&chave).await > 0, "o registo continua a ter prazo");
+        relogio.adiantar(DUAS_HORAS - MINUTO);
+        assert_eq!(s.sweep_blobs().await.unwrap(), (0, 30));
+        relogio.adiantar(MINUTO);
+        assert_eq!(s.sweep_blobs().await.unwrap(), (1, 0));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[tokio::test]
+async fn o_espaco_prometido_a_outros_envios_tambem_conta() {
+    let dir = tmpdir("prometido");
+    std::fs::create_dir_all(&dir).unwrap();
+    // So ficam 40 MiB por usar neste disco. A folga e para o que os outros testes escrevem.
+    let livre = std::process::Command::new("stat").args(["-f", "-c", "%a %S"]).arg(&dir).output().unwrap();
+    let livre: u64 = String::from_utf8(livre.stdout).unwrap().split_whitespace().map(|n| n.parse::<u64>().unwrap()).product();
+    let mut c = cfg(dir.clone());
+    c.min_free_bytes = livre - (40 << 20);
+    let s = store_com("prometido", c);
+    let (a, _) = s.blob_create(&dono(), 25 << 20).await.unwrap();
+    assert!(matches!(s.blob_create(&dono(), 25 << 20).await, Err(qt_server::blobs::BlobError::NoSpace)));
+    assert_eq!(s.blobs_reserved(), 25 << 20, "o recusado nao fica com lugar");
+    s.blob_delete(&a).await.unwrap();
+    s.blob_create(&dono(), 25 << 20).await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
