@@ -6,6 +6,14 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 29 de dezembro de 2026: site e documentação em dia com a 1.3.0 (só site e documentação)
+
+- **Site:** versão 1.3.0 nas dez línguas.
+- **README e ROADMAP:** a 1.3.0 e os relays de 29 de dezembro, e o resultado do último teste com dois relays
+  (55 575 pessoas ao mesmo tempo), o mesmo que o site já dizia.
+- **Documentação:** testes de campo de 29 de dezembro, esperas e lotes da 1.3.0 em `docs/android-integration.md`, e
+  textos que tinham ficado para trás (limitações, modelo de ameaças, instalação e desempenho).
+
 ### 29 de dezembro de 2026: apps que se registam sozinhas e aguentam redes fracas (apps 1.3.0)
 
 - **Apps (conta nova):** se a rede falhar ao criar ou recuperar a conta, a app volta a tentar sozinha até conseguir,

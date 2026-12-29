@@ -10,6 +10,16 @@ uso real**. A resistência a um atacante está descrita à parte, em
 
 ---
 
+## 29 de dezembro de 2026: Android 1.3.0 e relays novos
+
+Testado pelo Nuno, com a app *release* e contas nos dois relays (Estocolmo e Espanha): mensagens de texto e
+de voz e chamadas, **sem erros**. Antes, com a 1.2.0 e os relays acabados de atualizar: mensagens, mensagens
+de voz, ficheiros e fotos, também **sem erros**.
+
+Falta testar: criar uma conta sem rede e ligá-la depois, o envio de fotos numa rede fraca e a 1.3.0 do iPhone.
+
+---
+
 ## 24 de dezembro de 2026: Android 1.2.0 (núcleo novo)
 
 Testado pelo Nuno, com a app *release*: mensagens, mensagens de voz, ficheiros e chamadas, **sem

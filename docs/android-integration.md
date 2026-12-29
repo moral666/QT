@@ -190,15 +190,18 @@ Disconnected ─► Connecting ─► NoiseHandshake ─► Authenticating ─�
    esperar `RelayResponse.Ack` (senão `Error` → não repetir).
 5. **Pedidos** (um de cada vez, resposta sequencial): construir com
    `qt.relayRequest*`, `ws.send(noise.encrypt(req))`, esperar frame com
-   **timeout** (≈ 15 s), `relayParseResponse(noise.decrypt(frame))`.
-   Ignorar frames Ping/Pong. Exceção: na ligação dos anexos a app envia até 8
-   blocos seguidos antes de ler as respostas (o relay responde pela ordem).
+   **timeout** (≈ 15 s; 45 s para um bloco de anexo), `relayParseResponse(noise.decrypt(frame))`.
+   O tempo conta desde que o pedido passa a ser o mais antigo por responder, não desde que entrou na
+   fila (`RelayClock.kt`, 1.3.0). Ignorar frames Ping/Pong. Nos anexos, a app envia 1 a 4 blocos seguidos
+   antes de ler as respostas, conforme a rede (`BatchPace`; o relay responde pela ordem).
 6. **Qualquer erro** (timeout, falha de `decrypt`, frame inesperado, fecho):
    fechar o WebSocket, **descartar a `NoiseSession`** (nunca reutilizar) e
    voltar a ligar. Um pedido que se pode repetir tem até 3 novas tentativas
    (300 ms, 600 ms, 1,2 s). Um envio, um anexo novo, uma denúncia ou uma espera
    que já tinham saído não se repetem aqui: o envio fica na fila de saída (o
-   destinatário deduplica) e a receção volta a tentar ao fim de 3 s.
+   destinatário deduplica) e a receção volta a tentar ao fim de 3 s. Se continuar a
+   falhar, as esperas crescem até 1 minuto, com acaso, e há uma só tentativa por ciclo
+   (`RetryPace`, 1.3.0). Uma resposta do relay volta a pôr tudo no princípio.
 7. **Receber:** `relayRequestFetch()` → `Messages(list)`; para cada mensagem
    `receiveSealed(...)`; tratar `QtException.Replay` como já processada;
    **só depois** de persistir/mostrar tudo: `relayRequestAck(ids)`. Repetir
@@ -223,14 +226,19 @@ Disconnected ─► Connecting ─► NoiseHandshake ─► Authenticating ─�
    vazia que acaba em menos de 1 s foi interrompida: volta-se a esperar sem
    novo `relayRequestFetch`.
    Se o relay responder `Error` com `"mensagem invalida"` (relay antigo), a
-   app volta a `relayRequestFetch` de 3 em 3 s. Sem rede, também.
+   app volta a `relayRequestFetch` de 3 em 3 s.
 9. **Rede perdida:** tratar como erro (passo 6). Ao reconectar nada se perde:
    mensagens por enviar ficam na fila de saída do Rust (`outbox()`, blobs já
    cifrados) e as por receber ficam na fila do relay até ao `Ack`.
    **Mudança de rede (1.1.2):** a ligação fica presa à rede anterior. Quando a
    rede por omissão muda ou volta (`registerDefaultNetworkCallback`, permissão
    `ACCESS_NETWORK_STATE`; no iPhone, `NWPathMonitor`), a app corta-a sem esperar
-   pelo tempo limite, liga de novo e acaba a pausa de 3 s.
+   pelo tempo limite, liga de novo e acaba a pausa entre tentativas. O mesmo quando a app
+   volta ao ecrã, ou quando a pessoa envia alguma coisa ou liga com o relay sem responder (1.3.0).
+   **Conta por registar (1.3.0):** a app só dá a conta por registada com o `Ack` do relay
+   (`registrationState()`, `registrationConfirmed()`); até lá volta a publicar sozinha. Se um pedido
+   voltar com `relayNotRegisteredReason()`, `registrationMissing()` e o mesmo caminho
+   (`docs/protocol-spec.md`, secções 11 e 11.1).
 10. **Chamadas bloqueantes:** todas as chamadas a `QtClient` são síncronas
     (SQLCipher + cripto): correr em `Dispatchers.IO`. São *thread-safe*
     (serializadas por um mutex).

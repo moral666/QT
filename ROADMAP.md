@@ -79,6 +79,11 @@ está feito; este ficheiro mostra o que vem a seguir.
 - **Convites de grupo e bloqueio nas chamadas** (1.2.0, 24/12/2026): quem saiu de um grupo só volta
   se aceitar o convite, a app confirma o ID de cada pessoa antes de enviar, e, com o bloqueio da app
   ativo, durante uma chamada só se veem os controlos dela.
+- **Contas novas e redes fracas** (1.3.0, 29/12/2026): se a rede falhar ao criar ou recuperar a conta, a app
+  regista-se sozinha quando puder; as fotos e os ficheiros não param a meio numa rede lenta; com o relay sem
+  responder, a app espera cada vez mais entre tentativas e gasta menos bateria.
+- **Relays prontos para receber mais gente** (29/12/2026): mais lugares para contas novas a quem fizer uma prova
+  de trabalho maior, prazo para acabar um envio, e só o dia, sem a hora, no que se renova ao abrir a app.
 
 ## A seguir: tornar isto usável no dia a dia
 
@@ -127,8 +132,8 @@ está feito; este ficheiro mostra o que vem a seguir.
 - [x] **Mais contas por relay** (25/12/2026): com discos de 30 GB há lugar para cerca de 375 mil contas
   em cada relay, 750 mil nos dois. Para mais, aumenta-se o disco sem parar o relay.
 - [x] **Menos processador por mensagem** (25/12/2026): quem está ligado recebe as mensagens sem elas
-  passarem pelo disco, e os dois relays simulados aguentaram 46 602 pessoas ao mesmo
-  tempo (`docs/performance.md`).
+  passarem pelo disco, e os dois relays simulados aguentaram 55 575 pessoas ao mesmo
+  tempo, no último teste (`docs/performance.md`).
 - [ ] **Mais relays quando for preciso:** na simulação, quatro relays pequenos em federação aguentaram 89 637
   pessoas ao mesmo tempo (`docs/performance.md`).
 - [ ] **Cópia das contas mais leve:** com muitas contas, a cópia diária do `contas.db` atrasa as mensagens

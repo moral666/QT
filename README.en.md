@@ -78,7 +78,7 @@ The design accepts more relays. The relay-to-relay protocol is in section 25 of 
 - Two federated relays on AWS: `wss://relay.sealerapp.com` (Stockholm) and `wss://relay-es.sealerapp.com` (Spain), each with accounts on disk and Redis only on `127.0.0.1`, protected by an ACL.
 - Accounts and queued messages stored encrypted on the relays' disks (SQLCipher), with room for about 750,000 accounts across both (30 GB disks).
 - Signed *release* Android app on three Samsung phones and the emulator.
-- **On real phones, Android and iPhone, across the releases up to 1.0.0 (and 1.1.0, 1.1.2 and 1.2.0 on Android):** contacts (adding, deleting, QR code, sharing the ID), text and voice messages, GIFs, files, blocking contacts, deleting chats, voice calls between Androids, between Android and iPhone and between iPhones, group calls, app lock, account recovery with the 12 words and all ten languages, Arabic included. The iPhone app is built and tested on a Mac.
+- **On real phones, Android and iPhone, across the releases up to 1.0.0 (and 1.1.0, 1.1.2, 1.2.0 and 1.3.0 on Android):** contacts (adding, deleting, QR code, sharing the ID), text and voice messages, GIFs, files, blocking contacts, deleting chats, voice calls between Androids, between Android and iPhone and between iPhones, group calls, app lock, account recovery with the 12 words and all ten languages, Arabic included. The iPhone app is built and tested on a Mac.
 - Field test with five devices on three platforms and continuous sending: no message lost ([`docs/field-tests.md`](docs/field-tests.md)).
 
 **Next:**
@@ -110,7 +110,7 @@ Both apps use the **same Rust core** through UniFFI. All cryptography lives in R
 
 ## Numbers
 
-**Two federated relays** (26 December 2026, simulated on a PC at the speed of the AWS machines, with TLS): 46,602 people connected at the same time in one run, with half of the messages crossing from one relay to the other, about 1,300 messages, voice clips, reactions and receipts per second and no failures. A single server held 33,508. On 25 December, with the relays' disks simulated, 1,366,652 accounts fit before the disks were full; the planning figure is 750,000.
+**Two federated relays** (26 December 2026, simulated on a PC at the speed of the AWS machines, with TLS): 55,575 people connected at the same time in the latest test, with half of the messages crossing from one relay to the other, about 1,480 messages, voice clips, reactions and receipts per second and no failures. Measured the same way, a single server held 28,847 and four held 89,637. On 25 December, with the relays' disks simulated, 1,366,652 accounts fit before the disks were full; the planning figure is 750,000.
 
 **Server alone** (15 October 2026, 2 vCPU machine, no TLS and no real network): 10,000 open connections without failures, about 14 KB per connection, ~3,300 requests per second and 0 % CPU with idle connections. With messages flowing constantly, ~16,900 messages of 200 B per second. With HAProxy and TLS: 8,000 connections without failures, about 40 KB per connection. Since 0.9.45 each app opens a single connection to the relay (it used to be three). Details in [`docs/performance.md`](docs/performance.md).
 

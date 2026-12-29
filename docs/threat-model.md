@@ -1,7 +1,7 @@
 # Modelo de Ameaças
 
 > Descreve o que o código faz hoje (versão de testes; o texto foi escrito até à 0.9.69 e as apps
-> estão agora na 1.2.0: o `CHANGELOG.md` diz o que mudou depois), o que
+> estão agora na 1.3.0: o `CHANGELOG.md` diz o que mudou depois), o que
 > os testes demonstram e, com igual peso, o que **não** está protegido.
 
 ## 1. Ativos
@@ -57,7 +57,7 @@ Cada linha indica o mecanismo e **o teste que o demonstra** (corre com
 | Vídeo das chamadas passa pelo servidor (o operador vê quando e quanto vídeo cada sala envia; custo) | Desde a 0.9.53 o vídeo nunca passa pelo relay; nas chamadas a dois só vai pela ligação direta entre contactos mútuos (a mesma regra do áudio). O relay das chamadas nunca encaminha vídeo: deita-o fora e responde "sem vídeo pelo relay" às apps antigas | `call_relay::tests::video_nunca_passa_e_quem_envia_ouve_sem_video`, `call/tests/video_e2e.rs::video_so_pelo_direto_e_nunca_pelo_relay`, `direto_que_cai_pausa_o_video_e_volta` |
 | Outro servidor faz-se passar pelo relay | A chave estática do relay é comparada no núcleo logo a seguir à 2.ª mensagem do Noise; se não for a esperada, a 3.ª (com a chave do cliente) não sai | `outra_chave_para_antes_da_terceira_mensagem`, `android_so_se_identifica_ao_relay_com_a_chave_esperada` |
 | Início de sessão antigo volta a aparecer | Cada cabeçalho PQXDH só abre uma sessão; o resumo fica enquanto as chaves existirem, mesmo com o contacto apagado | `um_cabecalho_antigo_nao_troca_a_sessao_atual`, `apagar_o_contacto_nao_esquece_a_sessao_dele` |
-| Public ID com uma metade errada (convite, lista de grupo ou de chamada) | A segunda metade só se usa, em denúncias e envios, depois de confirmada com o bundle assinado desse ID | `a_segunda_metade_do_id_so_se_usa_depois_de_confirmada` |
+| Public ID com uma metade errada (convite, lista de grupo ou de chamada) | A segunda metade só se usa, em denúncias e envios, depois de confirmada com o bundle assinado desse ID; para um contacto, só vale o ID que a pessoa guardou (desde a 1.3.0) | `a_segunda_metade_do_id_so_se_usa_depois_de_confirmada`, `para_um_contacto_so_vale_o_id_guardado` |
 | Pedido de entrada antigo muda o endereço de um lado da chamada | Número crescente por sala e por lado; o relay só aceita um maior do que o último | `pedidos_de_entrada_com_numero_so_contam_uma_vez`, `pedido_antigo_so_vale_para_quem_nunca_entrou_com_numero` |
 | Desconhecido ocupa a linha ou gasta dados | Ofertas de chamada só de contactos; anexos só se descarregam de conversas aceites; reenvio com limite por contacto | `quem_nao_e_contacto_nao_toca_nem_ocupa_a_linha`, `ficheiro_a_dois_chega_com_nome_e_tipo`, `reenvio_por_contacto_tem_limite_e_nao_perde_nada` |
 | Membros de um grupo com listas diferentes sem darem por isso | Cada mensagem leva a versão e um resumo da lista; quem está atrasado recebe a atual | `quem_ficou_para_tras_recebe_a_lista_atual`, `duas_mudancas_ao_mesmo_tempo_acabam_na_mesma_lista` |
@@ -168,7 +168,8 @@ e depois alimenta a root key do Double Ratchet.
   segundos de CPU; o relay verifica primeiro uma prova leve, que quase não lhe custa), mas um atacante com muitas máquinas continua a conseguir criar
   contas. Desde 5/11/2026 há também limites em bytes por conta e por fila, um teto de
   contas novas por relay e limites mais baixos nas primeiras 24 horas de cada conta
-  (lista em `protocol-spec.md`, secção 11). Não há consentimento de contacto no relay. Desde a 0.9.18 há denúncias
+  (lista em `protocol-spec.md`, secção 11). Desde 29/12/2026, com esse teto cheio, há mais lugares para quem
+  fizer uma prova de trabalho maior (secção 11.1; as apps fazem-na desde a 1.3.0). Não há consentimento de contacto no relay. Desde a 0.9.18 há denúncias
   (cifradas para o operador) e banimentos por ID; um ID banido pode ser trocado
   por outro novo.
 * **Denúncias:** o operador lê as mensagens que quem denuncia escolheu enviar. Não

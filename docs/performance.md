@@ -48,8 +48,8 @@ Para caberem quatro servidores no mesmo PC, cada um passou a usar os dois lados 
 O teste com quatro foi feito duas vezes a esta velocidade: 88 398 e 89 637. Sem os 12 % a menos deu 111 062.
 Com quatro, três em cada quatro mensagens passam de um servidor para outro, e cada um aguenta menos.
 
-As duas maneiras de medir não dão o mesmo: com dois servidores, uma deu 46 602 e a outra 55 575. O site usa a
-mais baixa.
+As duas maneiras de medir não dão o mesmo: com dois servidores, uma deu 46 602 e a outra 55 575. O site e o
+README usam a segunda, que é a do último teste e a que se pode comparar com um e com quatro servidores.
 
 ### O que os dados mostram
 

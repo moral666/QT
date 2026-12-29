@@ -88,7 +88,7 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
     principal) e só mede os relays quando esse relay responde "sem contas novas". O relay responde
     da mesma forma a uma conta que existe e a uma criada nesse momento, por isso, se o relay
     principal aceitar contas novas, uma conta recuperada que já não exista fica criada nele, sem
-    medir. Hoje o principal (Estocolmo) está fechado a contas novas, e isto não acontece.
+    medir. Desde que o principal (Estocolmo) voltou a aceitar contas novas, isto pode acontecer.
 
 ## Android / app
 19. ~~**`build-android.sh` não foi executado**~~ (resolvido): é o script usado para as APKs

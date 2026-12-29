@@ -34,6 +34,7 @@ falam entre si pelo mesmo relay.
 | `Profile.kt`                  | `Views/MediaSupport.swift` (`ProfilePhoto`) e `Views/CallScreen.swift` (`ProfilePhotoSheet`) |
 | `Lang.kt` + `res/values*/strings.xml` | `App/Lang.swift` + `Resources/*.lproj` (gerados)   |
 | `RelayLink.kt`                | `Network/RelayLink.swift`                                  |
+| `RelayClock.kt`               | `Network/RelayClock.swift`: até quando se espera por uma resposta do relay, 1.3.0 |
 | `NetworkWatch.kt`             | `Network/NetworkWatch.swift`: religar quando a rede muda (também entre duas redes Wi-Fi) |
 | `Qr.kt` (ZXing)               | `Views/QrViews.swift` (câmara do sistema, sem bibliotecas) |
 | `BuildConfig` (gradle)        | `Configs/*.xcconfig` → `Info.plist` → `App/Config.swift`   |
