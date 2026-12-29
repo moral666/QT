@@ -182,6 +182,11 @@ pub(crate) fn ver<T: FromSql>(c: &Connection, id: &Id, dado: Dado, agora: i64) -
         .optional()
 }
 
+/// A conta foi criada ha menos de 7 dias? Sem data guardada, conta como antiga.
+pub(crate) fn recente(c: &Connection, id: &Id, agora: i64) -> rusqlite::Result<bool> {
+    Ok(ver::<i64>(c, id, Dado::Idade, agora)?.is_some_and(|criada| agora.saturating_sub(criada) < 7 * DIA_MS))
+}
+
 pub(crate) fn tirar(c: &Connection, id: &Id, dado: Dado) -> rusqlite::Result<()> {
     let d = dado.coluna();
     c.prepare_cached(&format!("UPDATE conta SET {d} = NULL, {d}_ate = NULL WHERE id = ?1 AND {d}_ate IS NOT NULL"))?

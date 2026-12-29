@@ -6,7 +6,7 @@ use common::*;
 
 use base64::Engine;
 use qt_core::primitives::SigningKeyPair;
-use qt_server::blobs::{BLOB_CHUNK, MAX_BLOB_BYTES};
+use qt_server::blobs::{BLOB_CHUNK, MAX_BLOB_BYTES, Remetente};
 use qt_server::protocol::*;
 use qt_server::{BlobConfig, Store};
 use qt_transport::{generate_static_keypair, ws_transport};
@@ -247,15 +247,15 @@ async fn espaco_certo_com_envios_apagados_e_limpezas_ao_mesmo_tempo() {
     for t in 0..8u64 {
         let s = s.clone();
         tarefas.push(tokio::spawn(async move {
-            let (dono, free) = (format!("{t:064x}"), t % 2 == 0);
+            let (dono, quem) = (format!("{t:064x}"), [Remetente::Normal, Remetente::SemPremium, Remetente::PrimeiroDia, Remetente::PrimeiraSemana][t as usize % 4]);
             for _ in 0..25 {
-                let (id, _) = s.blob_create_as(&dono, 1_000, free).await.unwrap();
+                let (id, _) = s.blob_create_as(&dono, 1_000, quem).await.unwrap();
                 // Apagado duas vezes ao mesmo tempo: so conta uma.
                 let (a, b) = tokio::join!(s.blob_delete(&id), s.blob_delete(&id));
                 a.unwrap();
                 b.unwrap();
             }
-            s.blob_create_as(&dono, 1_000, free).await.unwrap().0
+            s.blob_create_as(&dono, 1_000, quem).await.unwrap().0
         }));
     }
     let limpezas = {

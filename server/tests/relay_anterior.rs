@@ -1,10 +1,9 @@
 //! Este relay com o da versao anterior: a mesma base aberta por um e pelo outro, e os dois na mesma
-//! federacao. O programa anterior indica-se em `QT_RELAY_ANTERIOR`; sem ele, estes testes nao fazem
-//! nada:
+//! federacao. Precisam do programa anterior, por isso so correm a pedido:
 //!
-//!   git worktree add /tmp/antes 616319e
+//!   git worktree add /tmp/antes 1fa3d2f
 //!   (cd /tmp/antes && cargo build -p qt_server --bin relay_server)
-//!   QT_RELAY_ANTERIOR=/tmp/antes/target/debug/relay_server cargo test -p qt_server --test relay_anterior
+//!   QT_RELAY_ANTERIOR=/tmp/antes/target/debug/relay_server cargo test -p qt_server --test relay_anterior -- --ignored
 //!
 //! (Sem `--release`: so assim um relay aceita um par sem TLS na mesma maquina.) Precisa de um Redis
 //! em 127.0.0.1:6379.
@@ -25,12 +24,11 @@ use std::time::Duration;
 
 const DIA: i64 = 86_400_000;
 
-fn anterior() -> Option<PathBuf> {
-    let p = std::env::var_os("QT_RELAY_ANTERIOR").map(PathBuf::from);
-    match &p {
-        Some(p) => assert!(p.is_file(), "nao existe: {}", p.display()),
-        None => eprintln!("sem QT_RELAY_ANTERIOR: teste saltado"),
-    }
+fn anterior() -> PathBuf {
+    let p = std::env::var_os("QT_RELAY_ANTERIOR")
+        .map(PathBuf::from)
+        .expect("falta QT_RELAY_ANTERIOR: o caminho do relay_server da versao anterior (ver o topo de tests/relay_anterior.rs)");
+    assert!(p.is_file(), "QT_RELAY_ANTERIOR: nao existe {}", p.display());
     p
 }
 
@@ -82,8 +80,9 @@ async fn com_hora(p: &Programa) -> usize {
 }
 
 #[tokio::test]
+#[ignore = "precisa do programa anterior em QT_RELAY_ANTERIOR"]
 async fn a_mesma_base_nos_dois_programas() {
-    let Some(exe) = anterior() else { return };
+    let exe = anterior();
     let mut p = Programa::novo("anterior-base", 14);
     let mut redis = Antes::novo(&p.redis, "default").await;
     let deste = p.exe.clone();
@@ -113,6 +112,104 @@ async fn a_mesma_base_nos_dois_programas() {
         if *programa == deste {
             assert_eq!(com_hora(&p).await, 0, "vez {vez}");
         }
+    }
+    redis.limpar().await;
+}
+
+async fn criar_anexo(c: &mut RelayClient, size: u64) -> Result<String, String> {
+    match c.request(ClientMessage::BlobCreate { size }).await.unwrap() {
+        ServerMessage::BlobCreated { blob_id, .. } => Ok(blob_id),
+        ServerMessage::Error { reason } => Err(reason),
+        r => panic!("{r:?}"),
+    }
+}
+
+/// Espera que o relay acabe de contar o que ja estava no disco: ai, o primeiro dia nao cabe mais.
+async fn esperar_contas_feitas(c: &mut RelayClient) {
+    for _ in 0..50 {
+        match criar_anexo(c, 1).await {
+            Ok(blob_id) => ack(c.request(ClientMessage::BlobDelete { blob_id }).await.unwrap()),
+            Err(e) => return assert!(e.contains("espaco"), "{e}"),
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("o relay nao contou os anexos que ja tinha");
+}
+
+/// O espaco dos anexos bate certo ao atualizar, ao voltar atras e ao atualizar outra vez.
+#[tokio::test]
+#[ignore = "precisa do programa anterior em QT_RELAY_ANTERIOR"]
+async fn o_espaco_dos_anexos_nos_dois_programas() {
+    const MB: u64 = 1024 * 1024;
+    let exe = anterior();
+    let mut p = Programa::novo("anterior-anexos", 13);
+    let mut redis = Antes::novo(&p.redis, "default").await;
+    let deste = std::mem::replace(&mut p.exe, exe.clone());
+    // 25 MB para o primeiro dia e 75 MB para a primeira semana. Sem o limite por dia no caminho.
+    let pasta = p.pasta.0.join("anexos").to_string_lossy().into_owned();
+    p.env = vec![
+        ("RELAY_BLOBS", "1".into()),
+        ("RELAY_BLOB_DIR", pasta),
+        ("RELAY_BLOB_MAX_TOTAL_MB", "100".into()),
+        ("RELAY_BLOB_FREE_DAILY_MB", "1000".into()),
+        ("RELAY_BLOB_MIN_FREE_MB", "0".into()),
+    ];
+    let idades = [0, 3, 3, 8];
+    let contas: Vec<_> = idades.iter().map(|_| SigningKeyPair::generate()).collect();
+    let relay = p.arrancar().await;
+    for s in &contas {
+        ack(registar_app(&mut ligar(&p, s).await, s, true).await);
+    }
+    relay.matar();
+    let mut c = BaseConfig::new(p.dir(), Chave::nova(CHAVE));
+    c.min_livre_bytes = 0;
+    let s = Store::abrir(&p.redis, "default", c).await.unwrap();
+    for (dias, conta) in idades.iter().zip(&contas) {
+        let dias = dias * DIA;
+        s.sql_de_teste(false, &format!("UPDATE conta SET idade = idade - {dias}, idade_ate = idade_ate - {dias} WHERE id = X'{}'", uid(conta))).await.unwrap();
+    }
+    drop(s);
+
+    for (vez, programa) in [&exe, &deste, &exe, &deste].into_iter().enumerate() {
+        p.exe = programa.clone();
+        let relay = p.arrancar().await;
+        let mut c = Vec::new();
+        for s in &contas {
+            c.push(ligar(&p, s).await);
+        }
+        let [dia, semana, outra_semana, antiga] = &mut c[..] else { unreachable!() };
+        if vez > 0 {
+            esperar_contas_feitas(dia).await;
+        }
+        let cheio = |r: Result<String, String>| assert!(r.as_ref().is_err_and(|e| e.contains("espaco")), "vez {vez}: {r:?}");
+        match vez {
+            0 => {
+                criar_anexo(dia, 25 * MB).await.unwrap();
+                criar_anexo(semana, 5 * MB).await.unwrap();
+            }
+            // Os 5 MB de antes so contam para o total.
+            1 => {
+                for _ in 0..2 {
+                    criar_anexo(semana, 25 * MB).await.unwrap();
+                }
+                cheio(criar_anexo(outra_semana, 1).await);
+                cheio(criar_anexo(antiga, 20 * MB + 1).await);
+                criar_anexo(antiga, 2 * MB).await.unwrap();
+            }
+            // O anterior nao conhece o limite da primeira semana, mas o total e o mesmo.
+            2 => {
+                cheio(criar_anexo(outra_semana, 18 * MB + 1).await);
+                let id = criar_anexo(outra_semana, 18 * MB).await.unwrap();
+                cheio(criar_anexo(antiga, 1).await);
+                ack(antiga.request(ClientMessage::BlobDelete { blob_id: id }).await.unwrap());
+            }
+            _ => {
+                cheio(criar_anexo(outra_semana, 1).await);
+                cheio(criar_anexo(antiga, 18 * MB + 1).await);
+                criar_anexo(antiga, 18 * MB).await.unwrap();
+            }
+        }
+        relay.matar();
     }
     redis.limpar().await;
 }
@@ -250,8 +347,9 @@ async fn federacao(nome: &str, a: PathBuf, b: PathBuf) {
 
 /// Os relays atualizam-se um de cada vez: durante esse tempo a federacao tem os dois programas.
 #[tokio::test]
+#[ignore = "precisa do programa anterior em QT_RELAY_ANTERIOR"]
 async fn federacao_entre_os_dois_programas_nos_dois_sentidos() {
-    let Some(exe) = anterior() else { return };
+    let exe = anterior();
     let deste = PathBuf::from(env!("CARGO_BIN_EXE_relay_server"));
     federacao("fed-antes-agora", exe.clone(), deste.clone()).await;
     federacao("fed-agora-antes", deste, exe).await;

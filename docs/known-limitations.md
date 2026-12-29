@@ -40,9 +40,12 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
     Desde 19/10/2026 há limites de ligações (100 por IP no HAProxy, 2 000 por autenticar e 8 por
     conta no relay), mas criar contas custa pouco, por isso os limites por conta contornam-se
     com contas novas. Desde 22/10/2026 só contas registadas (com bundle) escrevem no relay, e só
-    para contas registadas; ainda assim, umas 40 contas com prova de trabalho (segundos de CPU)
-    conseguem encher as filas do relay (1 GB para todas, `RELAY_QUEUE_MAX_TOTAL_MB`) em poucos minutos
-    (`docs/performance.md`). Enquanto estiverem cheias, quem envia recebe "fila cheia" e tenta mais tarde.
+    para contas registadas. As filas de todas as contas juntas têm um limite (1 GB por relay,
+    `RELAY_QUEUE_MAX_TOTAL_MB`). Desde 29/12/2026, com mais de 25 % ocupado, uma conta com menos de 7 dias
+    só guarda 200 KB à espera (umas 470 mensagens curtas), dos quais quem envia com menos de 7 dias usa até
+    160 KB (umas 380). Quando uma fila, ou o total, está cheio, quem envia recebe "fila cheia" e a app tenta
+    mais tarde. Nos anexos, as contas com menos de 7 dias enviam até 20 MB
+    por dia: nesses dias, um ficheiro maior é recusado.
 13. **Metadados visíveis ao relay:** destinatário, instante, IP e o tamanho arredondado
     (desde a 0.9.3 o texto leva enchimento até 256, 1024, 4096 ou 10 240 bytes). Ainda sem
     atraso aleatório (*jitter*).

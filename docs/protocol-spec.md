@@ -489,7 +489,8 @@ Um pedido ↔ uma resposta, sequenciais.
    bundle sem prekey). Limite: 60 pedidos seguidos e 60 por minuto por conta.
 4. `SendMessage{to, sealed_from, ciphertext, silent, wake}`: `to` = 64 hex minúsculos;
    `ciphertext` 1…14 000 bytes; `sealed_from` ≤ 1024 (vazio no modo `QtClient`,
-   que envia o blob selado inteiro em `ciphertext`); fila ≤ 1000 mensagens e 2 MB.
+   que envia o blob selado inteiro em `ciphertext`); fila ≤ 1000 mensagens e 2 MB (menos nas
+   contas com menos de 7 dias, ver os limites de uso).
    `silent` (opcional, `false` se faltar): entregue igual, mas sem campainha (secção 17).
    `wake` (opcional, desde a app 0.9.6): `"Call"` ou `"CallEnd"`, campainha marcada de uma
    chamada de voz (secção 17).
@@ -560,17 +561,19 @@ Limites de uso (`server/src/limits.rs`, omissão; só contagens em memória, sem
 | Primeiras 24 h da conta | 60 envelopes por minuto, 5 MB/dia em filas, 400 KB/dia de cópias, 200 MB/dia de saída, 20 one-time prekeys, bundle com 7 dias (90 quando a app volta depois das 24 h ou confirma mensagens) |
 | Por conta, por dia | 20 MB em filas, 3 MB de cópias, 2 GB de saída (acabando, ficam só as mensagens) |
 | Saída | 2 MB/s por ligação; páginas de mensagens acima de 240 por minuto demoram mais 1 s |
-| Filas | a parte final (200 mensagens, 20 % dos bytes) fica para contas com mais de 7 dias; conta que nunca confirmou nada: 7 dias em vez de 30 |
+| Filas | 1000 mensagens e 2 MB por conta; a parte final (200 mensagens, 20 % dos bytes) fica para contas com mais de 7 dias; conta que nunca confirmou nada: 7 dias em vez de 30 |
+| Filas de contas com menos de 7 dias | com todas as filas juntas acima de 25 % do total, cada uma aceita até 200 KB (160 KB de quem envia com menos de 7 dias, também do outro relay); o que já lá está fica. Abaixo dos 25 %, ou sem limite total, como as outras |
 | Cópias | uma por acabar por conta: a seguinte apaga a anterior |
-| Anexos sem acesso alargado | 20 MB/dia, 60 por hora, 25 % do espaço |
-| Anexos das outras contas | 300 por hora |
+| Anexos sem acesso alargado, ou nas primeiras 24 h da conta | 20 MB/dia, 60 por hora, 25 % do espaço |
+| Anexos entre as 24 h e os 7 dias da conta | 20 MB/dia, 60 por hora; com os das primeiras 24 h, até 75 % do espaço |
+| Anexos das outras contas | `RELAY_BLOB_USER_DAILY_MB` por dia, 300 por hora, todo o espaço |
 | Anexos | envio parado 15 min, ou por acabar 2 h depois de criado, perde o lugar; cada um serve até 15 vezes o seu tamanho |
 | Notificações | 1 a cada 10 s; depois de 500 num dia, 1 por minuto; `RegisterPushToken` com token: 20 seguidos e 10 por minuto por conta |
 | Redis acima de 80 % da memória | contas novas fechadas; contas com menos de 24 h não escrevem |
 | Filas de todas as contas juntas | 1 GB (`RELAY_QUEUE_MAX_TOTAL_MB`); acima disso a resposta é a de fila cheia |
 | Espaço livre no disco | abaixo de 2 GB (`RELAY_DB_MIN_FREE_MB`) contas novas fechadas; quem já tem conta continua |
 
-Com o bloqueio de acesso desligado, só as contas com menos de 24 h contam como "sem acesso alargado".
+Com o bloqueio de acesso desligado, os limites dos anexos dependem só da idade da conta.
 Qualquer frame Noise inválido/repetido/fora de ordem encerra a sessão.
 Entrega *at-least-once*: o cliente tem de deduplicar (o `QtClient` faz-o).
 

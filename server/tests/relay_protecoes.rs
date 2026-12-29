@@ -11,7 +11,7 @@ use common::*;
 use base64::Engine;
 use qt_core::primitives::SigningKeyPair;
 use qt_core::report;
-use qt_server::blobs::{BlobError, BLOB_CHUNK, UNFINISHED_TTL};
+use qt_server::blobs::{BlobError, Remetente, BLOB_CHUNK, UNFINISHED_TTL};
 use qt_server::client::{RelayClient, RelayConfig, RelayError};
 use qt_server::limits::{DailyRate, Rate};
 use qt_server::protocol::*;
@@ -360,17 +360,17 @@ async fn anexos_sem_premium_tem_quota_e_espaco_proprios() {
         c.max_total_bytes = 100_000;
     });
     let user = format!("{:064x}", rand_id());
-    s.blob_create_as(&user, 600, true).await.unwrap();
-    assert!(matches!(s.blob_create_as(&user, 600, true).await, Err(BlobError::Quota)));
+    s.blob_create_as(&user, 600, Remetente::SemPremium).await.unwrap();
+    assert!(matches!(s.blob_create_as(&user, 600, Remetente::SemPremium).await, Err(BlobError::Quota)));
     // Quem paga nao tem esta quota.
-    s.blob_create_as(&format!("{:064x}", rand_id()), 5_000, false).await.unwrap();
+    s.blob_create_as(&format!("{:064x}", rand_id()), 5_000, Remetente::Normal).await.unwrap();
 
     // So 25 % do espaco para quem nao tem premium.
     let s = blob_store("parte", |c| c.max_total_bytes = 10_000);
     let user = format!("{:064x}", rand_id());
-    assert!(matches!(s.blob_create_as(&user, 3_000, true).await, Err(BlobError::NoSpace)));
-    s.blob_create_as(&user, 2_000, true).await.unwrap();
-    s.blob_create_as(&format!("{:064x}", rand_id()), 7_000, false).await.unwrap();
+    assert!(matches!(s.blob_create_as(&user, 3_000, Remetente::SemPremium).await, Err(BlobError::NoSpace)));
+    s.blob_create_as(&user, 2_000, Remetente::SemPremium).await.unwrap();
+    s.blob_create_as(&format!("{:064x}", rand_id()), 7_000, Remetente::Normal).await.unwrap();
 }
 
 fn rand_id() -> u64 {

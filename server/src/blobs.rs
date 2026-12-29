@@ -56,10 +56,13 @@ pub struct BlobConfig {
     pub max_total_bytes: u64,
     /// Bytes que cada utilizador pode enviar por dia (anti-abuso).
     pub max_user_bytes_per_day: u64,
-    /// O mesmo para contas sem premium.
+    /// O mesmo para contas sem premium ou com menos de 7 dias.
     pub max_free_user_bytes_per_day: u64,
-    /// Parte de `max_total_bytes` (em %) que as contas sem premium podem ocupar.
+    /// Parte de `max_total_bytes` (em %) que as contas sem premium ou com menos de 24 horas podem
+    /// ocupar.
     pub free_share_pct: u64,
+    /// O mesmo para todas as contas com menos de 7 dias juntas (nunca menos do que `free_share_pct`).
+    pub recent_share_pct: u64,
     /// Espaco que fica sempre livre no disco (para o sistema, o Redis e os registos):
     /// abaixo disto, o relay recusa anexos novos mesmo sem chegar a `max_total_bytes`.
     pub min_free_bytes: u64,
@@ -80,6 +83,7 @@ impl BlobConfig {
             max_user_bytes_per_day: 1024 * 1024 * 1024,
             max_free_user_bytes_per_day: 20 * 1024 * 1024,
             free_share_pct: 25,
+            recent_share_pct: 75,
             grace: Duration::from_secs(600),
             min_free_bytes: 1024 * 1024 * 1024,
             relogio: Relogio::default(),
@@ -202,13 +206,63 @@ impl Blobs {
     }
 }
 
+/// Os limites que se aplicam a quem envia um anexo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Remetente {
+    /// Conta com 7 dias ou mais.
+    Normal,
+    /// Sem premium, com o bloqueio ligado.
+    SemPremium,
+    /// Conta com menos de 24 horas.
+    PrimeiroDia,
+    /// Conta com menos de 7 dias.
+    PrimeiraSemana,
+}
+
+/// Em que soma conta o espaco de um anexo, alem do total.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Parte {
+    Nenhuma,
+    /// Contas sem premium ou com menos de 24 horas.
+    Pequena,
+    /// Contas entre 24 horas e 7 dias.
+    Media,
+}
+
+impl Parte {
+    fn de(r: Remetente) -> Self {
+        match r {
+            Remetente::Normal => Parte::Nenhuma,
+            Remetente::SemPremium | Remetente::PrimeiroDia => Parte::Pequena,
+            Remetente::PrimeiraSemana => Parte::Media,
+        }
+    }
+
+    /// Como fica no campo `free` do registo. A versao anterior so conhece o "1": para ela, o "2" e um
+    /// anexo normal.
+    fn texto(self) -> &'static str {
+        match self {
+            Parte::Nenhuma => "0",
+            Parte::Pequena => "1",
+            Parte::Media => "2",
+        }
+    }
+
+    fn ler(texto: Option<&str>) -> Self {
+        match texto {
+            Some("1") => Parte::Pequena,
+            Some("2") => Parte::Media,
+            _ => Parte::Nenhuma,
+        }
+    }
+}
+
 /// O lugar de um ficheiro no disco.
 #[derive(Clone, Copy)]
 struct Reserva {
     /// Tamanho declarado.
     size: u64,
-    /// De uma conta sem premium.
-    free: bool,
+    parte: Parte,
     /// Bytes que ja estao no disco.
     chegou: u64,
     /// Ate quando o envio tem de acabar (ms); `None`: ja acabou.
@@ -218,7 +272,10 @@ struct Reserva {
 /// Os limites do espaco para um anexo novo.
 struct Limites {
     max: u64,
-    max_gratis: u64,
+    /// Para a parte pequena sozinha (`None`: nao se aplica a este anexo).
+    max_pequena: Option<u64>,
+    /// Para a pequena e a media juntas (`None`: nao se aplica a este anexo).
+    max_media: Option<u64>,
     /// O que se pode ainda ocupar no disco (`None`: nao se sabe).
     livre: Option<u64>,
 }
@@ -229,8 +286,9 @@ struct Limites {
 struct Espaco {
     reservas: std::collections::HashMap<String, Reserva>,
     total: u64,
-    /// A parte de `total` de contas sem premium.
-    gratis: u64,
+    /// As partes de `total` com limite proprio (ver `Parte`).
+    pequena: u64,
+    media: u64,
     /// A parte de `total` que ainda nao chegou ao disco.
     por_chegar: u64,
 }
@@ -240,7 +298,8 @@ impl Espaco {
     /// outros envios e ainda nao chegou.
     fn reservar(&mut self, id: &str, r: Reserva, l: &Limites) -> bool {
         if self.total.saturating_add(r.size) > l.max
-            || (r.free && self.gratis.saturating_add(r.size) > l.max_gratis)
+            || l.max_pequena.is_some_and(|max| self.pequena.saturating_add(r.size) > max)
+            || l.max_media.is_some_and(|max| (self.pequena + self.media).saturating_add(r.size) > max)
             || l.livre.is_some_and(|livre| self.por_chegar.saturating_add(r.size) > livre)
         {
             return false;
@@ -249,12 +308,20 @@ impl Espaco {
         true
     }
 
+    fn soma(&mut self, parte: Parte) -> Option<&mut u64> {
+        match parte {
+            Parte::Nenhuma => None,
+            Parte::Pequena => Some(&mut self.pequena),
+            Parte::Media => Some(&mut self.media),
+        }
+    }
+
     fn por(&mut self, id: &str, r: Reserva) {
         self.largar(id);
         self.total += r.size;
         self.por_chegar += r.size.saturating_sub(r.chegou);
-        if r.free {
-            self.gratis += r.size;
+        if let Some(soma) = self.soma(r.parte) {
+            *soma += r.size;
         }
         self.reservas.insert(id.to_string(), r);
     }
@@ -263,8 +330,8 @@ impl Espaco {
         if let Some(r) = self.reservas.remove(id) {
             self.total -= r.size;
             self.por_chegar -= r.size.saturating_sub(r.chegou);
-            if r.free {
-                self.gratis -= r.size;
+            if let Some(soma) = self.soma(r.parte) {
+                *soma -= r.size;
             }
         }
     }
@@ -331,25 +398,35 @@ impl Store {
 
     /// Reserva espaco para um ficheiro de `size` bytes enviado por `owner`.
     pub async fn blob_create(&self, owner: &str, size: u64) -> Result<(String, String), BlobError> {
-        self.blob_create_as(owner, size, false).await
+        self.blob_create_as(owner, size, Remetente::Normal).await
     }
 
-    /// Como `blob_create`. `free`: conta sem premium (quota e espaco proprios).
-    pub async fn blob_create_as(&self, owner: &str, size: u64, free: bool) -> Result<(String, String), BlobError> {
+    /// Como `blob_create`, com a quota e o espaco de quem envia.
+    pub async fn blob_create_as(&self, owner: &str, size: u64, quem: Remetente) -> Result<(String, String), BlobError> {
         let blobs = self.blobs()?;
         if size == 0 || size > MAX_BLOB_BYTES {
             return Err(BlobError::BadSize);
         }
+        let parte_de = |pct: u64| blobs.cfg.max_total_bytes / 100 * pct;
+        let pequena = blobs.cfg.free_share_pct;
         let limites = Limites {
             max: blobs.cfg.max_total_bytes,
-            max_gratis: blobs.cfg.max_total_bytes / 100 * blobs.cfg.free_share_pct,
+            max_pequena: matches!(quem, Remetente::SemPremium | Remetente::PrimeiroDia).then(|| parte_de(pequena)),
+            // Tambem no primeiro dia: o resto do espaco fica sempre para contas com mais de 7 dias.
+            max_media: matches!(quem, Remetente::PrimeiroDia | Remetente::PrimeiraSemana).then(|| parte_de(blobs.cfg.recent_share_pct.max(pequena))),
             livre: free_bytes(&blobs.cfg.dir).map(|b| b.saturating_sub(blobs.cfg.min_free_bytes)),
         };
         if limites.livre.is_some_and(|livre| livre < size) {
             return Err(BlobError::NoSpace);
         }
         let mut conn = self.connection().await?;
-        let max_dia = if free { blobs.cfg.max_free_user_bytes_per_day } else { blobs.cfg.max_user_bytes_per_day };
+        let max_dia = match quem {
+            Remetente::Normal => blobs.cfg.max_user_bytes_per_day,
+            Remetente::SemPremium | Remetente::PrimeiroDia => blobs.cfg.max_free_user_bytes_per_day,
+            // Nunca mais do que depois dos 7 dias.
+            Remetente::PrimeiraSemana => blobs.cfg.max_free_user_bytes_per_day.min(blobs.cfg.max_user_bytes_per_day),
+        };
+        let parte = Parte::de(quem);
         if !self.diarios.gastar(Diario::Anexos, owner, size, max_dia) {
             return Err(BlobError::Quota);
         }
@@ -372,7 +449,7 @@ impl Store {
         // O ficheiro antes da reserva: uma reserva sem ficheiro e sempre uma sobra (`sweep_blobs`).
         opts.open(&path).map_err(|e| desfazer(e.into()))?;
         let desde = blobs.cfg.relogio.agora_ms();
-        if !blobs.espaco().reservar(&id, Reserva { size, free, chegou: 0, prazo: Some(prazo(desde)) }, &limites) {
+        if !blobs.espaco().reservar(&id, Reserva { size, parte, chegou: 0, prazo: Some(prazo(desde)) }, &limites) {
             return Err(desfazer(BlobError::NoSpace));
         }
         let key = self.blob_key(&id);
@@ -383,7 +460,7 @@ impl Store {
                     ("size", size.to_string()),
                     ("token", token_hash(&token)),
                     ("complete", "0".to_string()),
-                    ("free", if free { "1" } else { "0" }.to_string()),
+                    ("free", parte.texto().to_string()),
                     ("desde", desde.to_string()),
                 ],
             )
@@ -600,7 +677,7 @@ impl Store {
                     // So falta aqui o que ja ca estava quando o relay arrancou.
                     let mut espaco = blobs.espaco();
                     if !espaco.reservas.contains_key(&id) && path.exists() {
-                        espaco.por(&id, Reserva { size, free: free.as_deref() == Some("1"), chegou: len.min(size), prazo: ate });
+                        espaco.por(&id, Reserva { size, parte: Parte::ler(free.as_deref()), chegou: len.min(size), prazo: ate });
                     }
                 }
                 alive.insert(id);

@@ -111,9 +111,14 @@ pub const NEW_BUNDLE_TTL_SECONDS: i64 = 60 * 60 * 24 * 7;
 pub const NEW_ACCOUNT_OTPKS: usize = 20;
 /// Bytes em fila por destinatario.
 pub const MAX_QUEUED_BYTES_PER_USER: i64 = 2 * 1024 * 1024;
-/// Parte da fila (em mensagens e em bytes, de 100) e do total das filas ao dispor de contas com
-/// menos de 7 dias.
+/// Parte da fila (em mensagens e em bytes, de 100) e do total das filas ao dispor de quem envia com
+/// menos de 7 dias. Vale tambem para `MAX_QUEUED_BYTES_NEW_ACCOUNT`.
 const NEW_SENDER_QUEUE_PCT: i64 = 80;
+/// Com todas as filas juntas acima desta parte do total (de 100), a fila de uma conta com menos de
+/// 7 dias fica em `MAX_QUEUED_BYTES_NEW_ACCOUNT`.
+const QUEUES_ROOMY_PCT: i64 = 25;
+/// Bytes a espera de uma conta com menos de 7 dias quando as filas estao mais cheias.
+pub const MAX_QUEUED_BYTES_NEW_ACCOUNT: i64 = 200 * 1024;
 /// Prazo da fila de uma conta que nunca confirmou nenhuma mensagem.
 const NEVER_READ_QUEUE_TTL_SECONDS: i64 = 60 * 60 * 24 * 7;
 /// Vagas das denuncias e dos envios da Comunidade so para contas com mais de 30 dias.
@@ -590,10 +595,13 @@ impl Store {
         em_memoria: Option<u64>,
     ) -> Result<u64, StoreError> {
         let parte = |tudo: i64| if new_sender { tudo.saturating_mul(NEW_SENDER_QUEUE_PCT) / 100 } else { tudo };
+        let total = self.disco.cfg.max_filas_bytes.min(i64::MAX as u64) as i64;
         let limites = filas::Limites {
             mensagens: parte(MAX_QUEUED_MESSAGES_PER_USER as i64),
             bytes: parte(MAX_QUEUED_BYTES_PER_USER),
-            total: parte(self.disco.cfg.max_filas_bytes.min(i64::MAX as u64) as i64),
+            total: parte(total),
+            bytes_conta_nova: parte(MAX_QUEUED_BYTES_NEW_ACCOUNT),
+            folga: total / 100 * QUEUES_ROOMY_PCT,
         };
         let de = match from {
             Sender::Check(f) => Some(Id::de(f)),

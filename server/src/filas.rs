@@ -90,6 +90,10 @@ pub(crate) struct Limites {
     pub mensagens: i64,
     pub bytes: i64,
     pub total: i64,
+    /// Bytes na fila de uma conta com menos de 7 dias, com todas juntas acima de `folga`. So conta se
+    /// houver `total`.
+    pub bytes_conta_nova: i64,
+    pub folga: i64,
 }
 
 /// Poe uma mensagem na fila de `para`, com o prazo da fila renovado. `de`: conta que ainda falta
@@ -124,18 +128,29 @@ pub(crate) fn por(
         .prepare_cached("SELECT mensagens, bytes, expira FROM fila WHERE id = ?1")?
         .query_row(params![para], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()?;
-    match fila {
+    let na_fila = match fila {
         Some((mensagens, bytes, expira)) if expira > agora => {
             if mensagens >= limites.mensagens || bytes + tamanho > limites.bytes {
                 return Err(StoreError::QueueFull);
             }
+            bytes
         }
         // Passou do prazo e a limpeza ainda nao chegou la: recomeca vazia.
-        Some(_) => esvaziar(c, para)?,
-        None => {}
-    }
-    if limites.total > 0 && bytes_ao_todo(c)? + tamanho > limites.total {
-        return Err(StoreError::QueueFull);
+        Some(_) => {
+            esvaziar(c, para)?;
+            0
+        }
+        None => 0,
+    };
+    if limites.total > 0 {
+        let ao_todo = bytes_ao_todo(c)? + tamanho;
+        if ao_todo > limites.total {
+            return Err(StoreError::QueueFull);
+        }
+        // A idade de quem recebe so se vai ver com a fila ja grande e pouca folga no total.
+        if na_fila + tamanho > limites.bytes_conta_nova && ao_todo > limites.folga && contas::recente(contas, para, agora)? {
+            return Err(StoreError::QueueFull);
+        }
     }
     // Conta que nunca confirmou nada: a fila dura menos.
     let dura = if marcada(c, para, Marca::Nunca, agora)? { prazo_nunca } else { prazo };
@@ -298,4 +313,76 @@ pub(crate) fn guardar_ultimo_id(c: &Connection, id: i64) -> rusqlite::Result<()>
     c.execute("DELETE FROM sqlite_sequence WHERE name = 'mensagem'", [])?;
     c.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('mensagem', ?1)", params![id])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::NewAccount;
+
+    const KB: i64 = 1024;
+
+    fn bases() -> (Connection, Connection) {
+        let (filas, contas) = (Connection::open_in_memory().unwrap(), Connection::open_in_memory().unwrap());
+        filas.execute_batch(ESQUEMA).unwrap();
+        contas.execute_batch(contas::ESQUEMA).unwrap();
+        (filas, contas)
+    }
+
+    fn conta(contas: &Connection, n: u8, criada: NewAccount, em: i64) -> Id {
+        let id = Id::Bytes([n; 32]);
+        contas::guardar_bundle(contas, &id, &[1], i64::MAX).unwrap();
+        if criada == NewAccount::Created {
+            contas::guardar(contas, &id, contas::Dado::Idade, em, em + 30 * DIA_MS).unwrap();
+        }
+        id
+    }
+
+    /// 100 KB ao todo antes de haver aperto, e 20 KB para as contas novas.
+    fn enviar(bases: &(Connection, Connection), para: &Id, kb: i64, agora: i64) -> Result<u64, StoreError> {
+        let limites = Limites { mensagens: 1000, bytes: 2000 * KB, total: 4000 * KB, bytes_conta_nova: 20 * KB, folga: 100 * KB };
+        let corpo = vec![7; (kb * KB) as usize - POR_MENSAGEM];
+        por(&bases.0, &bases.1, None, para, &[], &corpo, limites, agora, (DIA_MS * 30, DIA_MS * 7))
+    }
+
+    fn cheia(r: Result<u64, StoreError>) -> bool {
+        match r {
+            Ok(_) => false,
+            Err(StoreError::QueueFull) => true,
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+
+    #[test]
+    fn o_limite_das_contas_novas_acaba_quando_fazem_7_dias() {
+        let b = bases();
+        let criada = 1_000 * DIA_MS + 12_345;
+        let nova = conta(&b.1, 1, NewAccount::Created, criada);
+        let outra = conta(&b.1, 2, NewAccount::No, 0);
+        assert!(!cheia(enviar(&b, &outra, 90, criada)));
+        assert!(!cheia(enviar(&b, &nova, 20, criada)), "a conta certa cabe");
+        assert!(cheia(enviar(&b, &nova, 1, criada)));
+        assert!(cheia(enviar(&b, &nova, 1, criada + 7 * DIA_MS - 1)));
+        assert!(!cheia(enviar(&b, &nova, 1, criada + 7 * DIA_MS)));
+        assert!(!cheia(enviar(&b, &nova, 500, criada + 7 * DIA_MS)));
+    }
+
+    #[test]
+    fn a_idade_so_se_ve_quando_e_precisa() {
+        let b = bases();
+        let agora = 1_000 * DIA_MS;
+        let (nova, outra) = (conta(&b.1, 1, NewAccount::Created, agora), conta(&b.1, 2, NewAccount::No, 0));
+        // Assim, ir ver a idade da erro.
+        b.1.execute_batch("ALTER TABLE conta RENAME COLUMN idade TO fora").unwrap();
+        assert!(!cheia(enviar(&b, &nova, 60, agora)), "fila grande, mas com folga no total");
+        assert!(!cheia(enviar(&b, &outra, 15, agora)));
+        assert!(!cheia(enviar(&b, &outra, 5, agora)));
+        esvaziar(&b.0, &nova).unwrap();
+        let mais = conta(&b.1, 3, NewAccount::No, 0);
+        assert!(!cheia(enviar(&b, &mais, 20, agora)));
+        for n in 4..10 {
+            assert!(!cheia(enviar(&b, &conta(&b.1, n, NewAccount::No, 0), 20, agora)), "sem folga, mas com a fila pequena");
+        }
+        assert!(matches!(enviar(&b, &nova, 21, agora), Err(StoreError::Base(_))));
+    }
 }

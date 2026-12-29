@@ -16,7 +16,7 @@ use crate::protocol::{
     deserialize_client_message, is_valid_user_id, serialize_server_message,
     user_id_from_signing_public, ClientMessage, DeliveredMessage, ServerMessage, AUTH_CONTEXT,
 };
-use crate::blobs::{b64, BlobError};
+use crate::blobs::{b64, BlobError, Remetente};
 use crate::stats::{self, STATS};
 use base64::Engine;
 use crate::remocao::Prova;
@@ -108,7 +108,7 @@ pub struct ServerConfig {
     pub unregistered_life: Duration,
     /// Pedidos por ligacao sem conta.
     pub unregistered_requests: u32,
-    /// Anexos novos por hora de uma conta sem premium, ou nas primeiras 24 horas (0 = sem limite).
+    /// Anexos novos por hora de uma conta sem premium, ou nos primeiros 7 dias (0 = sem limite).
     pub free_blobs_per_hour: u32,
     /// O mesmo para todas as outras contas, tambem com o bloqueio premium desligado.
     pub blobs_per_hour: u32,
@@ -1125,14 +1125,19 @@ async fn handle_client_message(
                 Ok(false) if size > crate::protocol::FREE_BLOB_MAX => err(crate::protocol::PREMIUM_REQUIRED),
                 Ok(premium) => {
                     // Sem premium: limites proprios, para o espaco nunca faltar a quem paga. Com o
-                    // bloqueio desligado `premium` e verdadeiro para todos, por isso ha sempre limite.
-                    let free = !premium || young;
-                    let por_hora = if free { cfg.free_blobs_per_hour } else { cfg.blobs_per_hour };
+                    // bloqueio desligado `premium` e verdadeiro para todos: conta so a idade.
+                    let quem = match premium {
+                        false => Remetente::SemPremium,
+                        true if young => Remetente::PrimeiroDia,
+                        true if session.slot.younger_than(WEEK) => Remetente::PrimeiraSemana,
+                        true => Remetente::Normal,
+                    };
+                    let por_hora = if quem == Remetente::Normal { cfg.blobs_per_hour } else { cfg.free_blobs_per_hour };
                     if !crate::limits::allow_per_hour(crate::limits::Limited::BlobCreate, me, por_hora) {
                         stats::limitado(&STATS.limited_blob);
                         return err(crate::protocol::RATE_LIMITED);
                     }
-                    match store.blob_create_as(me, size, free).await {
+                    match store.blob_create_as(me, size, quem).await {
                         Ok((blob_id, token)) => {
                             stats::inc(&STATS.blob_uploads);
                             ServerMessage::BlobCreated { blob_id, token }

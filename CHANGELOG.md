@@ -6,6 +6,18 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 29 de dezembro de 2026: espaço dos relays repartido entre contas novas e antigas (sem mudanças nas apps)
+
+- **Relays (mensagens à espera):** com as filas de todas as contas juntas acima de 25 % do total, uma conta com menos de
+  7 dias guarda até 200 KB à espera (umas 470 mensagens curtas). Quem envia com menos de 7 dias usa até 160 KB, e os
+  outros 40 KB ficam para quem está há mais tempo. Abaixo dos 25 %, e para as outras contas, fica tudo como estava.
+  Nada do que já foi aceite se apaga.
+- **Relays (anexos):** até aos 7 dias da conta, os limites são os do primeiro dia: 20 MB por dia e 60 envios por hora.
+  Depois das primeiras 24 horas há mais espaço: até 75 % do total, a contar com o do primeiro dia. O resto fica sempre
+  para as contas com mais de 7 dias.
+- **Testes:** os que comparam com a versão anterior do relay aparecem como ignorados quando ela não está disponível, em
+  vez de passarem sem correr. Há mais um, sobre o espaço dos anexos ao atualizar e ao voltar atrás.
+
 ### 29 de dezembro de 2026: site e documentação em dia com a 1.3.0 (só site e documentação)
 
 - **Site:** versão 1.3.0 nas dez línguas.

@@ -210,7 +210,7 @@ de 10 em 10 minutos apanha os que ficaram para trás). Um envio tem 2 horas para
 |---|---|---|
 | `RELAY_BLOB_DIR` | `anexos/` ao lado da chave Noise (`/var/lib/qt/anexos`) | Pasta dos ficheiros (o serviço só pode escrever em `/var/lib/qt`) |
 | `RELAY_BLOB_MAX_TOTAL_MB` | 2048 | Total em disco; acima disto, anexos novos são recusados |
-| `RELAY_BLOB_USER_DAILY_MB` | 1024 | Quota diária por utilizador (100 nos relays da SEALER, desde 29/12/2026) |
+| `RELAY_BLOB_USER_DAILY_MB` | 1024 | Quota diária por utilizador (100 nos relays da SEALER, desde 29/12/2026); 20 MB nos primeiros 7 dias da conta |
 | `RELAY_BLOB_MIN_FREE_MB` | 1024 | Espaço que fica sempre livre no disco |
 | `RELAY_BLOBS=0` | | Desliga os anexos |
 
