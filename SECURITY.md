@@ -1,5 +1,7 @@
 # Política de Segurança
 
+[Read this in English →](SECURITY.en.md)
+
 Obrigado por levares a segurança a sério. Num projeto como este, isso
 importa mais do que quase tudo o resto.
 

@@ -55,7 +55,7 @@ It is also a working example of "data protection by design", as the GDPR asks: e
 - **Video never goes through the server:** in one-to-one calls, the picture only travels over the direct connection between mutual contacts. Without a direct connection, the call carries on with voice only.
 - **Server defences:** proof of work to create an account, limits per account and per IP, and only registered accounts can send.
 
-What this does and does not protect against is in [`docs/threat-model.md`](docs/threat-model.md) and [`docs/known-limitations.md`](docs/known-limitations.md) (in Portuguese).
+What this does and does not protect against is in [`docs/threat-model.en.md`](docs/threat-model.en.md) and [`docs/known-limitations.en.md`](docs/known-limitations.en.md) (in Portuguese).
 
 ## Federation: two relays, one network
 
@@ -68,7 +68,7 @@ Since 29 Oct 2026 SEALER has **two federated relays**, both in the European Unio
 - **New accounts on the fastest relay** (0.9.69): when creating an account, the app measures how long each relay takes to respond and settles on the fastest one that accepts new accounts. Existing accounts never change relay.
 - **No request logs:** the information "this account is on relay X" is kept in memory only (up to 24 hours), and relays only count how many messages they exchanged.
 
-The design accepts more relays. The relay-to-relay protocol is in section 25 of [`docs/protocol-spec.md`](docs/protocol-spec.md) and the limits in [`docs/known-limitations.md`](docs/known-limitations.md) (14, in Portuguese).
+The design accepts more relays. The relay-to-relay protocol is in section 25 of [`docs/protocol-spec.md`](docs/protocol-spec.md) and the limits in [`docs/known-limitations.en.md`](docs/known-limitations.en.md) (14, in Portuguese).
 
 ## Status and next steps
 
@@ -224,13 +224,15 @@ The people who run the network use a panel of their own that shows the status of
 
 ## Documentation
 
+The full index is in [`docs/`](docs/README.md).
+
 - [`docs/protocol-spec.md`](docs/protocol-spec.md): how each piece works inside, byte by byte.
-- [`docs/threat-model.md`](docs/threat-model.md): who this protects against, and who it does not.
-- [`docs/known-limitations.md`](docs/known-limitations.md): known limitations, by impact.
+- [`docs/threat-model.en.md`](docs/threat-model.en.md): who this protects against, and who it does not.
+- [`docs/known-limitations.en.md`](docs/known-limitations.en.md): known limitations, by impact.
 - [`docs/field-tests.md`](docs/field-tests.md) and [`docs/performance.md`](docs/performance.md): tests with real devices and measurements.
 - [`ROADMAP.md`](ROADMAP.md): what comes next. [`CHANGELOG.md`](CHANGELOG.md): what has changed.
 
-Most documents in `docs/` are in Portuguese.
+The threat model, the known limitations and the security policy are available in English. The other documents in `docs/` are in Portuguese.
 
 ## License
 
@@ -243,5 +245,5 @@ Third-party components keep their own licences.
 
 ## Contributing or reporting a problem
 
-- [`CONTRIBUTING.md`](CONTRIBUTING.md): how to help (report problems and suggest ideas; the code is written only by the maintainer) and the rules for cryptography code.
-- [`SECURITY.md`](SECURITY.md): how to report a vulnerability privately (please do not open a public issue).
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): how to help (report problems and suggest ideas; pull requests with code are not accepted) and the rules for cryptography code.
+- [`SECURITY.en.md`](SECURITY.en.md): how to report a vulnerability privately (please do not open a public issue).

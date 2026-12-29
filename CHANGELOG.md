@@ -6,6 +6,14 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 29 de dezembro de 2026: documentação em inglês (só documentação)
+
+- **Em inglês:** modelo de ameaças, limitações conhecidas e política de segurança, com ligação a partir das versões
+  portuguesas e do README em inglês. Se houver diferenças, vale a versão portuguesa.
+- **Índice:** `docs/README.md`, nas duas línguas, diz por onde começar e do que trata cada documento.
+- **Limitações conhecidas:** os números dos pontos aparecem no GitHub iguais aos que os outros documentos citam.
+- **Acertos:** ROADMAP, modelo de ameaças e limites do relay dizem o mesmo que o código e os relays fazem hoje.
+
 ### 29 de dezembro de 2026: espaço dos relays repartido entre contas novas e antigas (sem mudanças nas apps)
 
 - **Relays (mensagens à espera):** com as filas de todas as contas juntas acima de 25 % do total, uma conta com menos de

@@ -1,5 +1,7 @@
 # Limitações conhecidas
 
+[Read this in English →](known-limitations.en.md)
+
 Ordenadas por impacto. O detalhe do modelo de adversário está em
 `threat-model.md`. **Nenhum item aqui foi resolvido por "o teste passa".**
 
@@ -81,11 +83,17 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
       desligado e um utilizador com a lista mínima de comandos; sem TLS (não sai da máquina).
 18. **Mensagens de texto ≤ 10 000 bytes** (JSON dentro de um frame Noise de 64 KiB).
     Imagens e GIFs ate 25 MiB seguem por outro caminho (ver 36).
+
+<!-- -->
+
 46. **Vídeo das chamadas a dois só pela ligação direta (desde a 0.9.53).** Só há vídeo entre contactos
     mútuos e quando os dois telemóveis se conseguem ligar diretamente. Em redes que não o deixam
     (algumas operadoras móveis, redes de empresas ou públicas que fecham o UDP), ou com quem não é
     contacto mútuo, a chamada continua só com voz pelo relay e o vídeo fica em pausa, sem aviso no
     ecrã. Não há reserva de vídeo pelo servidor (nem TURN).
+
+<!-- -->
+
 48. **Conta nova no relay mais rápido (desde a 0.9.69): a recuperação não mede sempre.** Na
     recuperação com as 12 palavras, a app começa no relay guardado (num telemóvel novo, o
     principal) e só mede os relays quando esse relay responde "sem contas novas". O relay responde
@@ -226,6 +234,9 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
     textos legais vale a versão portuguesa. Erros de tradução: Definições → "Reportar erro de
     tradução", ou o link no fim das páginas do site traduzido. O árabe é a única língua escrita da
     direita para a esquerda; os ecrãs foram adaptados.
+
+<!-- -->
+
 47. **Chamadas de grupo (desde a 0.9.62).** Quem fica 60 s
     sem rede sai da chamada (pode voltar a entrar enquanto ela decorre). Se duas pessoas entrarem
     ao mesmo tempo quando já há 4 na chamada, as duas entram e algumas pessoas não se ouvem umas às

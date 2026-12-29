@@ -83,7 +83,8 @@ está feito; este ficheiro mostra o que vem a seguir.
   regista-se sozinha quando puder; as fotos e os ficheiros não param a meio numa rede lenta; com o relay sem
   responder, a app espera cada vez mais entre tentativas e gasta menos bateria.
 - **Relays prontos para receber mais gente** (29/12/2026): mais lugares para contas novas a quem fizer uma prova
-  de trabalho maior, prazo para acabar um envio, e só o dia, sem a hora, no que se renova ao abrir a app.
+  de trabalho maior, prazo para acabar um envio, e só o dia, sem a hora, no que se renova ao abrir a app. O espaço
+  das mensagens à espera e dos anexos passa a estar repartido entre contas novas e antigas.
 
 ## A seguir: tornar isto usável no dia a dia
 
@@ -96,8 +97,8 @@ está feito; este ficheiro mostra o que vem a seguir.
   e voz, GIFs, ficheiros, bloquear e apagar conversas: sem erros.
 - [x] **No Android, a integração com o sistema de chamadas** (auricular Bluetooth, carro,
   chamada normal ao mesmo tempo), app 0.9.52. Falta o teste nos telemóveis.
-- [ ] **Infraestrutura de produção:** alertas do servidor e uma cópia das contas fora do relay (a cópia
-  diária, desde 25/12/2026, fica no mesmo disco).
+- [x] **Alertas do servidor:** um aviso por email se um relay parar.
+- [ ] **Cópia das contas fora do relay:** a cópia diária, desde 25/12/2026, fica no mesmo disco.
 - [ ] **Distribuição:** Google Play e App Store (TestFlight).
 
 ## Robustez e confiança

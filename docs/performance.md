@@ -277,9 +277,9 @@ cargo run -p qt_server --example abuso -- --relay ws://127.0.0.1:9550 --modo con
 | 20 tokens de notificações de 4 KB sem conta | aceites | recusados |
 | 10 contas com prova de trabalho (0,24 s cada), 300 × 15 KB cada | (igual) | 3000 aceites (45 MB) em 26 s; contas normais OK |
 
-O ataque sem custo ficou fechado. O que resta: contas registadas com prova de trabalho (7 bits,
-0,24 s cada aqui) continuam a poder encher filas umas das outras, ~14 MB por fila. Para os 512 MB
-de produção bastam umas 40 contas (cerca de 10 s de CPU) e uns 3 minutos.
+O ataque sem custo ficou fechado. Estes números são de outubro e já não valem: desde então há limites por conta e por
+fila, as filas passaram para o disco (25/12/2026) e o espaço está repartido entre contas novas e antigas (29/12/2026).
+Os limites de hoje estão em `docs/protocol-spec.md`, secção 11.
 
 Em produção, depois de atualizar o relay, um teste pequeno (1 ligação, até 10 mensagens, nada fica
 guardado se for recusado):

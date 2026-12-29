@@ -224,6 +224,8 @@ Quem opera a rede usa um painel próprio que mostra o estado dos dois relays, o 
 
 ## Documentação
 
+O índice completo, com o que há em inglês, está em [`docs/`](docs/README.md).
+
 - [`docs/protocol-spec.md`](docs/protocol-spec.md): como cada peça funciona por dentro, byte a byte.
 - [`docs/threat-model.md`](docs/threat-model.md): contra quem isto protege e contra quem não protege.
 - [`docs/known-limitations.md`](docs/known-limitations.md): limitações conhecidas, por ordem de impacto.
@@ -241,5 +243,5 @@ Os componentes de terceiros mantêm as suas licenças.
 
 ## Contribuir ou reportar um problema
 
-- [`CONTRIBUTING.md`](CONTRIBUTING.md): como ajudar (reportar problemas e sugerir ideias; o código é escrito só pelo mantenedor) e as regras para o código de criptografia.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): como ajudar (reportar problemas e sugerir ideias; não se aceitam pull requests com código) e as regras para o código de criptografia.
 - [`SECURITY.md`](SECURITY.md): como reportar uma vulnerabilidade em privado (não abras uma issue pública).

@@ -1,5 +1,7 @@
 # Modelo de Ameaças
 
+[Read this in English →](threat-model.en.md)
+
 > Descreve o que o código faz hoje (versão de testes; o texto foi escrito até à 0.9.69 e as apps
 > estão agora na 1.3.0: o `CHANGELOG.md` diz o que mudou depois), o que
 > os testes demonstram e, com igual peso, o que **não** está protegido.
@@ -168,7 +170,9 @@ e depois alimenta a root key do Double Ratchet.
   segundos de CPU; o relay verifica primeiro uma prova leve, que quase não lhe custa), mas um atacante com muitas máquinas continua a conseguir criar
   contas. Desde 5/11/2026 há também limites em bytes por conta e por fila, um teto de
   contas novas por relay e limites mais baixos nas primeiras 24 horas de cada conta
-  (lista em `protocol-spec.md`, secção 11). Desde 29/12/2026, com esse teto cheio, há mais lugares para quem
+  (lista em `protocol-spec.md`, secção 11). Desde 29/12/2026, até aos 7 dias da conta, são também mais baixos os
+  das mensagens à espera (quando o espaço de todas aperta) e os dos anexos, e parte do espaço fica sempre para as
+  contas mais antigas. Com o teto de contas novas cheio, há mais lugares para quem
   fizer uma prova de trabalho maior (secção 11.1; as apps fazem-na desde a 1.3.0). Não há consentimento de contacto no relay. Desde a 0.9.18 há denúncias
   (cifradas para o operador) e banimentos por ID; um ID banido pode ser trocado
   por outro novo.
