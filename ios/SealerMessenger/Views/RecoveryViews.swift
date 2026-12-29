@@ -73,12 +73,14 @@ struct RecoveryScreen: View {
                         }
                     } else if ui.recoveryOn {
                         Text(s("recovery_on")).font(.sBodyMedium)
+                        Text(s("recovery_open_90")).font(.sBodyMedium)
                         Text(s("recovery_intro")).font(.sBodySmall).foregroundStyle(c.onSurfaceVariant)
                         PrimaryButton(title: s("recovery_show"), action: onShow)
                         Button(s("recovery_new")) { confirmNew = true }.font(.sLabelLarge).padding(.top, 4)
                         Button(s("recovery_disable"), role: .destructive) { confirmOff = true }.font(.sLabelLarge).padding(.top, 4)
                     } else {
                         Text(s("recovery_intro")).font(.sBodyMedium)
+                        Text(s("recovery_open_90")).font(.sBodyMedium)
                         Text(s("recovery_privacy")).font(.sBodySmall).foregroundStyle(c.onSurfaceVariant)
                         PrimaryButton(title: s("recovery_enable")) { justCreated = true; onCreate() }
                     }

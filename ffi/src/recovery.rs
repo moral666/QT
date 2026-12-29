@@ -382,6 +382,7 @@ impl QtClient {
         if let Some(cert) = badge {
             crate::badges::restore_mine(&tx, &cert)?;
         }
+        crate::registration::mark_new(&tx)?;
         // Cada contacto: sessao nova com convite (o outro lado adota-a ao receber).
         for x in &contacts {
             let cid = x.public_id[4..68].to_ascii_lowercase();

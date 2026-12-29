@@ -4,7 +4,7 @@
 
 **SEALER** is a private messenger: no phone number, no email, end-to-end encryption and post-quantum protection. **QT** is the name of the protocol and of this repository.
 
-**Status:** version **1.2.0** for Android and iPhone, in invitation-only early access, with two federated relays in the European Union (Stockholm and Spain). Next: Google Play and the App Store.
+**Status:** version **1.3.0** for Android and iPhone, in invitation-only early access, with two federated relays in the European Union (Stockholm and Spain). Next: Google Play and the App Store.
 
 [Ler em português →](README.md)
 
@@ -86,7 +86,7 @@ The design accepts more relays. The relay-to-relay protocol is in section 25 of 
 - Distribution through Google Play and the App Store (for now, the app is available by invitation). Already prepared: [`docs/google-play.md`](docs/google-play.md).
 - More people at the same time on each relay: next, the relay handling TLS itself.
 
-**Stages:** *closed testing* (0.9.x) → invitation-only *early access* since 1.0.0 (now on 1.2.0) → Google Play and the App Store. The full plan is in [`ROADMAP.md`](ROADMAP.md).
+**Stages:** *closed testing* (0.9.x) → invitation-only *early access* since 1.0.0 (now on 1.3.0) → Google Play and the App Store. The full plan is in [`ROADMAP.md`](ROADMAP.md).
 
 ## Architecture
 

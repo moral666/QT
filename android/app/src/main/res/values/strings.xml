@@ -362,6 +362,7 @@
     <string name="recovery_check_wrong">Não é essa. Vê de novo as palavras.</string>
     <string name="recovery_see_again">Ver as palavras de novo</string>
     <string name="recovery_on">A chave de recuperação está ativa. A cópia cifrada dos contactos é atualizada sozinha.</string>
+    <string name="recovery_open_90">Abre a app pelo menos uma vez em cada 90 dias. Sem isso, a conta e a cópia são apagadas do servidor e as palavras deixam de servir.</string>
     <string name="recovery_show">Ver as palavras</string>
     <string name="recovery_new">Gerar palavras novas</string>
     <string name="recovery_new_confirm">As palavras atuais deixam de servir. Continuar?</string>
@@ -450,6 +451,10 @@
     <string name="group_invite_from">Enviado por %1$s</string>
     <string name="group_invite_members">Membros: %1$s</string>
     <string name="group_invite_replaces">Já tens este grupo. Se aceitares, a lista de membros passa a ser a deste convite.</string>
+    <string name="group_invite_not_admin">%1$s não era administrador deste grupo na lista que tinhas quando saíste.</string>
     <string name="gcall_not_contact">Não está nos teus contactos</string>
     <string name="photo_community_note">Como tens uma medalha, a tua foto também aparece na Comunidade, onde a vê quem não é teu contacto.</string>
+    <string name="register_pending">A tua conta ainda não está pronta. A app continua a tentar.</string>
+    <string name="proof_busy">Há muita gente a criar conta. A tua pode demorar uns minutos a ficar pronta.</string>
+    <string name="proof_stopped">A tua conta está guardada, mas ainda não está pronta para enviar nem receber.</string>
 </resources>

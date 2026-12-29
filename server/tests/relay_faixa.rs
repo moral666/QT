@@ -50,11 +50,16 @@ fn feita(n: u8, bits: u32) -> Prova {
 
 /// A prova que as apps de hoje fazem, numa conta acabada de criar.
 fn normal() -> Prova {
-    let chave = SigningKeyPair::generate();
-    let publica = chave.verifying_key.to_bytes();
-    let pow = pow_solve(&publica, POW_BITS).unwrap();
-    let leve = pow_light_solve(&publica, pow, POW_LIGHT_BITS).unwrap();
-    Prova { chave, pow, leve }
+    loop {
+        let chave = SigningKeyPair::generate();
+        let publica = chave.verifying_key.to_bytes();
+        let pow = pow_solve(&publica, POW_BITS).unwrap();
+        let leve = pow_light_solve(&publica, pow, POW_LIGHT_BITS).unwrap();
+        // Por acaso, 1 em cada 16 provas leves chega aos bits da segunda faixa: essa nao e normal.
+        if pow_light_verify(&publica, pow, leve, BIGGER_POW_LIGHT_BITS).is_none() {
+            return Prova { chave, pow, leve };
+        }
+    }
 }
 
 async fn registar(relay: &TestRelay, p: &Prova, pow_light: Option<u64>, pow_max: Option<u32>) -> String {

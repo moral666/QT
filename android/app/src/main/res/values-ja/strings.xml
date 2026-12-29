@@ -355,6 +355,7 @@
     <string name="recovery_check_wrong">正しくありません。単語をもう一度確認してください。</string>
     <string name="recovery_see_again">単語をもう一度見る</string>
     <string name="recovery_on">復元キーはオンです。連絡先の暗号化されたコピーは自動的に更新されます。</string>
+    <string name="recovery_open_90">少なくとも90日に1回はアプリを開いてください。開かないと、アカウントとコピーはサーバーから削除され、復元用の単語は使えなくなります。</string>
     <string name="recovery_show">単語を見る</string>
     <string name="recovery_new">新しい単語を作成</string>
     <string name="recovery_new_confirm">現在の単語は使えなくなります。続けますか？</string>
@@ -443,6 +444,10 @@
     <string name="group_invite_from">送信者：%1$s</string>
     <string name="group_invite_members">メンバー：%1$s</string>
     <string name="group_invite_replaces">このグループにはすでに参加しています。承認すると、メンバーリストがこの招待のものに置き換わります。</string>
+    <string name="group_invite_not_admin">退出時のメンバーリストでは、%1$sはこのグループの管理者ではありませんでした。</string>
     <string name="gcall_not_contact">連絡先に登録されていません</string>
     <string name="photo_community_note">バッジを持っているため、あなたの写真はコミュニティにも表示され、連絡先以外の人にも見えます。</string>
+    <string name="register_pending">アカウントの準備がまだできていません。アプリが引き続き試しています。</string>
+    <string name="proof_busy">多くの人がアカウントを作成しています。準備に数分かかることがあります。</string>
+    <string name="proof_stopped">アカウントは保存されていますが、まだ送受信できません。</string>
 </resources>

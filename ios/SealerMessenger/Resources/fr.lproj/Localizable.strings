@@ -52,6 +52,7 @@
 "gcall_waiting" = "En attente des autres participants…";
 "group_invite_from" = "Envoyée par %1$@";
 "group_invite_members" = "Membres : %1$@";
+"group_invite_not_admin" = "%1$@ n'était pas administrateur de ce groupe dans la liste que vous aviez en partant.";
 "group_invite_replaces" = "Tu as déjà ce groupe. Si tu acceptes, la liste des membres est remplacée par celle de cette invitation.";
 "group_invite_title" = "Invitation au groupe « %1$@ »";
 "ios_bio_changed" = "Face ID, Touch ID ou le code de l'iPhone ont changé. Utilisez le code de l'app et réactivez le déverrouillage rapide.";
@@ -100,6 +101,8 @@
 "premium_unlocks" = "Premium débloque :";
 "premium_until" = "Actif jusqu'au %1$@";
 "premium_until_forever" = "Actif, sans date de fin";
+"proof_busy" = "Beaucoup de personnes créent un compte. Le vôtre peut mettre quelques minutes à être prêt.";
+"proof_stopped" = "Votre compte est enregistré, mais il n'est pas encore prêt à envoyer ni à recevoir.";
 "push_new" = "Vous avez de nouveaux messages";
 "recovery_auth" = "Confirmez que c'est bien vous pour continuer : les mots donnent accès à votre compte.";
 "recovery_bad_backup" = "Impossible d'ouvrir la copie.";
@@ -120,6 +123,7 @@
 "recovery_new_confirm" = "Les mots actuels ne fonctionneront plus. Continuer ?";
 "recovery_not_found" = "Aucune copie pour ces mots (jamais créée, supprimée ou application non ouverte depuis 90 jours).";
 "recovery_on" = "La clé de récupération est active. La copie chiffrée des contacts se met à jour toute seule.";
+"recovery_open_90" = "Ouvrez l'app au moins une fois tous les 90 jours. Sinon, le compte et la copie sont supprimés du serveur et les mots ne servent plus.";
 "recovery_privacy" = "Tes contacts sont gardés dans une copie chiffrée sur le serveur, qui ne s'ouvre qu'avec les mots. Ni le serveur ni l'équipe Sealer ne peuvent la lire.";
 "recovery_restore" = "Récupérer le compte";
 "recovery_restore_hint" = "Écris les 12 mots, dans l'ordre, séparés par des espaces.";
@@ -136,6 +140,7 @@
 "recovery_working" = "Un instant…";
 "recovery_write_down" = "Écris ces mots sur papier, dans cet ordre.";
 "recovery_written" = "Je les ai notés";
+"register_pending" = "Votre compte n'est pas encore prêt. L'app continue d'essayer.";
 "report" = "Signaler";
 "report_confirm" = "Signaler et bloquer";
 "report_explain" = "Les messages choisis sont envoyés chiffrés uniquement à l'équipe Sealer, sans ton ID. %1$@ n'est pas prévenu et sera bloqué.";

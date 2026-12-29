@@ -220,6 +220,12 @@ fun GroupInviteCard(ui: UiState, invite: GroupInvite, onAccept: () -> Unit, onDe
             s(R.string.group_invite_members, invite.members.joinToString(", ") { ui.memberName(it.contactId) }),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (invite.fromWasAdmin == false) {
+            Text(
+                s(R.string.group_invite_not_admin, ui.memberName(invite.fromContact)),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+            )
+        }
         if (invite.replacesCurrent) {
             Text(s(R.string.group_invite_replaces), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }

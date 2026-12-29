@@ -42,7 +42,9 @@ pub mod badges;
 pub mod community;
 pub mod history;
 mod old_sessions;
+pub mod pace;
 pub mod peer_ids;
+pub mod registration;
 pub mod relay_choice;
 #[cfg(feature = "pq")]
 pub use client::*;

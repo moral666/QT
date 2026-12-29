@@ -7,6 +7,15 @@ import SwiftUI
 import UIKit
 import UserNotifications
 
+/// A prova de trabalho maior, quando ha muita gente a criar conta (1.3.0).
+enum BigProof {
+    case idle
+    /// A calcular: o ecra diz que pode demorar e deixa cancelar.
+    case working
+    /// A pessoa cancelou: a conta fica, com um botao para tentar de novo.
+    case stopped
+}
+
 struct UiState {
     var loading = true
     var hasIdentity = false
@@ -15,6 +24,10 @@ struct UiState {
     var relayKeyHex = Config.relayPin
     /// Estado da ligacao: nunca mostrado na app (decisao do Nuno), so no registo.
     var status = ""
+    /// A conta ainda nao esta no relay, ha mais de 20 s: linha discreta no ecra principal (1.3.0).
+    var registering = false
+    /// A prova maior, com muita gente a criar conta.
+    var bigProof = BigProof.idle
     var error: String?
     var contacts: [Contact] = []
     /// Conversas com historico (vem do SQLCipher, no Rust), a mais recente primeiro.
@@ -184,6 +197,7 @@ final class AppModel: ObservableObject {
 
     private func makeGroupCalls() -> GroupCallModel {
         let m = GroupCallModel()
+        m.onAct = { [weak self] in self?.tryNow() }
         m.attach(
             client: { [weak self] in self?.qt },
             flush: { [weak self] in await self?.flushOutbox() },
@@ -234,9 +248,31 @@ final class AppModel: ObservableObject {
     private var transferKick: AsyncStream<Void>.Continuation?
     /// Avisa quando o iPhone muda de rede.
     private let networkWatch = NetworkWatch()
-    /// A pausa entre tentativas de receber; uma mudanca de rede acaba com ela (ver `awaitRetry`).
-    private var retryPause: Task<Void, Never>?
-    private var retryNow = false
+    /// A pausa entre tentativas de receber; `kickNow` acaba com ela (ver `awaitRetry`).
+    private let retryPause = RetryPause()
+    /// Quanto esperar entre tentativas com o relay sem responder (1.3.0).
+    private let pace = RetryPace()
+    /// Lotes dos anexos, a enviar e a descarregar: ficam com o que a rede mostrou aguentar.
+    private let uploadPace = BatchPace()
+    private let downloadPace = BatchPace()
+    // ------------------------------------------------------------- registo da conta (1.3.0)
+    private var registerTask: Task<Void, Never>?
+    /// "Tenta registar ja": outra rede, a app voltou ao ecra, ou o relay diz que falta a conta.
+    private let registerPause = RetryPause()
+    /// Quanto esperar entre rondas de registo. Fora do ciclo: mudar de relay comeca outro ciclo.
+    private let registerWaits = RetryPace()
+    /// O calculo da prova maior em curso.
+    private var proofJob: ProofJob?
+    /// Bits que o relay da conta pediu, por provar ou ja provados.
+    private var proofBits: UInt32?
+    /// Relays que nesta ronda disseram que nao tem lugar.
+    private var noRoom: [RelayWithoutRoom] = []
+    /// Quando se publicou em cada relay (ele aceita 10 registos por minuto).
+    private var registeredAt: [String: Double] = [:]
+    /// Mostra a linha "ainda nao esta pronta" ao fim de `registerLateSeconds`.
+    private var lateTask: Task<Void, Never>?
+    /// A apagar a conta: o relay deixar de a conhecer e o que se quer.
+    private var wiping = false
     private let flushLock = AsyncLock()
     private let receiveLock = AsyncLock()
     /// Quando a app foi para segundo plano (relogio monotono).
@@ -284,7 +320,17 @@ final class AppModel: ObservableObject {
     @Published private(set) var selfVideoSession: AVCaptureSession?
     @Published private(set) var remoteVideoLayer: AVSampleBufferDisplayLayer?
 
-    private static let pollSeconds: UInt64 = 3
+    private static let pollSeconds: Double = 3
+    /// Conta por registar ha mais do que isto: o ecra principal di-lo (1.3.0).
+    private static let registerLateSeconds: UInt64 = 20
+    /// Entre dois registos no mesmo relay: ele aceita 10 por minuto.
+    private static let registerGapSeconds: Double = 6.5
+    /// Sem relay, o registo espera pela rececao, no maximo isto.
+    private static let registerBlindSeconds: Double = 60
+    /// Com a conta registada: fica a espera de um aviso do relay.
+    private static let registerIdleSeconds: Double = 86_400
+    /// Um lote de anexo que falhou conta como muito lento.
+    private static let batchFailedMs: UInt64 = 600_000
     private static let backgroundGraceSeconds: UInt64 = 25
     private static let waitSeconds: UInt32 = 25
     private static let waitTimeoutSeconds: Double = 35
@@ -297,9 +343,6 @@ final class AppModel: ObservableObject {
     private static let page = 50
     private static let refreshMax = 200
     private static let chunk: UInt64 = 40 * 1024
-    /// Blocos em transito ao mesmo tempo (~160 KB; eram 8 ate a 0.9.31). Os anexos partilham a
-    /// ligacao com as mensagens: uma mensagem espera no maximo um lote.
-    private static let window = 4
     private static let presenceTickSeconds: UInt64 = 60
     private static let endedShowSeconds: Double = 2
     /// Videochamada para quem afinal nao tem video: a camara desliga-se ao fim disto.
@@ -465,6 +508,7 @@ final class AppModel: ObservableObject {
         callKitIds.removeAll()
         ui.call = nil
         closeLinks()
+        lateTask?.cancel(); lateTask = nil
         attachmentCache.clear()
         FilePreview.clear()
         pendingPhoto = nil
@@ -474,6 +518,7 @@ final class AppModel: ObservableObject {
     }
 
     private func closeLinks() {
+        stopRegister()
         poller?.cancel(); poller = nil
         transferTask?.cancel(); transferTask = nil
         let l = link
@@ -579,6 +624,7 @@ final class AppModel: ObservableObject {
     func onAppVisible() {
         let wasVisible = visible
         visible = true
+        registerWaits.reset()   // tambem com as ligacoes fechadas ou a app bloqueada
         resumeCameraAfterBackground()
         autoLockTask?.cancel(); autoLockTask = nil
         pauseTask?.cancel(); pauseTask = nil
@@ -596,6 +642,7 @@ final class AppModel: ObservableObject {
             // O proximo pedido volta a ligar.
             Task { await w.close() }
         }
+        if link != nil { kickNow() }
         resumeLinks()
         Task {
             guard let c = qt else { return }
@@ -866,9 +913,9 @@ final class AppModel: ObservableObject {
             guard let client = qt else { return }
             // Conta nova: comeca no relay que responde mais depressa (0.9.69; se estiver fechado
             // a contas novas, o startLink passa ao seguinte dessa ordem). Nada disto aparece no ecra.
-            relaysTried.removeAll()
+            newRound()
             let order = await newAccountOrder()
-            Relays.setHome(prefs, (Relays.nextForNewAccount(order, []) ?? Relays.main).name)
+            Relays.setHome(prefs, (Relays.byName(order.first) ?? Relays.main).name)
             log("SealerRelay", "conta nova: a registar em \(Relays.home(prefs).name)")
             let h = Relays.home(prefs)
             ui.relayUrl = h.url
@@ -896,11 +943,12 @@ final class AppModel: ObservableObject {
     }
 
     private func newLink(_ client: QtClient) -> RelayLink {
-        RelayLink(qt: client, url: ui.relayUrl, pinnedRelayKeyHex: ui.relayKeyHex.isEmpty ? nil : ui.relayKeyHex)
+        RelayLink(qt: client, url: ui.relayUrl, pinnedRelayKeyHex: ui.relayKeyHex.isEmpty ? nil : ui.relayKeyHex, pace: pace) { [weak self] in
+            // So quando se fica a saber: com `false` ja ha uma tentativa em curso ou marcada.
+            guard (try? client.registrationMissing()) == true else { return }
+            Task { @MainActor in self?.accountMissing() }
+        }
     }
-
-    /// Relays ja tentados nesta sessao por estarem fechados a contas novas.
-    private var relaysTried = Set<String>()
 
     /// Conta nova (0.9.69): a ordem dos relays medida pelo nucleo, so quando e precisa (ao criar a
     /// conta, ou quando o relay responde "sem contas novas", ex.: na recuperacao de uma conta que
@@ -918,35 +966,31 @@ final class AppModel: ObservableObject {
     private var relayMoves = 0
 
     /// Federacao (fase 3): o relay diz que a conta vive noutro ("conta noutro relay: X", ex.: conta
-    /// recuperada noutro telemovel), ou que ja nao aceita contas novas (tenta o seguinte da lista).
-    /// Guarda o relay da conta e volta a ligar-se a ele. Verdadeiro se mudou.
-    private func moveRelay(_ reason: String) async -> Bool {
-        guard relayMoves < 4 else { return false }
-        let current = Relays.home(prefs)
-        let target: RelayInfo?
-        if let name = relayElsewhereName(reason: reason) {
-            target = Relays.byName(name)
-        } else if reason == relayNoNewAccountsReason() {
-            relaysTried.insert(current.name)
-            let order = await newAccountOrder()
-            target = Relays.nextForNewAccount(order, relaysTried)
-        } else {
-            target = nil
-        }
-        guard let target, target.name != current.name, Relays.setHome(prefs, target.name) else { return false }
+    /// recuperada noutro telemovel). Guarda o relay da conta e volta a ligar-se a ele (`publish`: ver
+    /// `startLink`). Verdadeiro se mudou.
+    private func moveRelay(_ reason: String, publish: Bool = true) async -> Bool {
+        guard relayMoves < 4, let target = Relays.byName(relayElsewhereName(reason: reason)) else { return false }
+        guard await moveTo(target, publish: publish) else { return false }
         relayMoves += 1
+        return true
+    }
+
+    private func moveTo(_ target: RelayInfo, publish: Bool = true) async -> Bool {
+        guard target.name != Relays.home(prefs).name, Relays.setHome(prefs, target.name) else { return false }
         log("SealerRelay", "relay da conta: \(target.name)")
         // O relay novo ainda nao tem as one-time prekeys desta app: o registo leva um lote.
         if let client = qt { _ = try? await background { try client.relayMoved() } }
         try? qt?.callSetRelay(name: Relays.callName(prefs))
         ui.relayUrl = target.url
         ui.relayKeyHex = target.pin
-        Task { await startLink() }
+        pace.reset()   // o que falhou foi o outro
+        Task { await startLink(publishBundle: publish) }
         return true
     }
 
     /// Abre as ligacoes ao relay e comeca a receber. Com `publishBundle`, republica tambem as
-    /// chaves publicas (renova os 90 dias no relay).
+    /// chaves publicas (renova os 90 dias no relay); sem ele, so se a conta ainda faltar registar
+    /// (`registerLoop`).
     private func startLink(publishBundle: Bool = true) async {
         guard let client = qt else { return }
         closeLinks()
@@ -955,29 +999,238 @@ final class AppModel: ObservableObject {
         link = l
         // Desde a 0.9.32 tudo vai pela mesma ligacao (o bundle e o token seguem a seguir ao
         // pedido das mensagens, que normalmente sai primeiro).
-        let f = l
         status("A ligar ao relay…")
         poller = Task { [weak self] in await self?.receiveLoop(client) }
         startTransfers()
-        if publishBundle {
-            do {
-                let req = try await background { try client.relayRequestRegisterBundle(bundleBytes: try client.publishableBundle()) }
-                let r = try await f.request(req)
-                if case .ack = r {} else { log("SealerRelay", "relay recusou o bundle: \(r.describe)") }
-                // Federacao: a conta vive noutro relay, ou este ja nao aceita contas novas.
-                if case .error(let reason) = r {
-                    if await moveRelay(reason) { return }
-                }
-            } catch {
-                log("SealerRelay", "bundle: \(safeMessage(error))")
-            }
-        }
-        await registerPush(client, f)
+        registerTask = Task { [weak self] in await self?.registerLoop(client, l, publish: publishBundle) }
+    }
+
+    /// O que se faz uma vez por ligacao, ja com a conta no relay. `published`: acabou de publicar.
+    private func afterRegister(_ client: QtClient, _ l: RelayLink, published: Bool) async {
+        await registerPush(client, l)
         if visible { await presenceAnnounce(true) }
         // Copia de recuperacao: so se mudou alguma coisa desde a ultima.
-        if publishBundle { scheduleBackup() }
-        await refreshPremium(client, f)
-        await refreshRevokedBadges(client, f)
+        if published { scheduleBackup() }
+        await refreshPremium(client, l)
+        await refreshRevokedBadges(client, l)
+    }
+
+    // ================================================================ registo da conta (1.3.0)
+
+    /// Como correu uma tentativa de registo.
+    private enum Attempt { case done, moved, again, later }
+
+    /// Publica as chaves publicas (`publish`) e, enquanto faltar registar a conta, volta a tentar
+    /// sozinha: com esperas cada vez maiores, e ja quando muda a rede ou a app volta ao ecra. O que
+    /// falta esta guardado no nucleo, por isso continua ao abrir a app. Uma tentativa de cada vez.
+    private func registerLoop(_ client: QtClient, _ l: RelayLink, publish: Bool) async {
+        var renew = publish
+        var published = publish
+        var ready = false
+        while !Task.isCancelled {
+            let state: RegistrationState
+            do {
+                state = try await background { try client.registrationState() }
+            } catch {
+                // Um erro do nucleo (pode fechar a meio) conta como tentativa falhada: o ciclo continua.
+                if Task.isCancelled { return }
+                log("SealerRelay", "registo da conta: \(safeMessage(error))")
+                await waitRound()
+                continue
+            }
+            if Task.isCancelled { return }
+            if state != .done { registrationDue() }
+            if state == .done && !renew {
+                registrationDone()
+                if !ready {
+                    ready = true
+                    await afterRegister(client, l, published: published)
+                    if !Task.isCancelled { registerWaits.reset() }
+                }
+                await registerPause.wait(Self.registerIdleSeconds)
+                continue
+            }
+            // Sem relay: quem descobre que ele voltou e a rececao, para haver uma so tentativa por ciclo.
+            if pace.failing() { await registerPause.wait(Self.registerBlindSeconds) }
+            if Task.isCancelled { return }
+            var attempt: Attempt
+            do {
+                attempt = try await registerOnce(client, l, state)
+            } catch {
+                if Task.isCancelled { return }
+                log("SealerRelay", "registo da conta: \(safeMessage(error))")
+                // Este relay nao respondeu, mas outros disseram que nao tem lugar: segue a ronda.
+                attempt = state != .done && !noRoom.isEmpty ? await nextRelay(nil) : .later
+            }
+            if Task.isCancelled && attempt != .moved { return }
+            switch attempt {
+            case .done:
+                renew = false
+                registerWaits.reset()
+                if state != .done {
+                    published = true
+                    ready = false
+                    registrationDone()
+                    await flushOutbox()   // o que ficou a espera do registo
+                    kickTransfers()
+                }
+            case .moved:
+                return   // o startLink do outro relay continua
+            case .again:
+                break
+            case .later:
+                await waitRound()
+            }
+        }
+    }
+
+    /// A espera ate a ronda seguinte. So acaba antes do tempo se entretanto `registerWaits` voltar ao
+    /// principio (outra rede, a app voltou ao ecra, "Tentar de novo"); os outros avisos nao a encurtam.
+    private func waitRound() async {
+        let until = monotonicSeconds() + Double(registerWaits.failed()) / 1000
+        while registerWaits.failing() && !Task.isCancelled {
+            let left = until - monotonicSeconds()
+            if left <= 0 { return }
+            await registerPause.wait(left)
+        }
+    }
+
+    /// Uma tentativa. Com `state` .done e so a renovacao de uma conta que ja la esta.
+    private func registerOnce(_ client: QtClient, _ l: RelayLink, _ state: RegistrationState) async throws -> Attempt {
+        let here = Relays.home(prefs).name
+        if let bits = proofBits, state != .done, try await !solveProof(client, bits) { return .later }
+        // O relay aceita 10 registos por minuto e por conta.
+        if let last = registeredAt[here] {
+            let gap = min(max(last + Self.registerGapSeconds - monotonicSeconds(), 0), Self.registerGapSeconds)
+            try await Task.sleep(nanoseconds: UInt64(gap * 1_000_000_000))
+        }
+        registeredAt[here] = monotonicSeconds()
+        if state == .missing {
+            // O relay disse que nao tinha a conta: pode ja la estar outra vez, ou noutro relay, por ter
+            // sido recuperada noutro telemovel. Nesse caso este nao a publica por cima.
+            let req = try await background {
+                try client.relayRequestFetchBundle(relayId: try relayIdOfPublicId(publicId: try client.exportPublicIdentity().publicId))
+            }
+            switch try await l.request(req) {
+            case .bundle:
+                try await background { try client.registrationConfirmed() }
+                return .done
+            case .error(let reason) where relayElsewhereName(reason: reason) != nil:
+                return await elsewhere(client, reason, state)
+            case .error(let reason) where reason != relayNotRegisteredReason():
+                return .later
+            default:
+                break
+            }
+        }
+        let r = try await l.request(try await background { try client.relayRequestRegisterBundle(bundleBytes: try client.publishableBundle()) })
+        if case .ack = r {
+            try await background { try client.registrationConfirmed() }
+            return .done
+        }
+        log("SealerRelay", "relay recusou o bundle: \(r.describe)")
+        guard case .error(let reason) = r else { return .later }
+        if relayElsewhereName(reason: reason) != nil { return await elsewhere(client, reason, state) }
+        let bits = relayBiggerProofBits(reason: reason)
+        if bits != nil || reason == relayNoNewAccountsReason() {
+            // Numa renovacao, quer dizer que o relay ja nao tem esta conta.
+            if state == .done { _ = try await background { try client.registrationMissing() } }
+            return await nextRelay(bits)
+        }
+        return state == .done ? .done : .later
+    }
+
+    /// A conta vive noutro relay. So a publica la quem a criou ou recuperou aqui, ou a renovar.
+    private func elsewhere(_ client: QtClient, _ reason: String, _ state: RegistrationState) async -> Attempt {
+        let publish = state != .missing
+        if !publish { _ = try? await background { try client.registrationConfirmed() } }
+        if await moveRelay(reason, publish: publish) { return .moved }
+        return state == .new ? .later : .done
+    }
+
+    /// Este relay nao tem lugar (`bits`: a menos que se faca uma prova maior): o seguinte, ou, depois
+    /// de perguntar a todos, o que pedir a prova mais pequena. Sem nenhum, nova ronda mais tarde.
+    private func nextRelay(_ bits: UInt32?) async -> Attempt {
+        let here = Relays.home(prefs).name
+        noRoom.append(RelayWithoutRoom(name: here, bits: bits))
+        let order = await newAccountOrder()
+        guard let next = relayNextToRegister(order: order, asked: noRoom), next.bits == nil || ui.bigProof != .stopped else {
+            newRound()
+            return .later
+        }
+        proofBits = next.bits
+        if next.name == here { return .again }
+        guard let target = Relays.byName(next.name) else { return .later }
+        return await moveTo(target) ? .moved : .later
+    }
+
+    private func newRound() {
+        noRoom.removeAll()
+        proofBits = nil
+    }
+
+    /// A prova maior, com o aviso no ecra. `false` se a pessoa a parou.
+    private func solveProof(_ client: QtClient, _ bits: UInt32) async throws -> Bool {
+        if ui.bigProof == .stopped {
+            newRound()
+            return false
+        }
+        let job = ProofJob()
+        proofJob = job
+        ui.bigProof = .working
+        defer {
+            // Cancelado: volta a perguntar, mas so com a prova normal.
+            if ui.bigProof == .stopped { newRound() }
+            if ui.bigProof == .working { ui.bigProof = .idle }
+            if proofJob === job { proofJob = nil }
+        }
+        // Minutos de calculo: numa fila do sistema, para nao ocupar uma das threads do Swift.
+        return try await withCheckedThrowingContinuation { k in
+            DispatchQueue.global(qos: .userInitiated).async {
+                k.resume(with: Result { try client.biggerProof(bits: bits, job: job) })
+            }
+        }
+    }
+
+    /// "Cancelar" no aviso da prova maior: para o calculo; a conta fica e o que ja se fez tambem.
+    func cancelProof() {
+        ui.bigProof = .stopped
+        proofJob?.cancel()
+    }
+
+    /// "Tentar de novo" depois de cancelar.
+    func retryProof() {
+        ui.bigProof = .idle
+        kickNow()
+    }
+
+    /// O relay respondeu que nao tem esta conta e ela ficou marcada por registar (tambem a quem ja
+    /// ficou assim com uma versao antiga).
+    private func accountMissing() {
+        if !wiping { registerPause.kick() }
+    }
+
+    private func registrationDue() {
+        guard lateTask == nil else { return }
+        lateTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: Self.registerLateSeconds * 1_000_000_000)
+            if !Task.isCancelled { self?.ui.registering = true }
+        }
+    }
+
+    private func registrationDone() {
+        lateTask?.cancel()
+        lateTask = nil
+        newRound()
+        if ui.registering { ui.registering = false }
+        if ui.bigProof != .idle { ui.bigProof = .idle }
+    }
+
+    /// Para as tentativas de registo e o calculo da prova (continua na ligacao seguinte).
+    private func stopRegister() {
+        registerTask?.cancel()
+        registerTask = nil
+        proofJob?.cancel()
     }
 
     /// Uma vez por dia, ao ligar: as medalhas retiradas, para deixarem de aparecer (1.2.0).
@@ -1068,6 +1321,16 @@ final class AppModel: ObservableObject {
     /// sem perguntar nada, e so eles recebem o aviso "tenho video" (uma vez). Igual ao Android.
     private func syncCallContacts(_ client: QtClient) async {
         let ids = ui.contacts.map(\.contactId)
+        // Os IDs que a pessoa guardou valem mais do que os que cheguem por um grupo (1.3.0). Com a lista
+        // por ler nao se diz nada: ficam os da ultima vez.
+        if !contactsBroken {
+            let saved = ui.contacts.map(\.publicId)
+            do {
+                try await background { try client.contactIdsSync(publicIds: saved) }
+            } catch {
+                log("SealerRelay", "contactos: \(safeMessage(error))")
+            }
+        }
         if let n = try? await background({ try client.callContactsSync(contactIds: ids) }), n > 0 { await flushOutbox() }
         if let v = try? await background({ try client.callVideoContacts() }) { ui.videoContacts = Set(v) }
     }
@@ -1344,8 +1607,15 @@ final class AppModel: ObservableObject {
 
     /// Pergunta ao relay ate quando esta conta tem premium e se o operador ligou o bloqueio.
     private func refreshPremium(_ client: QtClient, _ l: RelayLink) async {
-        guard let req = try? await background({ try client.relayRequestPremiumStatus() }),
-              let r = try? await l.request(req, timeout: 4), case .premium(let until, let enforced, let active) = r else { return }
+        guard let req = try? await background({ try client.relayRequestPremiumStatus() }) else { return }
+        // Com um anexo a frente, o tempo da fila nao conta para o relay, mas a pessoa esta a espera.
+        let ask = Task { try await l.request(req, timeout: 4) }
+        let limit = Task {
+            try await Task.sleep(nanoseconds: 8_000_000_000)
+            ask.cancel()
+        }
+        defer { limit.cancel() }
+        guard let r = try? await ask.value, case .premium(let until, let enforced, let active) = r else { return }
         let u = Int64(clamping: until)
         prefs.set(u, forKey: "premium_until")
         prefs.set(enforced, forKey: "premium_enforced")
@@ -1849,9 +2119,14 @@ final class AppModel: ObservableObject {
     func wipeAllData(localOnly: Bool = false) {
         guard let client = qt else { return }
         ui.wipeServerFailed = nil
+        // A partir daqui a conta ja nao se volta a registar, a nao ser que nao se apague.
+        wiping = true
+        stopRegister()
         Task {
+            defer { wiping = false }
             if !localOnly, let problem = await deleteOnRelay(client) {
                 ui.wipeServerFailed = problem
+                if let l = link { registerTask = Task { [weak self] in await self?.registerLoop(client, l, publish: false) } }
                 return
             }
             do {
@@ -1944,6 +2219,7 @@ final class AppModel: ObservableObject {
     // ================================================================ enviar
 
     func send(_ contact: Contact, _ text: String) {
+        tryNow()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.utf8.count <= Self.maxTextBytes else {
             ui.unsentText = (contact.contactId, text)
@@ -1968,6 +2244,7 @@ final class AppModel: ObservableObject {
 
     /// Mensagem de voz (o ficheiro e apagado no fim, cifrado ou nao).
     func sendVoice(to conv: String, file: URL, durationMs: Int64) {
+        tryNow()
         guard let client = qt else { try? FileManager.default.removeItem(at: file); return }
         // Gratis desde a 0.9.73 (decisao do Nuno): as contas sem premium enviam texto e mensagens de
         // voz ate 10 s; fotos, GIFs e ficheiros sao pagos.
@@ -1989,6 +2266,7 @@ final class AppModel: ObservableObject {
 
     /// Reagir com um emoji (vazio = retirar a minha reacao). A dois ou num grupo.
     func react(_ conv: String, _ messageId: String, _ emoji: String) {
+        tryNow()
         guard let client = qt else { return }
         Task {
             do {
@@ -2028,6 +2306,7 @@ final class AppModel: ObservableObject {
     }
 
     func createGroup(name: String, members: [Contact]) {
+        tryNow()
         guard let client = qt else { return }
         Task {
             if await premiumBlocked() { return }
@@ -2045,6 +2324,7 @@ final class AppModel: ObservableObject {
     }
 
     func sendGroup(_ groupId: String, _ text: String) {
+        tryNow()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let conv = ui.groups.first { $0.groupId == groupId }?.conversationId
         guard !trimmed.isEmpty, trimmed.utf8.count <= Self.maxTextBytes else {
@@ -2142,6 +2422,7 @@ final class AppModel: ObservableObject {
 
     /// Imagem/GIF (galeria ou colada) para uma conversa a dois ou de grupo.
     func sendImage(to conv: String, data: Data, original: Bool, pasted: Bool) {
+        tryNow()
         guard let client = qt else { return }
         Task {
             if await premiumBlocked() { return }
@@ -2170,6 +2451,7 @@ final class AppModel: ObservableObject {
 
     /// Ficheiro (PDF, documento...) ate 25 MB, tal como esta.
     func sendFile(to conv: String, url: URL) {
+        tryNow()
         guard let client = qt else { return }
         Task {
             if await premiumBlocked() { return }
@@ -2357,9 +2639,9 @@ final class AppModel: ObservableObject {
         }
         var offset = start
         while offset < total {
-            let batch = Array(stride(from: offset, to: total, by: Int(Self.chunk)).prefix(Self.window))
+            let batch = Array(stride(from: offset, to: total, by: Int(Self.chunk)).prefix(Int(uploadPace.blocks())))
             let reqs = try await background { try batch.map { try client.blobPutRequest(contactId: cid, messageId: mid, offset: $0) } }
-            let answers = try await l.requestMany(reqs)
+            let answers = try await timedBatch(uploadPace, l, reqs)
             guard answers.allSatisfy({ if case .blobStatus = $0 { return true } else { return false } }) else {
                 throw RelayRefused(message: "bloco recusado")
             }
@@ -2379,15 +2661,28 @@ final class AppModel: ObservableObject {
         await flushOutbox()
     }
 
+    /// Um lote de blocos, a contar o tempo para acertar o seguinte (1 a 4; ver `BatchPace`).
+    private func timedBatch(_ size: BatchPace, _ l: RelayLink, _ blocks: [Data]) async throws -> [RelayResponse] {
+        let t0 = monotonicSeconds()
+        do {
+            let answers = try await l.requestMany(blocks)
+            size.done(blocks: UInt32(blocks.count), elapsedMs: UInt64(max(monotonicSeconds() - t0, 0) * 1000))
+            return answers
+        } catch {
+            size.done(blocks: UInt32(blocks.count), elapsedMs: Self.batchFailedMs)   // recomeca com um
+            throw error
+        }
+    }
+
     private func download(_ client: QtClient, _ l: RelayLink, _ r: AttachmentRef) async throws {
         let cid = r.contactId, mid = r.messageId
         var have = try await background { try client.attachmentDownloadedBytes(contactId: cid, messageId: mid) }
         var total: UInt64?
         while true {
             if let t = total, have >= t { break }
-            let offsets: [UInt64] = total.map { Array(stride(from: have, to: $0, by: Int(Self.chunk)).prefix(Self.window)) } ?? [have]
+            let offsets: [UInt64] = total.map { Array(stride(from: have, to: $0, by: Int(Self.chunk)).prefix(Int(downloadPace.blocks()))) } ?? [have]
             let reqs = try await background { try offsets.map { try client.blobGetRequest(contactId: cid, messageId: mid, offset: $0) } }
-            for resp in try await l.requestMany(reqs) {
+            for resp in try await timedBatch(downloadPace, l, reqs) {
                 switch resp {
                 case .blobData(let off, let size, let data):
                     total = size
@@ -2532,7 +2827,7 @@ final class AppModel: ObservableObject {
             } catch {
                 // A ligacao estava morta (ex.: a app parada muito tempo): mais uma tentativa, ja por
                 // uma ligacao nova. Repetir e seguro: o destinatario ignora o que ja recebeu.
-                if retried { break }
+                if retried || pace.singleTry() { break }
                 retried = true
                 guard let again = try? await l.request(req) else { break }   // sem rede: fica para o proximo ciclo
                 r = again
@@ -2576,26 +2871,33 @@ final class AppModel: ObservableObject {
         log("SealerRelay", "rede mudou: a religar ao relay")
         Task {
             await l.reset()
-            retryNow = true          // a rececao volta ja, e com ela a outbox
-            retryPause?.cancel()
+            kickNow()                // a rececao volta ja, e com ela a outbox e o registo
             kickTransfers()          // anexos a meio retomam
         }
     }
 
-    /// Pausa entre tentativas de receber, que acaba logo se a rede mudar.
-    private func awaitRetry() async {
-        if !retryNow {
-            let pause: Task<Void, Never> = Task {
-                _ = try? await Task.sleep(nanoseconds: Self.pollSeconds * 1_000_000_000)
-            }
-            retryPause = pause
-            await withTaskCancellationHandler {
-                await pause.value
-            } onCancel: {
-                pause.cancel()
-            }
-        }
-        retryNow = false
+    /// Pausa entre tentativas de receber, que acaba logo com `kickNow`. Com o relay a responder: 3 s.
+    /// `failed`: sem resposta, cada vez mais, ate um minuto (`RetryPace`).
+    private func awaitRetry(failed: Bool = false) async {
+        await retryPause.wait(failed ? Double(pace.failed()) / 1000 : Self.pollSeconds)
+    }
+
+    /// Ha razao para tentar ja (outra rede, a app voltou ao ecra): as esperas voltam ao principio.
+    private func kickNow() {
+        registerWaits.reset()
+        kickRelay()
+    }
+
+    private func kickRelay() {
+        pace.reset()
+        retryPause.kick()
+        registerPause.kick()
+    }
+
+    /// A pessoa enviou alguma coisa ou comecou uma chamada: se o relay nao respondia, tenta ja. As
+    /// esperas entre rondas de registo ficam como estao.
+    private func tryNow() {
+        if pace.failing() { kickRelay() }
     }
 
     private func receiveLoop(_ client: QtClient) async {
@@ -2605,7 +2907,17 @@ final class AppModel: ObservableObject {
         // bloco de anexo...): volta-se logo a esperar, sem perguntar outra vez (a fila estava vazia).
         var interrupted = false
         while !Task.isCancelled {
-            if !interrupted { await pollOnce(first: first) }
+            if !interrupted {
+                let wasFailing = pace.failing()
+                if await !pollOnce(first: first) {
+                    if Task.isCancelled { return }
+                    // Sem resposta: a espera ia falhar tambem.
+                    first = nil
+                    await awaitRetry(failed: true)
+                    continue
+                }
+                if wasFailing { registerPause.kick() }   // o relay voltou
+            }
             first = nil
             interrupted = false
             guard let w = link, monotonicSeconds() >= waitBlockedUntil else {
@@ -2640,7 +2952,7 @@ final class AppModel: ObservableObject {
             } catch {
                 if Task.isCancelled { return }
                 log("SealerRelay", "espera falhou: \(safeMessage(error))")
-                await awaitRetry()
+                await awaitRetry(failed: true)
             }
         }
     }
@@ -2648,16 +2960,22 @@ final class AppModel: ObservableObject {
     /// Ultima vez que `syncPhotos` correu por causa de mensagens recebidas.
     private var lastPhotoSync: Double = 0
 
-    private func pollOnce(first: [RelayDelivered]? = nil) async {
+    /// `false` se o relay nao respondeu.
+    @discardableResult
+    private func pollOnce(first: [RelayDelivered]? = nil) async -> Bool {
         await receiveLock.lock()
-        await pollOnceLocked(first)
+        let ok = await pollOnceLocked(first)
         await receiveLock.unlock()
+        return ok
     }
 
-    private func pollOnceLocked(_ first: [RelayDelivered]?) async {
-        guard let client = qt, let l = link else { return }
+    private func pollOnceLocked(_ first: [RelayDelivered]?) async -> Bool {
+        guard let client = qt, let l = link else { return true }
         do {
-            if first == nil { await flushOutbox() }
+            // Com o relay em baixo ha algum tempo, uma so tentativa por ciclo: a outbox so vai depois
+            // de ele responder.
+            var outboxAfter = first == nil && pace.singleTry()
+            if first == nil && !outboxAfter { await flushOutbox() }
             var received = false
             var updated = false   // foto, badge, presenca, reacao ou grupo: algo alem de mensagens
             var pending = first
@@ -2672,6 +2990,10 @@ final class AppModel: ObservableObject {
                     guard case .messages(let m) = try await l.request(try await background { try client.relayRequestFetch() }) else { break }
                     msgs = m
                     readAt = askedAt
+                }
+                if outboxAfter {
+                    outboxAfter = false
+                    await flushOutbox()
                 }
                 if msgs.isEmpty { break }
                 struct Page: Sendable {
@@ -2732,8 +3054,11 @@ final class AppModel: ObservableObject {
                 await flushOutbox()
             }
             status("Ligado ao relay")
+            return true
         } catch {
             status("Sem ligacao ao relay: \(safeMessage(error))")
+            // Um erro daqui (do nucleo) nao e o relay a falhar.
+            return error is QtError
         }
     }
 
@@ -2848,6 +3173,7 @@ final class AppModel: ObservableObject {
     /// `video`: videochamada, com a minha camara ligada desde o inicio (o outro so a ve depois
     /// de atender e aceitar).
     func startCall(_ contact: Contact, video: Bool = false) {
+        tryNow()
         guard let client = qt, ui.call == nil, !ui.blocked.contains(contact.contactId) else { return }
         Task {
             if await premiumBlocked() { return }
@@ -2878,6 +3204,7 @@ final class AppModel: ObservableObject {
 
     /// ATENDER (no ecra da app ou no CallKit).
     func acceptCall() {
+        tryNow()
         guard let client = qt, let c = ui.call, c.phase == .incoming else { return }
         // Quem nunca ligou nem gravou voz ainda nao deu o microfone (0.9.23): pede-o agora e,
         // se estiver recusado, avisa (antes atendia sem som do seu lado e sem dizer nada).

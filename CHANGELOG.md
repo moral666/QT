@@ -6,6 +6,28 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 29 de dezembro de 2026: apps que se registam sozinhas e aguentam redes fracas (apps 1.3.0)
+
+- **Apps (conta nova):** se a rede falhar ao criar ou recuperar a conta, a app volta a tentar sozinha até conseguir,
+  mesmo depois de fechada. Passados 20 segundos, uma linha no ecrã principal diz que a conta ainda não está pronta.
+  Serve também a quem já tinha ficado sem registo; as mensagens à espera seguem depois.
+- **Apps (conta nova):** quando há muita gente a criar conta e nenhum relay tem lugar, a app faz uma prova de trabalho
+  maior. O ecrã diz que pode demorar uns minutos e deixa cancelar e tentar de novo, sem perder a conta. Se nem assim
+  houver lugar, volta a perguntar a todos com esperas cada vez maiores, até 1 minuto.
+- **Apps (contactos):** para um contacto vale sempre o ID que a pessoa guardou, venha o que vier de um grupo ou de uma
+  chamada. Se for preciso, a app abre uma sessão nova e envia por ela o que estava por entregar. O histórico fica.
+- **Apps (rede):** com o relay sem responder, as tentativas passam de 3 em 3 segundos para esperas cada vez maiores, até
+  1 minuto. Volta a tentar logo quando a rede muda, a app volta ao ecrã ou a pessoa envia alguma coisa ou liga.
+- **Apps (fotos e ficheiros):** o tamanho dos lotes adapta-se à rede, de 1 a 4 blocos, e uma rede lenta já não corta a
+  ligação a meio de um envio.
+- **Apps (grupos):** as mensagens de grupos ainda desconhecidos têm prazo, e as de desconhecidos têm lugares à parte. O
+  convite para voltar a um grupo diz quando quem convida não era administrador. Dois nomes mudados ao mesmo tempo
+  acabam iguais em todos os telemóveis.
+- **Apps (chave de recuperação):** o ecrã lembra que é preciso abrir a app pelo menos uma vez em cada 90 dias.
+- **Testes:** registo que falha e depois consegue, prova maior com a quota cheia contra um relay a sério, rondas de
+  registo sem lugar em nenhum relay, e uma base da 1.2.0 aberta pela 1.3.0. O teste da segunda faixa de contas novas
+  deixa de falhar por acaso.
+
 ### 29 de dezembro de 2026: relays prontos para receber mais gente (sem mudanças nas apps)
 
 - **Relays (anexos):** um envio tem 2 horas para acabar, além dos 15 minutos parado que já tinha. O espaço de um

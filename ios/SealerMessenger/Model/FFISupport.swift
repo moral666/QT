@@ -37,6 +37,11 @@ extension GroupMemberInput: @unchecked Sendable {}
 extension Reaction: @unchecked Sendable {}
 
 extension GroupInvite: @unchecked Sendable {}
+extension RetryPace: @unchecked Sendable {}
+extension BatchPace: @unchecked Sendable {}
+extension ProofJob: @unchecked Sendable {}
+extension RegistrationState: @unchecked Sendable {}
+extension RelayWithoutRoom: @unchecked Sendable {}
 
 extension GroupInvite: Identifiable {
     public var id: String { fromContact + "/" + groupId }

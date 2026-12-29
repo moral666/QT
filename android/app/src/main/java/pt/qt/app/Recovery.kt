@@ -174,6 +174,7 @@ fun RecoveryScreen(
                 }
                 ui.recoveryOn -> {
                     Text(s(R.string.recovery_on), style = MaterialTheme.typography.bodyMedium)
+                    Text(s(R.string.recovery_open_90), style = MaterialTheme.typography.bodyMedium)
                     Text(s(R.string.recovery_intro), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Button(onClick = onShow, modifier = Modifier.fillMaxWidth()) { Text(s(R.string.recovery_show)) }
                     OutlinedButton(onClick = { confirmNew = true }, modifier = Modifier.fillMaxWidth()) { Text(s(R.string.recovery_new)) }
@@ -181,6 +182,7 @@ fun RecoveryScreen(
                 }
                 else -> {
                     Text(s(R.string.recovery_intro), style = MaterialTheme.typography.bodyMedium)
+                    Text(s(R.string.recovery_open_90), style = MaterialTheme.typography.bodyMedium)
                     Text(s(R.string.recovery_privacy), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Button(onClick = { justCreated = true; onCreate() }, modifier = Modifier.fillMaxWidth()) { Text(s(R.string.recovery_enable)) }
                 }

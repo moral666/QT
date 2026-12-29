@@ -56,7 +56,7 @@ fn get_u32(c: &st::rusqlite::Connection, k: &str) -> Result<Option<u32>, QtError
     }
 }
 
-fn get_u64(c: &st::rusqlite::Connection, k: &str) -> Result<Option<u64>, QtError> {
+pub(crate) fn get_u64(c: &st::rusqlite::Connection, k: &str) -> Result<Option<u64>, QtError> {
     match st::kv_get(c, k)? {
         None => Ok(None),
         Some(b) => Ok(Some(u64::from_be_bytes(b.as_slice().try_into().map_err(|_| QtError::Storage)?))),
@@ -194,6 +194,26 @@ pub(crate) fn one_time_prekeys_to_upload(c: &st::rusqlite::Connection) -> Result
     ))
 }
 
+/// O ultimo lote de one-time prekeys, para um registo repetido (o relay nao chegou a responder):
+/// as que ainda nao foram usadas. Assim uma conta que demora a registar-se nao gera um lote por
+/// tentativa. `None`: nao ha lote do ultimo dia.
+pub(crate) fn last_batch(c: &st::rusqlite::Connection) -> Result<Option<Vec<Vec<u8>>>, QtError> {
+    if get_u64(c, KV_OPK_UPLOAD)?.is_none() {
+        return Ok(None);
+    }
+    let stored = st::kv_get(c, KV_OPK_BATCHES)?.unwrap_or_default();
+    let Some(last) = stored.as_chunks::<12>().0.last() else { return Ok(None) };
+    let start = u32::from_be_bytes([last[0], last[1], last[2], last[3]]);
+    let mut out = Vec::new();
+    for id in start..start.saturating_add(OPK_BATCH) {
+        match st::load_one_time_prekey(c, id) {
+            Ok(k) => out.push([&id.to_be_bytes()[..], k.public.as_bytes()].concat()),
+            Err(_) => continue,
+        }
+    }
+    Ok((!out.is_empty()).then_some(out))
+}
+
 /// `nonce` da prova de trabalho guardado (se ja foi calculado) e a prova leve dele.
 pub(crate) fn stored_pow(c: &st::rusqlite::Connection) -> Result<Option<(u64, Option<u64>)>, QtError> {
     let Some(n) = get_u64(c, KV_POW)? else { return Ok(None) };
@@ -204,6 +224,12 @@ pub(crate) fn save_pow(c: &st::rusqlite::Connection, nonce: u64, light: u64) -> 
     st::kv_set(c, KV_POW, &nonce.to_be_bytes())?;
     st::kv_set(c, KV_POW_LIGHT, &light.to_be_bytes())?;
     Ok(())
+}
+
+/// Um `nonce` acabado de encontrar, ainda sem a prova leve dele.
+pub(crate) fn save_pow_nonce(c: &st::rusqlite::Connection, nonce: u64) -> Result<(), QtError> {
+    st::kv_set(c, KV_POW, &nonce.to_be_bytes())?;
+    Ok(st::kv_delete(c, KV_POW_LIGHT)?)
 }
 
 #[cfg(test)]
@@ -284,6 +310,7 @@ mod tests {
         let keys = body["one_time_pre_keys"].as_array().unwrap();
         assert_eq!(keys.len(), OPK_BATCH as usize);
         assert!(keys.iter().all(|k| k.as_array().unwrap().len() == 36));
+        c.registration_confirmed().unwrap();
         // No mesmo dia: a mesma prova (guardada), sem lote novo.
         let r2 = json(&c.relay_request_register_bundle(bundle).unwrap());
         assert_eq!(r2["RegisterPreKeyBundle"]["pow"].as_u64(), Some(pow));
@@ -305,6 +332,8 @@ mod tests {
             r["RegisterPreKeyBundle"]["one_time_pre_keys"].as_array().cloned()
         };
         let primeiro = lote(&c).unwrap();
+        assert_eq!(lote(&c).unwrap(), primeiro, "por confirmar: repete o mesmo");
+        c.registration_confirmed().unwrap();
         assert!(lote(&c).is_none());
         c.relay_moved().unwrap();
         let segundo = lote(&c).unwrap();

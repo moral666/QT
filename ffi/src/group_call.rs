@@ -1215,7 +1215,7 @@ impl QtClient {
         let mut out = Vec::new();
         for (cid, pid) in roster {
             if !is_blocked_in(&c, &cid)? && st::load_session(&c, &cid)?.is_none() {
-                out.push(pid);
+                out.push(crate::peer_ids::preferred(&c, &pid)?);
             }
         }
         Ok(out)

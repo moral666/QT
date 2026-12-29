@@ -185,7 +185,7 @@ pub struct PublishedBundle {
 
 /// Bundle de um CONTACTO, tal como o relay o entrega (bundle v4 e, se o relay ainda
 /// tiver, uma one-time prekey). Ver `peer_bundle_from_relay_bytes`.
-#[derive(uniffi::Record)]
+#[derive(uniffi::Record, Clone)]
 pub struct PeerBundle {
     pub identity_public: Vec<u8>,
     pub signing_public: Vec<u8>,
@@ -291,8 +291,9 @@ impl QtClient {
             Some(k) => k,
             None => {
                 let kp = qt_transport::generate_static_keypair().map_err(|_| QtError::Crypto)?;
-                st::save_noise_static(&c, &kp.private)?;
-                Zeroizing::new(kp.private)
+                let private = Zeroizing::new(kp.private);
+                st::save_noise_static(&c, &private)?;
+                private
             }
         };
         crate::NoiseSession::initiator_from_key(&key, relay).map_err(|_| QtError::Crypto)
@@ -323,6 +324,7 @@ impl QtClient {
         let _ = st::prune_seen_envelopes(&conn, SEEN_ENVELOPE_SECS);
         let _ = old_sessions::seed(&conn);
         let _ = crate::peer_ids::seed(&conn);
+        let _ = crate::groups::date_pending(&conn);
         Ok(Arc::new(QtClient {
             conn: Mutex::new(conn),
             files_dir: std::path::PathBuf::from(format!("{path}.anexos")),
@@ -358,6 +360,7 @@ impl QtClient {
         let tx = c.unchecked_transaction()?;
         st::save_identity(&tx, &ident)?;
         st::save_pq_prekey(&tx, PQ_PREKEY_ID, &PqPreKeyPair::generate())?;
+        crate::registration::mark_new(&tx)?;
         tx.commit()?;
         Ok(public_identity(&ident))
     }
@@ -412,67 +415,22 @@ impl QtClient {
     /// Adicionar contacto + iniciar sessao PQXDH. `public_id` e o QT Public ID
     /// que o utilizador recebeu fora de banda; o bundle vem do relay e e
     /// VERIFICADO contra esse ID (chaves de identidade) e pela assinatura da
-    /// signed pre-key. Devolve o `contact_id` a usar nas restantes chamadas.
+    /// signed pre-key. Devolve o `contact_id` a usar nas restantes chamadas. Com um contacto, so
+    /// com o Public ID que a pessoa guardou (`contact_ids_sync`): outro da `InvalidBundle`.
     pub fn start_session(&self, public_id: String, bundle: PeerBundle) -> Result<String, QtError> {
         let (id_pub, sign_pub) = parse_public_id(&public_id)?;
-        let v4 = crate::peer_ids::owned_bundle(&id_pub, &sign_pub, &bundle)?;
-        // Bundle demasiado antigo (o contacto nao abre a app ha meses, ou um relay a
-        // servir chaves velhas) ou com data no futuro: recusado.
-        let t = prekeys::now();
-        if bundle.created_at.saturating_add(prekeys::MAX_BUNDLE_AGE_SECS) < t
-            || bundle.created_at > t.saturating_add(prekeys::MAX_BUNDLE_FUTURE_SECS)
-        {
+        let contact_id = hex(&id_pub);
+        // Antes de tudo: um bundle de outra pessoa e sempre recusado, mesmo ja com sessao.
+        crate::peer_ids::owned_bundle(&id_pub, &sign_pub, &bundle)?;
+        let c = self.lock()?;
+        if crate::peer_ids::saved(&c, &contact_id)?.is_some_and(|s| s != sign_pub) {
             return Err(QtError::InvalidBundle);
         }
-        let (opk_id, opk_pub) = match &bundle.one_time_pre_key {
-            Some(o) if o.id != 0 => (o.id, Some(PublicKey::from(arr32(&o.public, "one_time_pre_key")?))),
-            Some(_) => return Err(QtError::InvalidBundle),
-            None => (0, None),
-        };
-        let contact_id = hex(&id_pub);
-
-        let c = self.lock()?;
-        let ident = st::load_identity(&c)?;
         if st::load_session(&c, &contact_id)?.is_some() {
             return Err(bad("contact_id (sessao ja existe)"));
         }
-        // Verifica a assinatura do bundle (chave Ed25519 = a do QT Public ID) e faz o PQXDH v2.
-        let mut init = pqxdh_initiate_v2(&ident.identity, &v4, opk_pub.as_ref()).map_err(|_| QtError::InvalidBundle)?;
-        let ratchet = RatchetState::init_as_initiator(init.shared_secret, init.signed_pre_key).with_associated_data(
-            session_associated_data(&ident.identity.public, &PublicKey::from(id_pub)),
-        );
-        init.shared_secret.zeroize();
-
-        let mut header = Vec::with_capacity(HEADER_V2_LEN);
-        header.extend_from_slice(init.ephemeral_public.as_bytes());
-        header.extend_from_slice(&opk_id.to_be_bytes());
-        header.extend_from_slice(&init.pq_pre_key_id.to_be_bytes());
-        header.extend_from_slice(&init.signed_pre_key_id.to_be_bytes());
-        header.extend_from_slice(init.pq_ciphertext.as_slice());
-
         let tx = c.unchecked_transaction()?;
-        st::save_session(&tx, &contact_id, &ratchet)?;
-        st::save_session_meta(
-            &tx,
-            &st::SessionMeta {
-                contact_id: contact_id.clone(),
-                peer_identity_public: id_pub.to_vec(),
-                protocol: "pqxdh".into(),
-                last_recv_seq: 0,
-                send_seq: 0,
-            },
-        )?;
-        st::kv_set(&tx, &format!("pending:{contact_id}"), &header)?;
-        // O bundle provou as duas metades do Public ID.
-        crate::peer_ids::save_signer(&tx, &contact_id, &sign_pub)?;
-        // Quem inicia a conversa manda o seu Public ID (cifrado) antes da 1.a mensagem:
-        // assim quem recebe pode aceitar o convite sem ter de escrever o ID.
-        st::kv_set(&tx, &format!("{}{contact_id}", crate::history::KV_SEND_INTRO), &[1])?;
-        // O contacto tinha terminado a sessao antiga: o que estava por entregar segue ja (isto
-        // limpa a outbox antiga dele). Depois o aviso "nao consegui abrir a tua sessao" (se
-        // houver): ele larga a sessao dele e fica com esta.
-        crate::history::after_new_session(self, &tx, &contact_id)?;
-        crate::history::queue_reject_if_needed(self, &tx, &contact_id)?;
+        self.open_session(&tx, &id_pub, &sign_pub, &bundle)?;
         tx.commit()?;
         Ok(contact_id)
     }
@@ -485,10 +443,7 @@ impl QtClient {
     pub fn delete_session(&self, contact_id: String) -> Result<(), QtError> {
         let c = self.lock()?;
         let tx = c.unchecked_transaction()?;
-        st::delete_session(&tx, &contact_id)?;
-        st::kv_delete(&tx, &format!("pending:{contact_id}"))?;
-        st::kv_delete(&tx, &format!("{KV_PEER_EPH}{contact_id}"))?;
-        old_sessions::close_crossed(&tx, &contact_id)?;
+        drop_session(&tx, &contact_id)?;
         tx.commit()?;
         Ok(())
     }
@@ -612,20 +567,30 @@ impl QtClient {
     /// Pedido de registo do bundle (de `publishable_bundle`). Leva tambem:
     /// - a prova de trabalho da conta (calculada na primeira vez, uns segundos;
     ///   chamar fora da thread principal), que o relay exige a contas novas;
-    /// - uma vez por dia, um lote novo de one-time prekeys (substitui o do relay).
+    /// - uma vez por dia, um lote novo de one-time prekeys (substitui o do relay);
+    /// - enquanto a conta falta registar (`registration_state`), `pow_max` (os bits que a app aceita
+    ///   fazer se o relay so tiver lugar para quem faca uma prova maior) e o lote do ultimo dia
+    ///   outra vez. Com `Ack`: `registration_confirmed`.
     pub fn relay_request_register_bundle(&self, bundle_bytes: Vec<u8>) -> Result<Vec<u8>, QtError> {
         let uid = self.relay_user_id()?;
         let (pow, pow_light) = self.pow_nonce()?;
-        let opks = {
+        let (opks, due) = {
             let c = self.lock()?;
+            let due = crate::registration::state(&c)? != crate::registration::RegistrationState::Done;
             let tx = c.unchecked_transaction()?;
-            let r = prekeys::one_time_prekeys_to_upload(&tx)?;
+            let mut r = prekeys::one_time_prekeys_to_upload(&tx)?;
+            if r.is_none() && due {
+                r = prekeys::last_batch(&tx)?;
+            }
             tx.commit()?;
-            r
+            (r, due)
         };
         let mut body = serde_json::json!({"user_id": uid, "bundle_bytes": bundle_bytes, "pow": pow, "pow_light": pow_light});
         if let Some(keys) = opks {
             body["one_time_pre_keys"] = serde_json::json!(keys);
+        }
+        if due {
+            body["pow_max"] = serde_json::json!(crate::registration::MAX_PROOF_BITS);
         }
         json_bytes(serde_json::json!({ "RegisterPreKeyBundle": body }))
     }
@@ -773,6 +738,70 @@ impl QtClient {
         let c = self.lock()?;
         prekeys::save_pow(&c, n, light)?;
         Ok((n, light))
+    }
+
+    /// Abre a sessao com o dono destas duas chaves, a partir do bundle dele, na transacao do chamador.
+    /// Nao pode haver sessao com ele.
+    pub(crate) fn open_session(
+        &self,
+        tx: &st::rusqlite::Connection,
+        id_pub: &[u8; 32],
+        sign_pub: &[u8; 32],
+        bundle: &PeerBundle,
+    ) -> Result<(), QtError> {
+        let v4 = crate::peer_ids::owned_bundle(id_pub, sign_pub, bundle)?;
+        // Bundle demasiado antigo (o contacto nao abre a app ha meses, ou um relay a
+        // servir chaves velhas) ou com data no futuro: recusado.
+        let t = prekeys::now();
+        if bundle.created_at.saturating_add(prekeys::MAX_BUNDLE_AGE_SECS) < t
+            || bundle.created_at > t.saturating_add(prekeys::MAX_BUNDLE_FUTURE_SECS)
+        {
+            return Err(QtError::InvalidBundle);
+        }
+        let (opk_id, opk_pub) = match &bundle.one_time_pre_key {
+            Some(o) if o.id != 0 => (o.id, Some(PublicKey::from(arr32(&o.public, "one_time_pre_key")?))),
+            Some(_) => return Err(QtError::InvalidBundle),
+            None => (0, None),
+        };
+        let contact_id = hex(id_pub);
+        let ident = st::load_identity(tx)?;
+        // Verifica a assinatura do bundle (chave Ed25519 = a do QT Public ID) e faz o PQXDH v2.
+        let mut init = pqxdh_initiate_v2(&ident.identity, &v4, opk_pub.as_ref()).map_err(|_| QtError::InvalidBundle)?;
+        let ratchet = RatchetState::init_as_initiator(init.shared_secret, init.signed_pre_key).with_associated_data(
+            session_associated_data(&ident.identity.public, &PublicKey::from(*id_pub)),
+        );
+        init.shared_secret.zeroize();
+
+        let mut header = Vec::with_capacity(HEADER_V2_LEN);
+        header.extend_from_slice(init.ephemeral_public.as_bytes());
+        header.extend_from_slice(&opk_id.to_be_bytes());
+        header.extend_from_slice(&init.pq_pre_key_id.to_be_bytes());
+        header.extend_from_slice(&init.signed_pre_key_id.to_be_bytes());
+        header.extend_from_slice(init.pq_ciphertext.as_slice());
+
+        st::save_session(tx, &contact_id, &ratchet)?;
+        st::save_session_meta(
+            tx,
+            &st::SessionMeta {
+                contact_id: contact_id.clone(),
+                peer_identity_public: id_pub.to_vec(),
+                protocol: "pqxdh".into(),
+                last_recv_seq: 0,
+                send_seq: 0,
+            },
+        )?;
+        st::kv_set(tx, &format!("pending:{contact_id}"), &header)?;
+        // O bundle provou as duas metades do Public ID.
+        crate::peer_ids::save_signer(tx, &contact_id, sign_pub)?;
+        // Quem inicia a conversa manda o seu Public ID (cifrado) antes da 1.a mensagem:
+        // assim quem recebe pode aceitar o convite sem ter de escrever o ID.
+        st::kv_set(tx, &format!("{}{contact_id}", crate::history::KV_SEND_INTRO), &[1])?;
+        // O contacto tinha terminado a sessao antiga: o que estava por entregar segue ja (isto
+        // limpa a outbox antiga dele). Depois o aviso "nao consegui abrir a tua sessao" (se
+        // houver): ele larga a sessao dele e fica com esta.
+        crate::history::after_new_session(self, tx, &contact_id)?;
+        crate::history::queue_reject_if_needed(self, tx, &contact_id)?;
+        Ok(())
     }
 
     pub(crate) fn lock(&self) -> Result<std::sync::MutexGuard<'_, st::rusqlite::Connection>, QtError> {
@@ -1107,6 +1136,14 @@ impl QtClient {
 
         Ok((state, if opk_id == 0 { None } else { Some(opk_id) }))
     }
+}
+
+/// Apaga a sessao com `contact_id` e o que so serve para ela.
+pub(crate) fn drop_session(tx: &st::rusqlite::Connection, contact_id: &str) -> Result<(), QtError> {
+    st::delete_session(tx, contact_id)?;
+    st::kv_delete(tx, &format!("pending:{contact_id}"))?;
+    st::kv_delete(tx, &format!("{KV_PEER_EPH}{contact_id}"))?;
+    old_sessions::close_crossed(tx, contact_id)
 }
 
 fn u32_at(header: &[u8], at: usize) -> Result<u32, QtError> {

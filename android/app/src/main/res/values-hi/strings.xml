@@ -355,6 +355,7 @@
     <string name="recovery_check_wrong">यह सही नहीं है। शब्दों को फिर से देखें।</string>
     <string name="recovery_see_again">शब्द फिर से देखें</string>
     <string name="recovery_on">रिकवरी कुंजी चालू है। संपर्कों की एन्क्रिप्टेड कॉपी अपने आप अपडेट होती रहती है।</string>
+    <string name="recovery_open_90">हर 90 दिनों में कम से कम एक बार ऐप खोलें। ऐसा न करने पर खाता और कॉपी सर्वर से मिटा दिए जाते हैं और ये शब्द काम नहीं करते।</string>
     <string name="recovery_show">शब्द देखें</string>
     <string name="recovery_new">नए शब्द बनाएं</string>
     <string name="recovery_new_confirm">मौजूदा शब्द काम करना बंद कर देंगे। जारी रखें?</string>
@@ -443,6 +444,10 @@
     <string name="group_invite_from">%1$s ने भेजा</string>
     <string name="group_invite_members">सदस्य: %1$s</string>
     <string name="group_invite_replaces">यह ग्रुप आपके पास पहले से है। स्वीकार करने पर सदस्यों की सूची इस निमंत्रण वाली सूची से बदल जाएगी।</string>
+    <string name="group_invite_not_admin">ग्रुप छोड़ते समय आपके पास जो सूची थी, उसमें %1$s इस ग्रुप का एडमिन नहीं था।</string>
     <string name="gcall_not_contact">आपके संपर्कों में नहीं है</string>
     <string name="photo_community_note">आपके पास बैज है, इसलिए आपकी फ़ोटो कम्युनिटी में भी दिखती है, जहाँ इसे वे लोग भी देख सकते हैं जो आपके संपर्क नहीं हैं।</string>
+    <string name="register_pending">आपका खाता अभी तैयार नहीं है। ऐप कोशिश जारी रखे हुए है।</string>
+    <string name="proof_busy">बहुत से लोग खाता बना रहे हैं। आपका खाता तैयार होने में कुछ मिनट लग सकते हैं।</string>
+    <string name="proof_stopped">आपका खाता सहेजा गया है, लेकिन अभी भेजने या पाने के लिए तैयार नहीं है।</string>
 </resources>

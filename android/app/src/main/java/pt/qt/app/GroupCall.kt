@@ -113,6 +113,8 @@ class GroupCallController(
     /** A chamada vai sair do ecra (`onEnding`) e ja saiu (`onEnded`), seja qual for o motivo. */
     private val onEnding: () -> Unit = {},
     private val onEnded: () -> Unit = {},
+    /** A pessoa vai comecar ou entrar numa chamada: se o relay nao respondia, tenta ja. */
+    private val onAct: () -> Unit = {},
 ) {
     private val prefs = app.getSharedPreferences("sealer_group_call", android.content.Context.MODE_PRIVATE)
 
@@ -181,6 +183,7 @@ class GroupCallController(
      * grupo arrancar.
      */
     fun add(publicIds: List<String>, peer: Contact?, video: Boolean, detach: () -> Unit) = launch {
+        onAct()
         val c = client() ?: return@launch
         val cur = _ui.value
         if (cur != null) {
@@ -218,6 +221,7 @@ class GroupCallController(
 
     /** ENTRAR na chamada que esta a tocar. */
     fun join() = launch {
+        onAct()
         val c = client() ?: return@launch
         val g = _ui.value?.takeIf { !it.joined } ?: return@launch
         sounds.stop()

@@ -126,6 +126,8 @@ final class GroupCallModel: ObservableObject {
     /// A chamada vai sair do ecra (`onEnding`) e ja saiu (`onEnded`), seja qual for o motivo.
     private var onEnding: () -> Void = {}
     private var onEnded: () -> Void = {}
+    /// A pessoa comecou ou entrou numa chamada: com o relay em baixo, tenta ja (1.3.0).
+    var onAct: () -> Void = {}
 
     /// O nome que escolhi para as chamadas de grupo (0.9.67; na base cifrada desde a 0.9.74).
     var myName: String {
@@ -211,6 +213,7 @@ final class GroupCallModel: ObservableObject {
     /// na lista de todos. Numa chamada a dois atendida (`peer` = esse contacto): ela passa a
     /// chamada de grupo; `detach` para o microfone e o ecra da chamada a dois antes do audio do grupo.
     func add(_ publicIds: [String], peer: Contact?, video: Bool, detach: @escaping () -> Void) {
+        onAct()
         guard let c = client() else { return }
         if let cur = ui {
             guard cur.joined else { return }
@@ -251,6 +254,7 @@ final class GroupCallModel: ObservableObject {
 
     /// ENTRAR na chamada que esta a tocar.
     func join() {
+        onAct()
         guard let c = client(), let g = ui, !g.joined, !joining else { return }
         joining = true
         let id = g.callId

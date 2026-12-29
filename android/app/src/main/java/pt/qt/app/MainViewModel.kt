@@ -16,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,21 +38,38 @@ import uniffi.qt_ffi.ConversationSummary
 import uniffi.qt_ffi.GroupInfo
 import uniffi.qt_ffi.GroupInvite
 import uniffi.qt_ffi.GroupMemberInput
+import uniffi.qt_ffi.BatchPace
+import uniffi.qt_ffi.ProofJob
 import uniffi.qt_ffi.QtClient
 import uniffi.qt_ffi.QtException
 import uniffi.qt_ffi.ReceiveResult
 import uniffi.qt_ffi.RelayDelivered
+import uniffi.qt_ffi.RegistrationState
 import uniffi.qt_ffi.RelayResponse
+import uniffi.qt_ffi.RelayWithoutRoom
+import uniffi.qt_ffi.RetryPace
 import uniffi.qt_ffi.groupIdOfConversation
 import uniffi.qt_ffi.peerBundleFromRelayBytes
 import uniffi.qt_ffi.presenceHeartbeatMs
 import uniffi.qt_ffi.relayIdOfPublicId
 import uniffi.qt_ffi.relayPremiumRequiredReason
+import uniffi.qt_ffi.relayBiggerProofBits
 import uniffi.qt_ffi.relayElsewhereName
+import uniffi.qt_ffi.relayNextToRegister
 import uniffi.qt_ffi.relayNoNewAccountsReason
+import uniffi.qt_ffi.relayNotRegisteredReason
 import uniffi.qt_ffi.relayRateLimitedReason
 import uniffi.qt_ffi.relayRecipientDeletedReason
 import uniffi.qt_ffi.BackupContact
+
+/** A prova de trabalho maior, quando ha muita gente a criar conta (1.3.0). */
+enum class BigProof {
+    NONE,
+    /** A calcular: o ecra diz que pode demorar e deixa cancelar. */
+    WORKING,
+    /** A pessoa cancelou: a conta fica, com um botao para tentar de novo. */
+    STOPPED,
+}
 
 data class UiState(
     val loading: Boolean = true,
@@ -78,6 +96,10 @@ data class UiState(
     val chatHasMore: Boolean = false,
     /** Enviar recibos "Visto" (o utilizador pode desligar). */
     val readReceipts: Boolean = true,
+    /** A conta ainda nao esta no relay, ha mais de 20 s: linha discreta no ecra principal (1.3.0). */
+    val registering: Boolean = false,
+    /** A prova maior, com muita gente a criar conta. */
+    val bigProof: BigProof = BigProof.NONE,
     /** Notificacoes com a app fechada (interruptor "Notificações"). */
     val pushOn: Boolean = true,
     /** Ja se pediu a permissao de notificacoes (Android 13+) uma vez. */
@@ -278,8 +300,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var transferJob: Job? = null
     /** "Ha anexos para enviar/descarregar": acorda o ciclo de transferencias. */
     private val transferKick = Channel<Unit>(Channel.CONFLATED)
-    /** "A rede mudou": a rececao nao espera pelos POLL_MS (ver [awaitRetry]). */
+    /** "Tenta ja": a rececao nao espera pela proxima tentativa (ver [awaitRetry]). */
     private val networkKick = Channel<Unit>(Channel.CONFLATED)
+    /** Quanto esperar entre tentativas com o relay sem responder (1.3.0). */
+    private val pace = RetryPace()
+    /** Lotes dos anexos, a enviar e a descarregar: ficam com o que a rede mostrou aguentar. */
+    private val uploadPace = BatchPace()
+    private val downloadPace = BatchPace()
+    // ------------------------------------------------------------- registo da conta (1.3.0)
+    @Volatile private var registerJob: Job? = null
+    /** "Tenta registar ja": outra rede, a app voltou ao ecra, ou o relay diz que falta a conta. */
+    private val registerKick = Channel<Unit>(Channel.CONFLATED)
+    /** Quanto esperar entre rondas de registo. Fora do ciclo: mudar de relay comeca outro ciclo. */
+    private val registerWaits = RetryPace()
+    /** O calculo da prova maior em curso. */
+    @Volatile private var proofJob: ProofJob? = null
+    /** Bits que o relay da conta pediu, por provar ou ja provados. */
+    @Volatile private var proofBits: UInt? = null
+    /** Relays que nesta ronda disseram que nao tem lugar. */
+    private val noRoom = java.util.Collections.synchronizedList(mutableListOf<RelayWithoutRoom>())
+    /** Quando se publicou em cada relay (ele aceita 10 registos por minuto). */
+    private val registeredAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** Mostra a linha "ainda nao esta pronta" ao fim de [REGISTER_LATE_MS]. */
+    @Volatile private var lateJob: Job? = null
+    /** A apagar a conta: o relay deixar de a conhecer e o que se quer. */
+    @Volatile private var wiping = false
     /** Para de vigiar a rede (ver [NetworkWatch]). */
     private var stopNetworkWatch: (() -> Unit)? = null
     /** Chave da lista de contactos; so existe em memoria com a base de dados aberta. */
@@ -334,6 +379,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Chamadas de grupo (0.9.63; ver GroupCall.kt). */
     val groupCalls = GroupCallController(
         app, viewModelScope, { qt }, { flushOutbox() },
+        onAct = { tryNow() },
         nameOf = { cid ->
             // Nunca o QT ID: o nome nos contactos ou "Membro" (como na conversa do grupo).
             _ui.value.contacts.firstOrNull { it.contactId == cid }?.nickname ?: s(R.string.t_membro, cid.take(6))
@@ -542,6 +588,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun closeSession(closeCore: Boolean = true) {
         stopCallMedia()
         _ui.update { it.copy(call = null) }
+        stopRegister()
+        lateJob?.cancel()
+        lateJob = null
         poller?.cancel()
         poller = null
         transferJob?.cancel()
@@ -677,6 +726,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             pauseJob = null
         }
         updateReceiving()
+        registerWaits.reset()   // tambem com as ligacoes fechadas ou a app bloqueada
         CallNotify.clearMissed(getApplication())
         val t = hiddenAt
         hiddenAt = null
@@ -693,6 +743,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         // A tocar sem o ecra: ate a chamada passar para aqui, nada das conversas.
         if (SealerCore.ringing != null) coverForLock()
+        if (link != null) kickNow()
         resumeLinks()
         // Ligacoes ainda abertas (voltou antes de 30 s): "online" ja. Senao, startLink trata.
         io { if (link != null && !_ui.value.locked) presenceAnnounce(true) }
@@ -719,6 +770,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         synchronized(pauseLock) {
             // Voltou ao ecra entretanto; ou bloqueada, sem identidade ou ja fechadas; ou em chamada.
             if (visible || qt == null || link == null || _ui.value.call != null || groupCalls.ui.value != null) return
+            stopRegister()
             poller?.cancel()
             poller = null
             transferJob?.cancel()
@@ -987,8 +1039,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val client = qt ?: return@io
         // Conta nova: comeca no relay que responde mais depressa (0.9.69; se estiver fechado a
         // contas novas, o startLink passa ao seguinte dessa ordem). Nada disto aparece no ecra.
-        relaysTried.clear()
-        val first = Relays.nextForNewAccount(newAccountOrder(), emptySet()) ?: Relays.main
+        newRound()
+        val first = Relays.byName(newAccountOrder().firstOrNull()) ?: Relays.main
         Relays.setHome(prefs, first.name)
         Log.i(TAG, "conta nova: a registar em ${first.name}")
         Relays.home(prefs).let { h -> _ui.update { it.copy(relayUrl = h.url, relayKeyHex = h.pin) } }
@@ -1010,19 +1062,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Abre as ligacoes ao relay e comeca a receber. Com [publishBundle], republica tambem as
      * chaves publicas (renova os 90 dias no relay): ao abrir a app, desbloquear ou criar o ID.
-     * Ao voltar de segundo plano nao e preciso (as chaves ja la estao e nao mudaram).
+     * Ao voltar de segundo plano nao e preciso (as chaves ja la estao e nao mudaram), a nao ser que
+     * a conta ainda falte registar ([registerLoop]).
      */
     private suspend fun startLink(publishBundle: Boolean = true) {
         val client = qt ?: return
+        stopRegister()
         poller?.cancel()
         link?.shutdown()
-        val l = RelayLink(client, _ui.value.relayUrl, _ui.value.relayKeyHex.ifBlank { null })
+        val l = RelayLink(client, _ui.value.relayUrl, _ui.value.relayKeyHex.ifBlank { null }, pace) { accountMissing(client) }
         link = l
         transferJob?.cancel()
         status("A ligar ao relay…")
         // Desde a 0.9.45 o bundle vai pela mesma ligacao, a seguir ao pedido das mensagens
         // (o receiveLoop arranca primeiro): normalmente as mensagens continuam a aparecer primeiro.
-        val bundleLink = l
         poller = viewModelScope.launch(Dispatchers.IO) { receiveLoop(client) }
         transferJob = viewModelScope.launch(Dispatchers.IO) {
             var rounds = 0
@@ -1047,27 +1100,223 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         transferKick.trySend(Unit)
-        if (publishBundle) {
-            try {
-                // Publicar (ou re-publicar) o bundle publico para que outros nos possam contactar.
-                val r = bundleLink.request(client.relayRequestRegisterBundle(client.publishableBundle()))
-                // Sem avisos de ligacao na app (por agora): so no registo (adb logcat -s SealerRelay).
-                if (r !is RelayResponse.Ack) Log.w(TAG, "relay recusou o bundle: ${r.describe()}")
-                // Federacao: a conta vive noutro relay, ou este ja nao aceita contas novas.
-                if (r is RelayResponse.Error && moveRelay(r.reason)) return
-            } catch (e: Exception) {
-                // Sem rede: o receiveLoop mostra o estado da ligacao; volta a publicar no proximo arranque.
-            }
-        }
+        registerJob = viewModelScope.launch(Dispatchers.IO) { registerLoop(client, l, publishBundle) }
+    }
+
+    /** O que se faz uma vez por ligacao, ja com a conta no relay. `published`: acabou de publicar. */
+    private suspend fun afterRegister(client: QtClient, l: RelayLink, published: Boolean) {
         // Notificacoes: o "endereco de campainha" vai sempre que a app se liga (renova o prazo no relay).
-        registerPush(client, bundleLink)
+        registerPush(client, l)
         // Copia de recuperacao: so se mudou alguma coisa desde a ultima (o relay renova o prazo
         // da que la esta quando recebe o bundle).
-        if (publishBundle) scheduleBackup()
-        refreshPremium(client, bundleLink)
+        if (published) scheduleBackup()
+        refreshPremium(client, l)
         // Presenca: "online" aos contactos (se a app estiver no ecra).
         if (visible) presenceAnnounce(true)
-        refreshRevokedBadges(client, bundleLink)
+        refreshRevokedBadges(client, l)
+    }
+
+    // ------------------------------------------------------------- registo da conta (1.3.0)
+
+    /** Como correu uma tentativa de registo. */
+    private enum class Attempt { DONE, MOVED, AGAIN, LATER }
+
+    /**
+     * Publica as chaves publicas (`publish`) e, enquanto faltar registar a conta, volta a tentar
+     * sozinha: com esperas cada vez maiores, e ja quando muda a rede ou a app volta ao ecra. O que
+     * falta esta guardado no nucleo, por isso continua ao abrir a app. Uma tentativa de cada vez.
+     */
+    private suspend fun registerLoop(client: QtClient, l: RelayLink, publish: Boolean) {
+        var renew = publish
+        var published = publish
+        var ready = false
+        while (currentCoroutineContext().isActive) {
+            try {
+                val state = client.registrationState()
+                if (state != RegistrationState.DONE) registrationDue()
+                if (state == RegistrationState.DONE && !renew) {
+                    registrationDone()
+                    if (!ready) {
+                        afterRegister(client, l, published)
+                        ready = true
+                        registerWaits.reset()
+                    }
+                    registerKick.receive()
+                    continue
+                }
+                // Sem relay: quem descobre que ele voltou e a rececao, para haver uma so tentativa por ciclo.
+                if (pace.failing()) withTimeoutOrNull(REGISTER_BLIND_MS) { registerKick.receive() }
+                val attempt = try {
+                    registerOnce(client, l, state)
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    Log.w(TAG, "registo da conta: ${e.safeMsg()}")
+                    // Este relay nao respondeu, mas outros disseram que nao tem lugar: segue a ronda.
+                    if (state != RegistrationState.DONE && noRoom.isNotEmpty()) nextRelay(null) else Attempt.LATER
+                }
+                when (attempt) {
+                    Attempt.DONE -> {
+                        renew = false
+                        registerWaits.reset()
+                        if (state != RegistrationState.DONE) {
+                            published = true
+                            ready = false
+                            registrationDone()
+                            flushOutbox()   // o que ficou a espera do registo
+                            transferKick.trySend(Unit)
+                        }
+                    }
+                    Attempt.MOVED -> return   // o startLink do outro relay continua
+                    Attempt.AGAIN -> {}
+                    Attempt.LATER -> waitRound()
+                }
+            } catch (e: Exception) {
+                // Um erro do nucleo (pode fechar a meio) conta como tentativa falhada: nao pode fechar a app.
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "registo da conta: ${e.safeMsg()}")
+                waitRound()
+            }
+        }
+    }
+
+    /**
+     * A espera ate a ronda seguinte. So acaba antes do tempo se entretanto [registerWaits] voltar ao
+     * principio (outra rede, a app voltou ao ecra, "Tentar de novo"); os outros avisos nao a encurtam.
+     */
+    private suspend fun waitRound() {
+        val until = SystemClock.elapsedRealtime() + registerWaits.failed().toLong()
+        while (registerWaits.failing()) {
+            val left = until - SystemClock.elapsedRealtime()
+            if (left <= 0) return
+            withTimeoutOrNull(left) { registerKick.receive() }
+        }
+    }
+
+    /** Uma tentativa. Com `state` DONE e so a renovacao de uma conta que ja la esta. */
+    private suspend fun registerOnce(client: QtClient, l: RelayLink, state: RegistrationState): Attempt {
+        val here = Relays.home(prefs).name
+        proofBits?.let { if (state != RegistrationState.DONE && !solveProof(client, it)) return Attempt.LATER }
+        // O relay aceita 10 registos por minuto e por conta.
+        registeredAt[here]?.let { delay((it + REGISTER_GAP_MS - SystemClock.elapsedRealtime()).coerceIn(0L, REGISTER_GAP_MS)) }
+        registeredAt[here] = SystemClock.elapsedRealtime()
+        if (state == RegistrationState.MISSING) {
+            // O relay disse que nao tinha a conta: pode ja la estar outra vez, ou noutro relay, por ter
+            // sido recuperada noutro telemovel. Nesse caso este nao a publica por cima.
+            val r = l.request(client.relayRequestFetchBundle(relayIdOfPublicId(client.exportPublicIdentity().publicId)))
+            if (r is RelayResponse.Bundle) {
+                client.registrationConfirmed()
+                return Attempt.DONE
+            }
+            if (r is RelayResponse.Error && relayElsewhereName(r.reason) != null) return elsewhere(client, r.reason, state)
+            if (r is RelayResponse.Error && r.reason != relayNotRegisteredReason()) return Attempt.LATER
+        }
+        val r = l.request(client.relayRequestRegisterBundle(client.publishableBundle()))
+        if (r is RelayResponse.Ack) {
+            client.registrationConfirmed()
+            return Attempt.DONE
+        }
+        // Sem avisos de ligacao na app: so no registo (adb logcat -s SealerRelay).
+        Log.w(TAG, "relay recusou o bundle: ${r.describe()}")
+        val reason = (r as? RelayResponse.Error)?.reason ?: return Attempt.LATER
+        if (relayElsewhereName(reason) != null) return elsewhere(client, reason, state)
+        val bits = relayBiggerProofBits(reason)
+        if (bits != null || reason == relayNoNewAccountsReason()) {
+            // Numa renovacao, quer dizer que o relay ja nao tem esta conta.
+            if (state == RegistrationState.DONE) client.registrationMissing()
+            return nextRelay(bits)
+        }
+        return if (state == RegistrationState.DONE) Attempt.DONE else Attempt.LATER
+    }
+
+    /** A conta vive noutro relay. So a publica la quem a criou ou recuperou aqui, ou a renovar. */
+    private fun elsewhere(client: QtClient, reason: String, state: RegistrationState): Attempt {
+        val publish = state != RegistrationState.MISSING
+        if (!publish) client.registrationConfirmed()
+        return when {
+            moveRelay(reason, publish) -> Attempt.MOVED
+            state == RegistrationState.NEW -> Attempt.LATER
+            else -> Attempt.DONE
+        }
+    }
+
+    /**
+     * Este relay nao tem lugar (`bits`: a menos que se faca uma prova maior): o seguinte, ou, depois
+     * de perguntar a todos, o que pedir a prova mais pequena. Sem nenhum, nova ronda mais tarde.
+     */
+    private fun nextRelay(bits: UInt?): Attempt {
+        val here = Relays.home(prefs).name
+        noRoom.add(RelayWithoutRoom(here, bits))
+        val next = relayNextToRegister(newAccountOrder(), noRoom.toList())
+        if (next == null || (next.bits != null && _ui.value.bigProof == BigProof.STOPPED)) {
+            newRound()
+            return Attempt.LATER
+        }
+        proofBits = next.bits
+        if (next.name == here) return Attempt.AGAIN
+        return if (Relays.byName(next.name)?.let { moveTo(it) } == true) Attempt.MOVED else Attempt.LATER
+    }
+
+    private fun newRound() {
+        noRoom.clear()
+        proofBits = null
+    }
+
+    /** A prova maior, com o aviso no ecra. `false` se a pessoa a parou. */
+    private suspend fun solveProof(client: QtClient, bits: UInt): Boolean {
+        if (_ui.value.bigProof == BigProof.STOPPED) {
+            newRound()
+            return false
+        }
+        val job = ProofJob()
+        proofJob = job
+        _ui.update { it.copy(bigProof = BigProof.WORKING) }
+        try {
+            return client.biggerProof(bits, job)
+        } finally {
+            // Cancelado: volta a perguntar, mas so com a prova normal.
+            if (_ui.value.bigProof == BigProof.STOPPED) newRound()
+            proofJob = null
+            _ui.update { if (it.bigProof == BigProof.WORKING) it.copy(bigProof = BigProof.NONE) else it }
+        }
+    }
+
+    /** "Cancelar" no aviso da prova maior: para o calculo; a conta fica e o que ja se fez tambem. */
+    fun cancelProof() {
+        _ui.update { it.copy(bigProof = BigProof.STOPPED) }
+        proofJob?.cancel()
+    }
+
+    /** "Tentar de novo" depois de cancelar. */
+    fun retryProof() {
+        _ui.update { it.copy(bigProof = BigProof.NONE) }
+        kickNow()
+    }
+
+    /** O relay respondeu que nao tem esta conta (tambem a quem ja ficou assim com uma versao antiga). */
+    private fun accountMissing(client: QtClient) {
+        if (!wiping && runCatching { client.registrationMissing() }.getOrDefault(false)) registerKick.trySend(Unit)
+    }
+
+    private fun registrationDue() {
+        if (lateJob != null) return
+        lateJob = viewModelScope.launch {
+            delay(REGISTER_LATE_MS)
+            _ui.update { it.copy(registering = true) }
+        }
+    }
+
+    private fun registrationDone() {
+        lateJob?.cancel()
+        lateJob = null
+        newRound()
+        _ui.update { if (it.registering || it.bigProof != BigProof.NONE) it.copy(registering = false, bigProof = BigProof.NONE) else it }
+    }
+
+    /** Para as tentativas de registo e o calculo da prova (continua na ligacao seguinte). */
+    private fun stopRegister() {
+        registerJob?.cancel()
+        registerJob = null
+        proofJob?.cancel()
     }
 
     /** Uma vez por dia, ao ligar: as medalhas retiradas, para deixarem de aparecer (1.2.0). */
@@ -1085,9 +1334,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             Log.w(TAG, "medalhas retiradas: ${e.safeMsg()}")
         }
     }
-
-    /** Relays ja tentados nesta sessao por estarem fechados a contas novas. */
-    private val relaysTried = mutableSetOf<String>()
 
     /**
      * Conta nova (0.9.69): a ordem dos relays medida pelo nucleo, so quando e precisa (ao criar a
@@ -1108,30 +1354,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Federacao (fase 3): o relay diz que a conta vive noutro ("conta noutro relay: X", ex.: conta
-     * recuperada noutro telemovel), ou que ja nao aceita contas novas (tenta o seguinte da lista).
-     * Guarda o relay da conta e volta a ligar-se a ele. Verdadeiro se mudou.
+     * recuperada noutro telemovel). Guarda o relay da conta e volta a ligar-se a ele (`publish`: ver
+     * [startLink]). Verdadeiro se mudou.
      */
     @Synchronized
-    private fun moveRelay(reason: String): Boolean {
+    private fun moveRelay(reason: String, publish: Boolean = true): Boolean {
         if (relayMoves >= 4) return false
-        val current = Relays.home(prefs)
-        val elsewhere = relayElsewhereName(reason)
-        val target = when {
-            elsewhere != null -> Relays.byName(elsewhere)
-            reason == relayNoNewAccountsReason() -> {
-                relaysTried.add(current.name)
-                Relays.nextForNewAccount(newAccountOrder(), relaysTried)
-            }
-            else -> null
-        } ?: return false
-        if (target.name == current.name || !Relays.setHome(prefs, target.name)) return false
+        val target = relayElsewhereName(reason)?.let { Relays.byName(it) } ?: return false
+        if (!moveTo(target, publish)) return false
         relayMoves++
+        return true
+    }
+
+    private fun moveTo(target: RelayInfo, publish: Boolean = true): Boolean {
+        if (target.name == Relays.home(prefs).name || !Relays.setHome(prefs, target.name)) return false
         Log.i(TAG, "relay da conta: ${target.name}")
         // O relay novo ainda nao tem as one-time prekeys desta app: o registo leva um lote.
         runCatching { qt?.relayMoved() }
         runCatching { qt?.callSetRelay(Relays.callName(prefs)) }
         _ui.update { it.copy(relayUrl = target.url, relayKeyHex = target.pin) }
-        io { startLink() }
+        pace.reset()   // o que falhou foi o outro
+        io { startLink(publish) }
         return true
     }
 
@@ -1209,6 +1452,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * sem perguntar nada, e so eles recebem o aviso "tenho video" (uma vez).
      */
     private suspend fun syncCallContacts(client: QtClient) {
+        try {
+            // Os IDs que a pessoa guardou valem mais do que os que cheguem por um grupo (1.3.0). Com a
+            // lista por ler nao se diz nada: ficam os da ultima vez.
+            if (!contactsBroken) client.contactIdsSync(_ui.value.contacts.map { it.publicId })
+        } catch (e: Exception) {
+            Log.w(TAG, "contactos: ${e.safeMsg()}")
+        }
         try {
             if (client.callContactsSync(_ui.value.contacts.map { it.contactId }) > 0u) flushOutbox()
         } catch (e: Exception) {
@@ -1691,7 +1941,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun refreshPremium(client: QtClient, l: RelayLink) {
         try {
-            val r = l.request(client.relayRequestPremiumStatus(), PREMIUM_TIMEOUT_MS)
+            // Com um anexo a frente, o tempo da fila nao conta para o relay, mas a pessoa esta a espera.
+            val r = withTimeoutOrNull(2 * PREMIUM_TIMEOUT_MS) { l.request(client.relayRequestPremiumStatus(), PREMIUM_TIMEOUT_MS) }
             if (r is RelayResponse.Premium) {
                 val until = r.untilMs.toLong()
                 val active = r.active
@@ -2026,10 +2277,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun wipeAllData(localOnly: Boolean = false) = io {
         val client = qt ?: return@io
         _ui.update { it.copy(wipeServerFailed = null) }
+        // A partir daqui a conta ja nao se volta a registar, a nao ser que nao se apague.
+        wiping = true
+        stopRegister()
         if (!localOnly) {
             val problem = deleteOnRelay(client)
             if (problem != null) {
+                wiping = false
                 _ui.update { it.copy(wipeServerFailed = problem) }
+                link?.let { l -> registerJob = viewModelScope.launch(Dispatchers.IO) { registerLoop(client, l, publish = false) } }
                 return@io
             }
         }
@@ -2044,6 +2300,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             resetStorage()
         } catch (e: Exception) {
             error(s(R.string.t_nao_foi_possivel_apagar_os_dados, e.safeMsg()))
+        } finally {
+            wiping = false
+            registrationDone()
         }
     }
 
@@ -2133,6 +2392,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ---------------------------------------------------------------------- enviar
 
     fun send(contact: Contact, text: String) = io {
+        tryNow()
         val client = qt ?: return@io
         val bytes = text.trim().toByteArray(Charsets.UTF_8)
         if (bytes.isEmpty() || bytes.size > MAX_TEXT_BYTES) {
@@ -2165,6 +2425,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * as contas sem premium enviam texto e mensagens de voz ate 10 s; fotos, GIFs e ficheiros sao pagos.
      */
     fun sendVoiceTo(conversationId: String, file: File, durationMs: Long) = io {
+        tryNow()
         val client = qt ?: run { file.delete(); return@io }
         try {
             prepareTarget(client, conversationId)
@@ -2180,6 +2441,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Reagir com um emoji a uma mensagem (vazio = retirar a minha reacao). */
     fun react(contactId: String, messageId: String, emoji: String) = io {
+        tryNow()
         val client = qt ?: return@io
         try {
             client.react(contactId, messageId, emoji)
@@ -2216,6 +2478,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** NOVO GRUPO: eu (administrador) + ate 9 contactos. Abre a conversa do grupo. */
     fun createGroup(name: String, members: List<Contact>) = io {
+        tryNow()
         if (premiumBlocked()) return@io
         val client = qt ?: return@io
         try {
@@ -2230,6 +2493,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun sendGroup(groupId: String, text: String) = io {
+        tryNow()
         val client = qt ?: return@io
         val conv = _ui.value.groups.firstOrNull { it.groupId == groupId }?.conversationId
         val bytes = text.trim().toByteArray(Charsets.UTF_8)
@@ -2250,6 +2514,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun reactGroup(groupId: String, messageId: String, emoji: String) = io {
+        tryNow()
         val client = qt ?: return@io
         try {
             ensureSessions(client, client.groupMembersNeedingSession(groupId))
@@ -2339,6 +2604,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Imagem/GIF para uma conversa a dois ou de grupo ("g:..."). */
     fun sendImageTo(conversationId: String, uri: Uri, original: Boolean, keyboardCopy: File? = null) = io {
+        tryNow()
         if (premiumBlocked()) { keyboardCopy?.delete(); return@io }
         val client = qt ?: run { keyboardCopy?.delete(); return@io }
         val prepared = try {
@@ -2369,6 +2635,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Ficheiro para uma conversa a dois ou de grupo ("g:..."). O original nao e alterado. */
     fun sendFileTo(conversationId: String, uri: Uri) = io {
+        tryNow()
         if (premiumBlocked()) return@io
         val client = qt ?: return@io
         val prepared = try {
@@ -2532,8 +2799,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         var offset = start
         while (offset < total) {
-            val batch = generateSequence(offset) { it + CHUNK }.takeWhile { it < total }.take(WINDOW).toList()
-            val answers = l.requestMany(batch.map { client.blobPutRequest(cid, mid, it) })
+            val batch = generateSequence(offset) { it + CHUNK }.takeWhile { it < total }.take(uploadPace.blocks().toInt()).toList()
+            val answers = timedBatch(uploadPace, l, batch.map { client.blobPutRequest(cid, mid, it) })
             if (answers.any { it !is RelayResponse.BlobStatus }) throw RelayRefusedException("bloco recusado")
             offset = batch.last() + CHUNK
             setProgress(mid, (minOf(offset, total).toDouble() / total.toDouble()).toFloat())
@@ -2546,6 +2813,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         flushOutbox()
     }
 
+    /** Um lote de blocos, a contar o tempo para acertar o seguinte (1 a 4; ver `BatchPace`). */
+    private suspend fun timedBatch(size: BatchPace, l: RelayLink, blocks: List<ByteArray>): List<RelayResponse> {
+        val t0 = SystemClock.elapsedRealtime()
+        val answers = try {
+            l.requestMany(blocks)
+        } catch (e: Exception) {
+            size.done(blocks.size.toUInt(), BATCH_FAILED_MS)   // recomeca com um
+            throw e
+        }
+        size.done(blocks.size.toUInt(), (SystemClock.elapsedRealtime() - t0).toULong())
+        return answers
+    }
+
     private suspend fun download(client: QtClient, l: RelayLink, r: AttachmentRef) {
         val cid = r.contactId
         val mid = r.messageId
@@ -2554,8 +2834,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         while (true) {
             val t = total
             if (t != null && have >= t) break
-            val offsets = if (t == null) listOf(have) else generateSequence(have) { it + CHUNK }.takeWhile { it < t }.take(WINDOW).toList()
-            for (resp in l.requestMany(offsets.map { client.blobGetRequest(cid, mid, it) })) {
+            val offsets = if (t == null) listOf(have) else generateSequence(have) { it + CHUNK }.takeWhile { it < t }.take(downloadPace.blocks().toInt()).toList()
+            for (resp in timedBatch(downloadPace, l, offsets.map { client.blobGetRequest(cid, mid, it) })) {
                 when (resp) {
                     is RelayResponse.BlobData -> {
                         total = resp.size
@@ -2689,7 +2969,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 // A ligacao estava morta (ex.: a app parada muito tempo): mais uma tentativa, ja por
                 // uma ligacao nova. Repetir e seguro: o destinatario ignora o que ja recebeu.
-                if (retried) break
+                if (retried || pace.singleTry()) break
                 retried = true
                 try {
                     l.request(req)
@@ -2739,13 +3019,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val l = link ?: return
         Log.d(TAG, "rede mudou: a religar ao relay")
         l.reset()
-        networkKick.trySend(Unit)   // a rececao volta ja, e com ela a outbox
+        kickNow()                   // a rececao volta ja, e com ela a outbox e o registo
         transferKick.trySend(Unit)  // anexos a meio retomam
     }
 
-    /** Pausa entre tentativas de receber, que acaba logo se a rede mudar. */
-    private suspend fun awaitRetry() {
-        withTimeoutOrNull(POLL_MS) { networkKick.receive() }
+    /**
+     * Pausa entre tentativas de receber, que acaba logo com [kickNow]. Com o relay a responder: 3 s.
+     * `failed`: sem resposta, cada vez mais, ate um minuto (`RetryPace`).
+     */
+    private suspend fun awaitRetry(failed: Boolean = false) {
+        val ms = if (failed) pace.failed().toLong() else POLL_MS
+        withTimeoutOrNull(ms) { networkKick.receive() }
+    }
+
+    /** Ha razao para tentar ja (outra rede, a app voltou ao ecra): as esperas voltam ao principio. */
+    private fun kickNow() {
+        registerWaits.reset()
+        kickRelay()
+    }
+
+    private fun kickRelay() {
+        pace.reset()
+        networkKick.trySend(Unit)
+        registerKick.trySend(Unit)
+    }
+
+    /**
+     * A pessoa enviou alguma coisa ou comecou uma chamada: se o relay nao respondia, tenta ja. As
+     * esperas entre rondas de registo ficam como estao.
+     */
+    private fun tryNow() {
+        if (pace.failing()) kickRelay()
     }
 
     // --------------------------------------------------------------------- receber
@@ -2768,7 +3072,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // bloco de anexo...): volta-se logo a esperar, sem perguntar outra vez (a fila estava vazia).
         var interrupted = false
         while (currentCoroutineContext().isActive) {
-            if (!interrupted) pollOnce(first)
+            if (!interrupted) {
+                val wasFailing = pace.failing()
+                if (!pollOnce(first)) {
+                    // Sem resposta: a espera ia falhar tambem.
+                    first = null
+                    awaitRetry(failed = true)
+                    continue
+                }
+                if (wasFailing) registerKick.trySend(Unit)   // o relay voltou
+            }
             first = null
             interrupted = false
             val w = link
@@ -2811,7 +3124,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // Sem rede ou relay em baixo: tenta de novo (e pergunta entretanto).
                 delivery("Entrega imediata falhou: ${e.safeMsg()}")
                 Log.w(TAG, "espera falhou: ${e.javaClass.simpleName}: ${e.safeMsg()}")
-                awaitRetry()
+                awaitRetry(failed = true)
             }
         }
     }
@@ -2819,16 +3132,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Busca, guarda e confirma as mensagens em fila. `first`: mensagens que ja chegaram pela
      * ligacao de espera; sao tratadas logo (antes de enviar a outbox), para entregar depressa.
+     * `false` se o relay nao respondeu.
      */
-    private suspend fun pollOnce(first: List<RelayDelivered>? = null) = SealerCore.receiveLock.withLock {
+    private suspend fun pollOnce(first: List<RelayDelivered>? = null): Boolean = SealerCore.receiveLock.withLock {
         pollOnceLocked(first)
     }
 
-    private suspend fun pollOnceLocked(first: List<RelayDelivered>?) {
-        val client = qt ?: return
-        val l = link ?: return
+    private suspend fun pollOnceLocked(first: List<RelayDelivered>?): Boolean {
+        val client = qt ?: return true
+        val l = link ?: return true
         try {
-            if (first == null) flushOutbox()
+            // Com o relay em baixo ha algum tempo, uma so tentativa por ciclo: a outbox so vai depois
+            // de ele responder.
+            val outboxAfter = first == null && pace.singleTry()
+            if (first == null && !outboxAfter) flushOutbox()
             var received = false
             var read = first != null   // o relay respondeu com o que havia
             var updated = false   // foto, badge, presenca, reacao ou grupo: algo alem de mensagens
@@ -2836,6 +3153,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             for (page in 0 until MAX_PAGES) {
                 val msgs = pending ?: (l.request(client.relayRequestFetch()) as? RelayResponse.Messages)?.messages ?: break
                 pending = null
+                if (outboxAfter && !read) flushOutbox()
                 read = true
                 if (msgs.isEmpty()) break
                 val ackIds = mutableListOf<ULong>()
@@ -2893,8 +3211,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 flushOutbox()
             }
             status("Ligado ao relay")
+            return true
         } catch (e: Exception) {
             status("Sem ligacao ao relay: ${e.safeMsg()}")
+            // Um erro daqui (do nucleo) nao e o relay a falhar.
+            return e is QtException
         }
     }
 
@@ -3013,6 +3334,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * so a ve depois de atender e aceitar).
      */
     fun startCall(contact: Contact, video: Boolean = false) = io {
+        tryNow()
         if (premiumBlocked()) return@io
         val client = qt ?: return@io
         if (_ui.value.call != null) return@io
@@ -3050,6 +3372,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** ATENDER a chamada que esta a tocar. */
     fun acceptCall() = io {
+        tryNow()
         val client = qt ?: return@io
         val c = _ui.value.call ?: return@io
         if (c.phase != CallPhase.INCOMING) return@io
@@ -3659,7 +3982,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val PREF_PREMIUM_UNTIL = "premium_until"
         /** Copia de recuperacao: espera um pouco depois de uma mudanca (junta varias seguidas). */
         private const val BACKUP_DELAY_MS = 3_000L
-        /** Sem entrega imediata (relay antigo ou sem rede): perguntar de 3 em 3 s. */
+        /** Conta por registar ha mais do que isto: o ecra principal di-lo (1.3.0). */
+        private const val REGISTER_LATE_MS = 20_000L
+        /** Entre dois registos no mesmo relay: ele aceita 10 por minuto. */
+        private const val REGISTER_GAP_MS = 6_500L
+        /** Sem relay, o registo espera pela rececao, no maximo isto. */
+        private const val REGISTER_BLIND_MS = 60_000L
+        /** Um lote de anexo que falhou conta como muito lento. */
+        private const val BATCH_FAILED_MS = 600_000uL
+        /** Sem entrega imediata (relay antigo): perguntar de 3 em 3 s. */
         private const val POLL_MS = 3_000L
         /** Em segundo plano ha mais do que isto: fecha as ligacoes ao relay (poupa bateria). */
         private const val BACKGROUND_GRACE_MS = 30_000L
@@ -3687,11 +4018,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val REFRESH_MAX = 200
         /** Bytes cifrados por bloco de anexo (igual ao Rust e ao relay). */
         private const val CHUNK = 40_960uL
-        /**
-         * Blocos em transito ao mesmo tempo (~160 KB; eram 8 ate a 0.9.44). Desde a 0.9.45 os
-         * anexos partilham a ligacao com as mensagens: uma mensagem espera no maximo um lote.
-         */
-        private const val WINDOW = 4
         /** Nova tentativa de abrir uma sessao que falhou em [restartSessions] (1.0.4). */
         private const val RESTART_RETRY_MS = 5 * 60_000L
         /** Recuperacao: tempo maximo por pedido a um relay antes de passar ao seguinte. */

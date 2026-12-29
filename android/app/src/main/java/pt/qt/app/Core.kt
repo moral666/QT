@@ -148,7 +148,11 @@ object SealerCore {
 
     fun relayPinHex(ctx: Context): String = Relays.home(prefs(ctx)).pin
 
-    private fun newLink(ctx: Context, c: QtClient) = RelayLink(c, relayUrl(ctx), relayPinHex(ctx).ifBlank { null })
+    private fun newLink(ctx: Context, c: QtClient) = RelayLink(
+        c, relayUrl(ctx), relayPinHex(ctx).ifBlank { null },
+        // O registo fica para quando a app abrir.
+        onNotRegistered = { runCatching { c.registrationMissing() } },
+    )
 
     /** So leitura (segundo plano): uma lista que nao abre conta como vazia, mas nunca e gravada por cima. */
     fun loadContacts(ctx: Context): List<Contact> = contactsKeyRef?.let { contactStore(ctx).loadOrEmpty(it) } ?: emptyList()

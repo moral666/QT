@@ -357,6 +357,7 @@
     <string name="recovery_check_wrong">Non è quella. Guarda di nuovo le parole.</string>
     <string name="recovery_see_again">Rivedi le parole</string>
     <string name="recovery_on">La chiave di recupero è attiva. La copia cifrata dei contatti si aggiorna da sola.</string>
+    <string name="recovery_open_90">Apri l\'app almeno una volta ogni 90 giorni. Altrimenti l\'account e la copia vengono eliminati dal server e le parole non servono più.</string>
     <string name="recovery_show">Vedi le parole</string>
     <string name="recovery_new">Genera parole nuove</string>
     <string name="recovery_new_confirm">Le parole attuali non funzioneranno più. Continuare?</string>
@@ -445,6 +446,10 @@
     <string name="group_invite_from">Inviato da %1$s</string>
     <string name="group_invite_members">Membri: %1$s</string>
     <string name="group_invite_replaces">Hai già questo gruppo. Se accetti, l’elenco dei membri viene sostituito con quello di questo invito.</string>
+    <string name="group_invite_not_admin">%1$s non era amministratore di questo gruppo nell\'elenco che avevi quando sei uscito.</string>
     <string name="gcall_not_contact">Non è tra i tuoi contatti</string>
     <string name="photo_community_note">Poiché hai un badge, la tua foto appare anche nella Community, dove la vede anche chi non è tra i tuoi contatti.</string>
+    <string name="register_pending">Il tuo account non è ancora pronto. L\'app continua a provare.</string>
+    <string name="proof_busy">Molte persone stanno creando un account. Il tuo può richiedere qualche minuto.</string>
+    <string name="proof_stopped">Il tuo account è salvato, ma non è ancora pronto per inviare o ricevere.</string>
 </resources>

@@ -17,7 +17,8 @@
 //!   * So um administrador muda o grupo (nome, membros, administradores), e cada
 //!     mudanca sobe a versao: uma info mais antiga e ignorada, e uma que suba mais de
 //!     `MAX_VERSION_JUMP` de uma vez tambem. Dois administradores que mudaram ao mesmo tempo
-//!     ficam com a mesma versao e listas diferentes: vale a de menor resumo, em todos.
+//!     ficam com a mesma versao e listas diferentes: vale a de menor resumo, em todos. Com a
+//!     mesma lista, vale o nome que vier primeiro por ordem dos bytes.
 //!   * Quem ve, numa mensagem, uma versao mais recente do que a sua pede a info aos
 //!     administradores; um administrador que ve uma mais antiga manda a atual (`compare_lists`).
 //!   * O id de um grupo novo sai da identidade de quem o criou (`Origin`). Quem aprendeu o grupo
@@ -30,7 +31,9 @@
 //!   * Uma mensagem so e aceite de quem esta nos membros. Se chegar antes da info
 //!     do grupo (os envelopes de pessoas diferentes nao chegam por ordem), fica
 //!     guardada ate a info chegar (no maximo `MAX_PENDING` por telemovel e
-//!     `MAX_PENDING_PER_SENDER` por remetente).
+//!     `MAX_PENDING_PER_SENDER` por remetente, e so `MAX_PENDING_STRANGERS` de quem nao e contacto
+//!     nem membro dos meus grupos), durante `PENDING_MS`, ou `PENDING_INVITED_MS` se houver um
+//!     convite desse grupo por responder.
 //!   * Grupo criado por quem nao esta nos meus contactos: fica como convite. Quem me adicionou
 //!     aparece como um convite normal, com o nome do grupo na conversa, e o grupo so entra
 //!     depois de Aceitar (`apply_invites`). Com Recusar, sai tudo (`forget_invites`).
@@ -64,13 +67,25 @@ pub const DEFAULT_GROUP_NAME: &str = "Grupo";
 /// Mensagens de grupos ainda desconhecidos guardadas a espera da info.
 const MAX_PENDING: usize = 300;
 /// O mesmo, por remetente: um desconhecido nao ocupa o lugar das mensagens dos outros.
-const MAX_PENDING_PER_SENDER: i64 = 5;
+const MAX_PENDING_PER_SENDER: usize = 5;
+/// Destas, as de quem nao e contacto nem membro dos meus grupos ativos.
+const MAX_PENDING_STRANGERS: usize = 100;
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// Quanto tempo esperam, e quanto se houver um convite desse grupo por responder.
+const PENDING_MS: i64 = 7 * DAY_MS;
+const PENDING_INVITED_MS: i64 = 30 * DAY_MS;
 /// Convites para grupos de quem nao esta nos contactos, por pessoa e no total.
 const MAX_INVITES_PER_SENDER: i64 = 3;
 const MAX_INVITES: i64 = 30;
+/// Dos convites para voltar (`KV_BACK`), os de desconhecidos.
+const MAX_BACK_STRANGERS: usize = 10;
 /// Prefixo da conversa de um grupo no historico.
 pub const GROUP_CONV_PREFIX: &str = "g:";
+/// `gpend:<grupo>:<aleatorio>` = `[PENDING_DATED][8 hora ms BE][64 quem enviou, hex][mensagem v1]`.
+/// Ate a 1.2.0 comecava em quem enviou, sem a hora (`date_pending`).
 const KV_PENDING: &str = "gpend:";
+const PENDING_DATED: u8 = 1;
+const PENDING_HEAD: usize = 1 + 8 + 64;
 /// `ginvite:<quem convidou>:<grupo>` = o JSON do grupo, a espera de Aceitar.
 const KV_INVITE: &str = "ginvite:";
 const KV_OUT: &str = "gout:";
@@ -236,7 +251,10 @@ impl StoredGroup {
     /// Esta info pode substituir a que tenho (`old`)?
     fn replaces(&self, gid: &str, old: &StoredGroup) -> bool {
         if self.v == old.v {
-            return ListMark::of(gid, self).digest < ListMark::of(gid, old).digest;
+            let (new, old_mark) = (ListMark::of(gid, self).digest, ListMark::of(gid, old).digest);
+            // A mesma lista e so o nome mudou: o resumo nao o cobre (as apps ate a 1.2.0 pediam a
+            // lista sem parar), por isso desempata-se aqui.
+            return new < old_mark || (new == old_mark && self.name < old.name);
         }
         self.v > old.v && self.v - old.v <= MAX_VERSION_JUMP
     }
@@ -289,6 +307,9 @@ pub struct GroupInvite {
     pub members: Vec<GroupMember>,
     /// Ja estou num grupo com este id: aceitar troca a lista de membros pela deste convite.
     pub replaces_current: bool,
+    /// Sai deste grupo: quem convida era administrador na lista que eu tinha? `None`: nao se sabe
+    /// (apaguei o grupo, ou nao sai dele).
+    pub from_was_admin: Option<bool>,
 }
 
 /// Para criar ou mudar um grupo: um membro e se e administrador.
@@ -430,7 +451,7 @@ fn fanout(
             continue;
         }
         if st::load_session(c, &cid)?.is_none() {
-            missing.push(pid.clone());
+            missing.push(crate::peer_ids::preferred(c, pid)?);
             continue;
         }
         put_envelope(client, c, &cid, &pending)?;
@@ -561,19 +582,118 @@ pub(crate) fn on_group_msg(
     }
 }
 
-fn keep_pending(c: &st::rusqlite::Connection, gid: &str, from: &str, inner: &[u8]) -> Result<ReceiveResult, QtError> {
-    let prefix = format!("{KV_PENDING}%");
-    let n: i64 = c.query_row("SELECT COUNT(*) FROM kv WHERE k LIKE ?1", [&prefix], |r| r.get(0))?;
-    let mine: i64 = c.query_row(
-        "SELECT COUNT(*) FROM kv WHERE k LIKE ?1 AND substr(v, 1, 64) = ?2",
-        st::rusqlite::params![prefix, from.as_bytes()],
-        |r| r.get(0),
-    )?;
-    if (n as usize) < MAX_PENDING && mine < MAX_PENDING_PER_SENDER {
-        let mut v = from.as_bytes().to_vec();
-        v.extend_from_slice(inner);
-        st::kv_set(c, &format!("{KV_PENDING}{gid}:{}", hex(&new_id()?)), &v)?;
+/// Uma mensagem guardada a espera da info do grupo (`KV_PENDING`), sem o conteudo.
+struct Pending {
+    at: i64,
+    from: String,
+}
+
+impl Pending {
+    fn read(v: &[u8]) -> Option<Pending> {
+        let head = v.get(..PENDING_HEAD).filter(|h| h[0] == PENDING_DATED)?;
+        let at = i64::from_be_bytes(head[1..9].try_into().ok()?);
+        Some(Pending { at, from: std::str::from_utf8(&head[9..]).ok()?.to_string() })
     }
+
+    fn write(at: i64, from: &str, inner: &[u8]) -> Vec<u8> {
+        [&[PENDING_DATED][..], &at.to_be_bytes(), from.as_bytes(), inner].concat()
+    }
+}
+
+/// As que estao guardadas: (chave, grupo, dados), da mais antiga para a mais recente.
+fn all_pending(c: &st::rusqlite::Connection) -> Result<Vec<(String, String, Pending)>, QtError> {
+    let mut stmt = c.prepare("SELECT k, substr(v, 1, ?2) FROM kv WHERE k LIKE ?1")?;
+    let rows = stmt.query_map(st::rusqlite::params![format!("{KV_PENDING}%"), PENDING_HEAD as i64], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+    })?;
+    let mut out = Vec::new();
+    for (k, v) in rows.collect::<Result<Vec<_>, _>>()? {
+        let gid = k[KV_PENDING.len()..].split(':').next().unwrap_or_default().to_string();
+        if let Some(p) = Pending::read(&v) {
+            out.push((k, gid, p));
+        }
+    }
+    out.sort_by_key(|(_, _, p)| p.at);
+    Ok(out)
+}
+
+/// Apaga as que ja passaram do prazo. Correr antes de tirar um convite: o prazo depende dele.
+fn drop_expired(c: &st::rusqlite::Connection, now: i64) -> Result<(), QtError> {
+    let mut invited = std::collections::HashSet::new();
+    for prefix in [KV_INVITE, KV_BACK] {
+        invited.extend(invites(c, prefix)?.into_iter().map(|(_, _, gid)| gid));
+    }
+    for (k, gid, p) in all_pending(c)? {
+        let keep = if invited.contains(&gid) { PENDING_INVITED_MS } else { PENDING_MS };
+        if now - p.at > keep {
+            st::kv_delete(c, &k)?;
+        }
+    }
+    Ok(())
+}
+
+/// Ao abrir a base: as guardadas ate a 1.2.0 nao tem data e contam a partir de agora. Depois saem
+/// as que passaram do prazo.
+pub(crate) fn date_pending(c: &st::rusqlite::Connection) -> Result<(), QtError> {
+    let tx = c.unchecked_transaction()?;
+    let now = now_ms();
+    let undated: Vec<(String, Vec<u8>)> = {
+        let mut stmt = tx.prepare("SELECT k, v FROM kv WHERE k LIKE ?1 AND substr(v, 1, 1) <> ?2")?;
+        let rows = stmt.query_map(st::rusqlite::params![format!("{KV_PENDING}%"), [PENDING_DATED]], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for (k, v) in undated {
+        match v.split_at_checked(64).and_then(|(from, inner)| Some((std::str::from_utf8(from).ok()?, inner))) {
+            Some((from, inner)) => st::kv_set(&tx, &k, &Pending::write(now, from, inner))?,
+            None => st::kv_delete(&tx, &k)?,
+        }
+    }
+    drop_expired(&tx, now)?;
+    Ok(tx.commit()?)
+}
+
+/// Contacto, ou membro de um grupo meu ativo.
+fn known_person(c: &st::rusqlite::Connection, cid: &str) -> Result<bool, QtError> {
+    Ok(crate::call::is_contact(c, cid)? || is_member_of_active(c, cid)?)
+}
+
+fn keep_pending(c: &st::rusqlite::Connection, gid: &str, from: &str, inner: &[u8]) -> Result<ReceiveResult, QtError> {
+    let now = now_ms();
+    drop_expired(c, now)?;
+    let all = all_pending(c)?;
+    let mut known = std::collections::HashMap::new();
+    let mut strangers = Vec::new();
+    let mut mine = 0;
+    for (k, _, p) in &all {
+        mine += (p.from == from) as usize;
+        let is_known = match known.get(&p.from) {
+            Some(x) => *x,
+            None => {
+                let x = known_person(c, &p.from)?;
+                known.insert(p.from.clone(), x);
+                x
+            }
+        };
+        if !is_known {
+            strangers.push(k);
+        }
+    }
+    if mine >= MAX_PENDING_PER_SENDER {
+        return Ok(no_change(from));
+    }
+    if !known_person(c, from)? {
+        if strangers.len() >= MAX_PENDING_STRANGERS || all.len() >= MAX_PENDING {
+            return Ok(no_change(from));
+        }
+    } else if all.len() >= MAX_PENDING {
+        // Cheio. Os desconhecidos podem estar a mais (de antes da 1.3.0, ou deixaram de ser
+        // contactos): sai o mais antigo deles.
+        match strangers.first().filter(|_| strangers.len() > MAX_PENDING_STRANGERS) {
+            Some(oldest) => st::kv_delete(c, oldest)?,
+            None => return Ok(no_change(from)),
+        }
+    }
+    st::kv_set(c, &format!("{KV_PENDING}{gid}:{}", hex(&new_id()?)), &Pending::write(now, from, inner))?;
     Ok(no_change(from))
 }
 
@@ -710,6 +830,7 @@ pub(crate) fn on_group_info(client: &QtClient, c: &st::rusqlite::Connection, fro
         return Ok(no_change(from));
     }
     let Ok(g) = serde_json::from_slice::<StoredGroup>(&body[16..]) else { return Ok(no_change(from)) };
+    drop_expired(c, now_ms())?;
     apply_info(client, c, from, &gid, g)
 }
 
@@ -786,6 +907,22 @@ fn join(client: &QtClient, c: &st::rusqlite::Connection, from: &str, gid: &str, 
 /// O grupo fica a espera de `group_accept` (ver `GroupInvite`). Sem mensagem na conversa: a app
 /// mostra-o com `group_invites`.
 fn hold_return(c: &st::rusqlite::Connection, from: &str, gid: &str, g: &StoredGroup) -> Result<ReceiveResult, QtError> {
+    let known = known_person(c, from)?;
+    if st::kv_get(c, &format!("{KV_BACK}{from}:{gid}"))?.is_none() {
+        // Os de desconhecidos tem os lugares deles; se estiverem a mais (de antes da 1.3.0), saem.
+        let mut strangers = Vec::new();
+        for (k, f, _) in invites(c, KV_BACK)? {
+            if !known_person(c, &f)? {
+                strangers.push(k);
+            }
+        }
+        if !known && strangers.len() >= MAX_BACK_STRANGERS {
+            return Ok(no_change(from));
+        }
+        for k in strangers.iter().skip(MAX_BACK_STRANGERS) {
+            st::kv_delete(c, k)?;
+        }
+    }
     if !may_hold(c, KV_BACK, from, gid, g)? {
         return Ok(no_change(from));
     }
@@ -856,6 +993,8 @@ fn forget_group_invites(c: &st::rusqlite::Connection, gid: &str) -> Result<(), Q
 
 /// A lista de contactos mudou: quem aceitei ja pode pôr-me nos grupos que estavam a espera.
 pub(crate) fn apply_invites(client: &QtClient, c: &st::rusqlite::Connection) -> Result<(), QtError> {
+    // Antes de os convites sairem: e por eles que as mensagens esperam mais tempo.
+    drop_expired(c, now_ms())?;
     for (k, from, gid) in invites(c, KV_INVITE)? {
         if !crate::call::is_contact(c, &from)? || is_blocked_in(c, &from)? {
             continue;
@@ -884,23 +1023,24 @@ pub(crate) fn forget_invites(c: &st::rusqlite::Connection, from: &str) -> Result
 fn replay_pending(c: &st::rusqlite::Connection, gid: &str, keep_strangers: bool) -> Result<(), QtError> {
     let prefix = format!("{KV_PENDING}{gid}:");
     let rows: Vec<(String, Vec<u8>)> = {
-        let mut stmt = c.prepare("SELECT k, v FROM kv WHERE k LIKE ?1 ORDER BY k")?;
+        let mut stmt = c.prepare("SELECT k, v FROM kv WHERE k LIKE ?1 ORDER BY substr(v, 1, 9), k")?;
         let r = stmt.query_map([format!("{prefix}%")], |r| Ok((r.get(0)?, r.get(1)?)))?;
         r.collect::<Result<Vec<_>, _>>()?
     };
     let group = load(c, gid)?;
     for (k, v) in rows {
-        let from = String::from_utf8_lossy(v.get(..64).unwrap_or_default()).to_string();
+        let Some(p) = Pending::read(&v) else {
+            st::kv_delete(c, &k)?;
+            continue;
+        };
+        let from = p.from;
         if keep_strangers && group.as_ref().is_some_and(|(g, active)| *active && !g.has(&from)) {
             continue;
         }
         st::kv_delete(c, &k)?;
-        if from.is_empty() {
-            continue;
-        }
         if let Some((g, true)) = &group {
             if g.has(&from) && !is_blocked_in(c, &from)? {
-                apply_member_msg(c, gid, &from, &v[64..])?;
+                apply_member_msg(c, gid, &from, &v[PENDING_HEAD..])?;
             }
         }
     }
@@ -1107,8 +1247,17 @@ impl QtClient {
                 continue;
             }
             let Some(g) = st::kv_get(&c, &k)?.and_then(|j| serde_json::from_slice::<StoredGroup>(&j).ok()) else { continue };
-            let replaces_current = load(&c, &group_id)?.is_some_and(|(_, active)| active);
-            out.push(GroupInvite { group_id, from_contact, name: g.name.clone(), members: to_members(&g, &me), replaces_current });
+            let current = load(&c, &group_id)?;
+            let replaces_current = current.as_ref().is_some_and(|(_, active)| *active);
+            let from_was_admin = current.filter(|(_, active)| !active).map(|(old, _)| old.is_admin(&from_contact));
+            out.push(GroupInvite {
+                group_id,
+                from_contact,
+                name: g.name.clone(),
+                members: to_members(&g, &me),
+                replaces_current,
+                from_was_admin,
+            });
         }
         Ok(out)
     }
@@ -1120,6 +1269,7 @@ impl QtClient {
         let json = st::kv_get(&c, &format!("{KV_BACK}{from_contact}:{group_id}"))?.ok_or_else(|| bad("group_id"))?;
         let g: StoredGroup = serde_json::from_slice(&json).map_err(|_| QtError::Storage)?;
         let tx = c.unchecked_transaction()?;
+        drop_expired(&tx, now_ms())?;
         join(self, &tx, &from_contact, &group_id, &g)?;
         tx.commit()?;
         Ok(to_info(&group_id, &g, true, &me))
@@ -1146,7 +1296,7 @@ impl QtClient {
         for m in &g.members {
             let Some(cid) = member_cid(&m.pid) else { continue };
             if cid != me && !is_blocked_in(&c, &cid)? && st::load_session(&c, &cid)?.is_none() {
-                out.push(m.pid.clone());
+                out.push(crate::peer_ids::preferred(&c, &m.pid)?);
             }
         }
         Ok(out)
@@ -1555,5 +1705,200 @@ mod tests {
         a.set(&gid, &all);
         route(a, &[b, c]);
         assert!(c.group(&gid).active && c.c.group_invites().unwrap().is_empty());
+    }
+
+    /// Uma mensagem de `from` (ou de uma identidade qualquer) para um grupo que ainda nao se conhece.
+    fn early(p: &Peer, gid: &str, from: &str, text: &str) {
+        let mut body = parse_gid(gid).unwrap();
+        body.extend_from_slice(&encode_text(&new_id().unwrap(), now_ms(), text));
+        on_group_msg(&p.c, &p.c.lock().unwrap(), from, None, &body).unwrap();
+    }
+
+    fn waiting(p: &Peer) -> Vec<String> {
+        all_pending(&p.c.lock().unwrap()).unwrap().into_iter().map(|(_, _, x)| x.from).collect()
+    }
+
+    fn stranger(n: usize) -> String {
+        format!("{:064x}", 0x5000 + n)
+    }
+
+    /// Muda a data das guardadas para ha `days` dias.
+    fn age(p: &Peer, days: i64) {
+        let c = p.c.lock().unwrap();
+        for (k, _, _) in all_pending(&c).unwrap() {
+            let v = st::kv_get(&c, &k).unwrap().unwrap();
+            let from = std::str::from_utf8(&v[9..PENDING_HEAD]).unwrap();
+            st::kv_set(&c, &k, &Pending::write(now_ms() - days * DAY_MS - 1, from, &v[PENDING_HEAD..])).unwrap();
+        }
+    }
+
+    #[test]
+    fn desconhecidos_so_ocupam_a_parte_deles() {
+        let p = friends(&["a", "b", "c"]);
+        let (a, b, c) = (&p[0], &p[1], &p[2]);
+        // A Carol nao e contacto do Bob, mas esta com ele num grupo.
+        let common = a.c.group_create("Casa".into(), vec![b.pid(), c.pid()]).unwrap().group_id;
+        route(a, &[b, c]);
+        b.c.call_contacts_sync(vec![a.cid()]).unwrap();
+        assert!(b.group(&common).active);
+        let gid = "cd".repeat(16);
+        for n in 0..MAX_PENDING {
+            early(b, &gid, &stranger(n), "x");
+        }
+        assert_eq!(waiting(b).len(), MAX_PENDING_STRANGERS);
+        for from in [a, c] {
+            for _ in 0..MAX_PENDING_PER_SENDER + 1 {
+                early(b, &gid, &from.cid(), "x");
+            }
+            assert_eq!(waiting(b).iter().filter(|f| **f == from.cid()).count(), MAX_PENDING_PER_SENDER);
+        }
+
+        // Base cheia de desconhecidos, de antes deste limite: um conhecido tira o lugar ao mais antigo.
+        let conn = b.c.lock().unwrap();
+        conn.execute("DELETE FROM kv WHERE k LIKE 'gpend:%'", []).unwrap();
+        for n in 0..MAX_PENDING {
+            st::kv_set(&conn, &format!("{KV_PENDING}{gid}:{n:032x}"), &Pending::write(now_ms() - 1000 + n as i64, &stranger(n), b"")).unwrap();
+        }
+        drop(conn);
+        early(b, &gid, &stranger(999), "x");
+        assert!(!waiting(b).contains(&stranger(999)));
+        early(b, &gid, &a.cid(), "x");
+        let now = waiting(b);
+        assert_eq!(now.len(), MAX_PENDING);
+        assert!(now.contains(&a.cid()) && !now.contains(&stranger(0)) && now.contains(&stranger(1)));
+    }
+
+    #[test]
+    fn as_guardadas_tem_prazo() {
+        let p = friends(&["a", "b"]);
+        let (a, b) = (&p[0], &p[1]);
+        let gid = a.c.group_create("Casa".into(), vec![b.pid()]).unwrap().group_id;
+        let g = a.stored(&gid);
+        let clean = || date_pending(&b.c.lock().unwrap()).unwrap();
+        early(b, &gid, &a.cid(), "recente");
+        age(b, 6);
+        clean();
+        assert_eq!(waiting(b).len(), 1);
+        age(b, 7);
+        clean();
+        assert!(waiting(b).is_empty(), "7 dias sem se saber do grupo");
+        // A info que chega tarde nao traz as que ja passaram do prazo.
+        early(b, &gid, &a.cid(), "velha");
+        age(b, 8);
+        let mut body = parse_gid(&gid).unwrap();
+        body.extend_from_slice(&serde_json::to_vec(&g).unwrap());
+        // Com um convite por responder (quem convida deixou de ser contacto): 30 dias.
+        b.c.call_contacts_sync(vec![]).unwrap();
+        on_group_info(&b.c, &b.c.lock().unwrap(), &a.cid(), &body).unwrap();
+        assert!(waiting(b).is_empty());
+        for text in ["um", "dois"] {
+            early(b, &gid, &a.cid(), text);
+        }
+        age(b, 29);
+        clean();
+        assert_eq!(waiting(b).len(), 2);
+        b.c.call_contacts_sync(vec![a.cid()]).unwrap();
+        assert_eq!(b.texts(&gid).len(), 2, "aceitar traz as que esperaram com o convite");
+        assert!(waiting(b).is_empty());
+        // O mesmo com um convite para voltar.
+        b.c.group_leave(gid.clone()).unwrap();
+        assert!(b.info(a, &gid, &StoredGroup { v: 5, ..g }));
+        early(b, &gid, &a.cid(), "volta");
+        age(b, 29);
+        clean();
+        b.c.group_accept(gid.clone(), a.cid()).unwrap();
+        assert_eq!(b.texts(&gid).len(), 3);
+    }
+
+    #[test]
+    fn as_guardadas_sem_data_contam_a_partir_de_agora() {
+        let p = friends(&["a", "b"]);
+        let (a, b) = (&p[0], &p[1]);
+        let gid = "cd".repeat(16);
+        let inner = encode_text(&[3; 16], now_ms(), "da 1.2.0");
+        let old = [a.cid().as_bytes(), &inner].concat();
+        let conn = b.c.lock().unwrap();
+        st::kv_set(&conn, &format!("{KV_PENDING}{gid}:01"), &old).unwrap();
+        st::kv_set(&conn, &format!("{KV_PENDING}{gid}:02"), b"curta").unwrap();
+        for _ in 0..2 {
+            date_pending(&conn).unwrap();
+            let all = all_pending(&conn).unwrap();
+            assert_eq!(all.len(), 1);
+            assert!(all[0].2.from == a.cid() && now_ms() - all[0].2.at < 60_000);
+        }
+        drop(conn);
+        assert!(b.info(a, &gid, &StoredGroup { v: 1, name: "Casa".into(), named_at: 0, members: members(&[(a, true), (b, false)]), origin: None }));
+        assert_eq!(b.texts(&gid), ["da 1.2.0"]);
+    }
+
+    #[test]
+    fn convites_para_voltar_de_desconhecidos_nao_tiram_lugar_aos_outros() {
+        let p = friends(&["a", "b"]);
+        let (a, b) = (&p[0], &p[1]);
+        let invite = |from: &str, n: usize| {
+            let g = StoredGroup { v: 1, name: "x".into(), named_at: 0, members: vec![], origin: None };
+            hold_return(&b.c.lock().unwrap(), from, &format!("{n:032x}"), &g).unwrap()
+        };
+        let count = |who: &str| invites(&b.c.lock().unwrap(), KV_BACK).unwrap().iter().filter(|(_, f, _)| f == who).count();
+        for n in 0..MAX_INVITES as usize {
+            invite(&stranger(n), n);
+        }
+        assert_eq!(invites(&b.c.lock().unwrap(), KV_BACK).unwrap().len(), MAX_BACK_STRANGERS);
+        invite(&a.cid(), 100);
+        assert_eq!(count(&a.cid()), 1);
+        // Base cheia deles, de antes deste limite.
+        let conn = b.c.lock().unwrap();
+        conn.execute("DELETE FROM kv WHERE k LIKE 'gback:%'", []).unwrap();
+        for n in 0..MAX_INVITES as usize {
+            st::kv_set(&conn, &format!("{KV_BACK}{}:{n:032x}", stranger(n)), b"{}").unwrap();
+        }
+        drop(conn);
+        invite(&a.cid(), 101);
+        assert_eq!(count(&a.cid()), 1);
+        assert_eq!(invites(&b.c.lock().unwrap(), KV_BACK).unwrap().len(), MAX_BACK_STRANGERS + 1);
+    }
+
+    #[test]
+    fn o_convite_diz_se_quem_convida_era_administrador() {
+        let p = friends(&["a", "b", "c"]);
+        let (a, b, c) = (&p[0], &p[1], &p[2]);
+        let gid = a.c.group_create("Casa".into(), vec![b.pid(), c.pid()]).unwrap().group_id;
+        route(a, &[b, c]);
+        let g = a.stored(&gid);
+        b.c.group_leave(gid.clone()).unwrap();
+        // A Carol nao mandava no grupo que o Bob conhecia; a Alice sim.
+        assert!(b.info(c, &gid, &StoredGroup { v: 7, members: members(&[(c, true), (b, false)]), ..g.clone() }));
+        assert!(b.info(a, &gid, &StoredGroup { v: 3, ..g }));
+        let was = |b: &Peer| -> std::collections::HashMap<String, Option<bool>> {
+            b.c.group_invites().unwrap().into_iter().map(|i| (i.from_contact, i.from_was_admin)).collect()
+        };
+        assert_eq!((was(b)[&c.cid()], was(b)[&a.cid()]), (Some(false), Some(true)));
+        // Sem a lista antiga nao se sabe.
+        b.c.group_delete(gid).unwrap();
+        assert!(was(b).values().all(|x| x.is_none()));
+    }
+
+    #[test]
+    fn dois_nomes_ao_mesmo_tempo_acabam_no_mesmo() {
+        let p = friends(&["a", "b", "c"]);
+        let (a, b, c) = (&p[0], &p[1], &p[2]);
+        let gid = a.c.group_create("Casa".into(), vec![b.pid(), c.pid()]).unwrap().group_id;
+        route(a, &[b, c]);
+        a.set(&gid, &[(a, true), (b, true), (c, false)]);
+        route(a, &[b, c]);
+        let g = a.stored(&gid);
+        let rename = |p: &Peer, name: &str| {
+            let members = g.members.iter().map(|m| GroupMemberInput { public_id: m.pid.clone(), admin: m.admin }).collect();
+            p.c.group_update(gid.clone(), name.into(), members).unwrap();
+        };
+        rename(a, "Praia");
+        rename(b, "Montanha");
+        assert_eq!(ListMark::of(&gid, &a.stored(&gid)), ListMark::of(&gid, &b.stored(&gid)), "o resumo e o das apps ate a 1.2.0");
+        // A Carol recebe primeiro o da Alice e depois o do Bob.
+        route(a, &[b, c]);
+        route(b, &[a, c]);
+        for x in [a, b, c] {
+            assert_eq!(x.group(&gid).name, "Montanha");
+        }
     }
 }

@@ -77,12 +77,20 @@ actor RelayLink {
     private var connecting: URLSessionWebSocketTask?
     /// Terminada de vez (`shutdown`): nao volta a ligar, os pedidos falham logo.
     private var shut = false
+    /// O ritmo das tentativas (1.3.0): cada resposta do relay poe-no a zero.
+    private let pace: RetryPace?
+    /// O relay respondeu que nao tem esta conta (`relayNotRegisteredReason`). Nao pode demorar.
+    private let onNotRegistered: @Sendable () -> Void
+    private static let notRegistered = relayNotRegisteredReason()
 
     private final class Conn: @unchecked Sendable {
         let ws: URLSessionWebSocketTask
         let noise: NoiseSession
         /// Respostas por chegar, pela ordem dos pedidos (so mexido dentro do actor).
         var pending: [RelayAnswer] = []
+        /// Ate quando se espera pelo mais antigo, e quem corta a ligacao se passar.
+        var clock = RelayClock()
+        var watch: Task<Void, Never>?
         var dead = false
         var reader: Task<Void, Never>?
         init(ws: URLSessionWebSocketTask, noise: NoiseSession) { self.ws = ws; self.noise = noise }
@@ -91,10 +99,12 @@ actor RelayLink {
     private static let maxRetries = 3
     private static let backoffMs: UInt64 = 300
     private static let handshakeSeconds: Double = 10
-    static let requestSeconds: Double = 15
 
-    init(qt: QtClient, url: String, pinnedRelayKeyHex: String?) {
+    init(qt: QtClient, url: String, pinnedRelayKeyHex: String?, pace: RetryPace? = nil,
+         onNotRegistered: @escaping @Sendable () -> Void = {}) {
         self.qt = qt
+        self.pace = pace
+        self.onNotRegistered = onNotRegistered
         self.url = url.trimmingCharacters(in: .whitespaces)
         self.pinnedRelayKeyHex = (pinnedRelayKeyHex ?? "").trimmingCharacters(in: .whitespaces).lowercased()
         let cfg = URLSessionConfiguration.ephemeral          // sem cache, sem cookies em disco
@@ -107,12 +117,14 @@ actor RelayLink {
     }
 
     /// Envia um pedido (ja construido com qt.relayRequest*) e devolve a resposta, com reconnect.
-    /// `timeout`: tempo maximo pela resposta (maior para `relayRequestWait`, que so responde
-    /// quando chega uma mensagem ou outro pedido).
-    func request(_ bytes: Data, timeout: Double = RelayLink.requestSeconds) async throws -> RelayResponse {
+    /// `timeout`: tempo do relay para responder (maior para `relayRequestWait`, que so responde
+    /// quando chega uma mensagem ou outro pedido), sem contar o que o pedido passar na fila atras
+    /// dos outros (`RelayClock`). Com o relay em baixo ha algum tempo (`pace`), uma so tentativa.
+    func request(_ bytes: Data, timeout: Double? = nil) async throws -> RelayResponse {
         var last: Error?
         let repeatable = Self.repeatable(bytes)
-        for attempt in 0...Self.maxRetries {
+        let retries = pace?.singleTry() == true ? 0 : Self.maxRetries
+        for attempt in 0...retries {
             if attempt > 0 {
                 let ms = min(Self.backoffMs << UInt64(attempt - 1), 8_000)
                 try await Task.sleep(nanoseconds: ms * 1_000_000)
@@ -120,9 +132,9 @@ actor RelayLink {
             if shut { throw RelayLinkError.closed }
             var sentOn: Conn?
             do {
-                let (c, answers) = try await enqueue([bytes])
+                let (c, answers) = try await enqueue([bytes], timeout)
                 sentOn = c
-                return try await Self.withTimeout(timeout) { try await answers[0].value() }
+                return try await answers[0].value()
             } catch is CancellationError {
                 // Quem pediu desistiu: a resposta, quando chegar, fica sem dono e a ligacao
                 // continua boa para os outros pedidos.
@@ -148,17 +160,17 @@ actor RelayLink {
     /// dos anexos, sem esperar uma volta inteira a rede por cada bloco. Sem repeticao
     /// automatica: se falhar, quem chama retoma (o relay diz onde ficou). Um pedido de outra
     /// parte da app que chegue entretanto vai logo a seguir a estes blocos (por isso os lotes
-    /// sao pequenos: 4 blocos de 40 KB).
+    /// sao pequenos: 1 a 4 blocos de 40 KB, conforme a rede; ver `BatchPace`).
     func requestMany(_ requests: [Data]) async throws -> [RelayResponse] {
         if requests.isEmpty { return [] }
         var sentOn: Conn?
         do {
-            let (c, answers) = try await enqueue(requests)
+            let (c, answers) = try await enqueue(requests, nil)
             sentOn = c
             var out: [RelayResponse] = []
             out.reserveCapacity(answers.count)
             for a in answers {
-                out.append(try await Self.withTimeout(Self.requestSeconds) { try await a.value() })
+                out.append(try await a.value())
             }
             return out
         } catch is CancellationError {
@@ -171,7 +183,7 @@ actor RelayLink {
 
     /// Cifra e envia os pedidos (ligando primeiro, se preciso) e devolve onde ficam as respostas.
     /// Ligar e escrever acontecem com `lock`: os pedidos saem inteiros e pela ordem da fila.
-    private func enqueue(_ requests: [Data]) async throws -> (Conn, [RelayAnswer]) {
+    private func enqueue(_ requests: [Data], _ timeout: Double?) async throws -> (Conn, [RelayAnswer]) {
         await lock.lock()
         do {
             let c: Conn
@@ -189,6 +201,9 @@ actor RelayLink {
             }
             let answers = requests.map { _ in RelayAnswer() }
             c.pending.append(contentsOf: answers)
+            let now = monotonicSeconds()
+            for r in requests { c.clock.sent(now, timeout: timeout ?? RelayClock.timeout(of: r), waits: RelayClock.isWait(r)) }
+            watch(c)
             do {
                 for r in requests {
                     try await c.ws.send(.data(try c.noise.encrypt(plaintext: r)))
@@ -236,6 +251,26 @@ actor RelayLink {
         c.pending.removeAll()
         for a in all { a.resolve(.failure(e)) }
         c.reader?.cancel()
+        c.watch?.cancel()
+    }
+
+    /// Corta a ligacao se o relay deixar passar o tempo do pedido mais antigo por responder. Chamar
+    /// sempre que a fila muda.
+    private func watch(_ c: Conn) {
+        c.watch?.cancel()
+        guard !c.dead, let left = c.clock.left(monotonicSeconds()) else { c.watch = nil; return }
+        c.watch = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(left, 0) * 1_000_000_000))
+            if Task.isCancelled { return }
+            await self?.checkTime(c)
+        }
+    }
+
+    private func checkTime(_ c: Conn) {
+        guard !c.dead, let left = c.clock.left(monotonicSeconds()) else { return }
+        if left > 0 { watch(c); return }
+        fail(c, RelayLinkError.timeout)
+        close(c)
     }
 
     /// Uma frame do relay (pela ordem de chegada): decifra aqui, pela ordem (os contadores do
@@ -247,8 +282,14 @@ actor RelayLink {
             return
         }
         let a = c.pending.removeFirst()
+        c.clock.answered(monotonicSeconds())
+        watch(c)
         do {
-            a.resolve(.success(try relayParseResponse(bytes: try c.noise.decrypt(ciphertext: frame))))
+            let r = try relayParseResponse(bytes: try c.noise.decrypt(ciphertext: frame))
+            pace?.reset()
+            // Antes de entregar: quem pediu ja encontra a conta marcada como por registar.
+            if case .error(let reason) = r, reason == Self.notRegistered { onNotRegistered() }
+            a.resolve(.success(r))
         } catch {
             a.resolve(.failure(error))
             close(c)
@@ -340,7 +381,7 @@ actor RelayLink {
         }
     }
 
-    private func roundtrip(_ c: Conn, _ bytes: Data, timeout: Double = RelayLink.requestSeconds) async throws -> RelayResponse {
+    private func roundtrip(_ c: Conn, _ bytes: Data, timeout: Double = RelayClock.requestSeconds) async throws -> RelayResponse {
         try await c.ws.send(.data(try c.noise.encrypt(plaintext: bytes)))
         let frame = try await Self.withTimeout(timeout, ws: c.ws) { try await Self.receiveData(c.ws) }
         return try relayParseResponse(bytes: try c.noise.decrypt(ciphertext: frame))
@@ -354,23 +395,7 @@ actor RelayLink {
         }
     }
 
-    /// Tempo maximo por uma resposta da fila (quem chama fecha a ligacao se acabar o tempo).
-    private static func withTimeout<T: Sendable>(
-        _ seconds: Double, _ op: @escaping @Sendable () async throws -> T
-    ) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await op() }
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                throw RelayLinkError.timeout
-            }
-            defer { group.cancelAll() }
-            guard let first = try await group.next() else { throw RelayLinkError.closed }
-            return first
-        }
-    }
-
-    /// Timeout que tambem fecha o socket (o receive() do URLSession nao reage a cancelamento).
+    /// Timeout ao ligar, que tambem fecha o socket (o receive() do URLSession nao reage a cancelamento).
     private static func withTimeout<T: Sendable>(
         _ seconds: Double, ws: URLSessionWebSocketTask, _ op: @escaping @Sendable () async throws -> T
     ) async throws -> T {

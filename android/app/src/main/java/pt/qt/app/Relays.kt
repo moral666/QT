@@ -2,7 +2,6 @@ package pt.qt.app
 
 import android.content.SharedPreferences
 import uniffi.qt_ffi.RelayCandidate
-import uniffi.qt_ffi.relayNextForNewAccount
 import uniffi.qt_ffi.relayOrderForNewAccount
 
 /** Um relay da federacao (nome, endereco e chave publica Noise fixada). */
@@ -59,10 +58,6 @@ object Relays {
     fun newAccountOrder(): List<String> =
         runCatching { relayOrderForNewAccount(all.map { RelayCandidate(it.name, it.url) }, PROBE_MS.toUInt()) }
             .getOrNull()?.takeIf { it.isNotEmpty() } ?: all.map { it.name }
-
-    /** CONTA NOVA: o primeiro de [order] ainda nao tentado (os tentados disseram "sem contas novas"). */
-    fun nextForNewAccount(order: List<String>, tried: Set<String>): RelayInfo? =
-        byName(runCatching { relayNextForNewAccount(order, tried.toList()) }.getOrNull())
 
     /** O nome que vai nas ofertas de chamada: so quando a conta nao esta no principal. */
     fun callName(prefs: SharedPreferences): String? {

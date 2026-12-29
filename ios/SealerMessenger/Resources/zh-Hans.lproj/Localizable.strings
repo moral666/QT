@@ -52,6 +52,7 @@
 "gcall_waiting" = "正在等待其他人加入…";
 "group_invite_from" = "发送者：%1$@";
 "group_invite_members" = "成员：%1$@";
+"group_invite_not_admin" = "在你退出时的成员列表中，%1$@ 不是此群组的管理员。";
 "group_invite_replaces" = "你已有这个群组。接受后，成员列表将替换为此邀请中的列表。";
 "group_invite_title" = "加入群组“%1$@”的邀请";
 "ios_bio_changed" = "面容 ID、触控 ID或iPhone密码已更改。请使用应用密码，并重新开启快速解锁。";
@@ -100,6 +101,8 @@
 "premium_unlocks" = "Premium可解锁：";
 "premium_until" = "有效期至%1$@";
 "premium_until_forever" = "已开通，无到期日";
+"proof_busy" = "目前有很多人在创建账户。你的账户可能需要几分钟才能就绪。";
+"proof_stopped" = "你的账户已保存，但还不能发送或接收消息。";
 "push_new" = "你有新消息";
 "recovery_auth" = "请验证身份后继续：凭这些单词即可访问你的账户。";
 "recovery_bad_backup" = "无法打开副本。";
@@ -120,6 +123,7 @@
 "recovery_new_confirm" = "当前的单词将失效。是否继续？";
 "recovery_not_found" = "没有与这些单词对应的副本（从未创建、已被删除，或已超过90天未打开应用）。";
 "recovery_on" = "恢复密钥已开启。联系人的加密副本会自动更新。";
+"recovery_open_90" = "请至少每 90 天打开一次应用。否则，账户和副本会从服务器上删除，这些单词也将失效。";
 "recovery_privacy" = "联系人会以加密副本的形式保存在服务器上，只有这些单词才能打开。服务器和Sealer团队都无法读取。";
 "recovery_restore" = "恢复账户";
 "recovery_restore_hint" = "请按顺序输入12个单词，用空格分隔。";
@@ -136,6 +140,7 @@
 "recovery_working" = "请稍候…";
 "recovery_write_down" = "请按顺序把这些单词写在纸上。";
 "recovery_written" = "我已写下";
+"register_pending" = "你的账户尚未就绪。应用会继续尝试。";
 "report" = "举报";
 "report_confirm" = "举报并屏蔽";
 "report_explain" = "你选择的消息将加密后只发送给Sealer团队，不包含你的ID。%1$@不会收到通知，并会被屏蔽。";

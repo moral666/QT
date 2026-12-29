@@ -52,6 +52,7 @@
 "gcall_waiting" = "À espera de quem entra…";
 "group_invite_from" = "Enviado por %1$@";
 "group_invite_members" = "Membros: %1$@";
+"group_invite_not_admin" = "%1$@ não era administrador deste grupo na lista que tinhas quando saíste.";
 "group_invite_replaces" = "Já tens este grupo. Se aceitares, a lista de membros passa a ser a deste convite.";
 "group_invite_title" = "Convite para o grupo \"%1$@\"";
 "ios_bio_changed" = "O Face ID, o Touch ID ou o código do iPhone mudaram. Usa o código da app e volta a ativar o desbloqueio rápido.";
@@ -100,6 +101,8 @@
 "premium_unlocks" = "O Premium desbloqueia:";
 "premium_until" = "Ativo até %1$@";
 "premium_until_forever" = "Ativo, sem data de fim";
+"proof_busy" = "Há muita gente a criar conta. A tua pode demorar uns minutos a ficar pronta.";
+"proof_stopped" = "A tua conta está guardada, mas ainda não está pronta para enviar nem receber.";
 "push_new" = "Tens mensagens novas";
 "recovery_auth" = "Confirma que és tu para continuar: as palavras dão acesso à tua conta.";
 "recovery_bad_backup" = "Não foi possível abrir a cópia.";
@@ -120,6 +123,7 @@
 "recovery_new_confirm" = "As palavras atuais deixam de servir. Continuar?";
 "recovery_not_found" = "Não há cópia para estas palavras (nunca foi criada, foi apagada ou passaram 90 dias sem abrir a app).";
 "recovery_on" = "A chave de recuperação está ativa. A cópia cifrada dos contactos é atualizada sozinha.";
+"recovery_open_90" = "Abre a app pelo menos uma vez em cada 90 dias. Sem isso, a conta e a cópia são apagadas do servidor e as palavras deixam de servir.";
 "recovery_privacy" = "Os contactos ficam numa cópia cifrada no servidor, que só abre com as palavras. Nem o servidor nem a equipa do Sealer a conseguem ler.";
 "recovery_restore" = "Recuperar conta";
 "recovery_restore_hint" = "Escreve as 12 palavras, por ordem, separadas por espaços.";
@@ -136,6 +140,7 @@
 "recovery_working" = "Um momento…";
 "recovery_write_down" = "Escreve estas palavras em papel, por esta ordem.";
 "recovery_written" = "Já as escrevi";
+"register_pending" = "A tua conta ainda não está pronta. A app continua a tentar.";
 "report" = "Denunciar";
 "report_confirm" = "Denunciar e bloquear";
 "report_explain" = "As mensagens que escolheres seguem cifradas só para a equipa do Sealer, sem o teu ID. %1$@ não é avisado e fica bloqueado.";

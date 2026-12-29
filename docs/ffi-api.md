@@ -1,6 +1,6 @@
 # Referência da API FFI (`qt_ffi`, UniFFI)
 
-Índice da API que as apps Android e iPhone usam (1.2.0). O crate `qt_ffi` expõe só `bytes`,
+Índice da API que as apps Android e iPhone usam (1.3.0). O crate `qt_ffi` expõe só `bytes`,
 `string`, records, enums e erros; nenhuma estrutura interna do Rust passa para as apps. Em Kotlin
 e Swift os nomes ficam em camelCase (`create_identity` → `createIdentity`). As chamadas são
 síncronas e *thread-safe*: as apps correm-nas fora da thread da interface.
@@ -29,8 +29,9 @@ só para testes; nunca nas builds das apps). As apps compilam com `pq,calls,vide
 
 Funções livres: `relayParseResponse(bytes)`, `peerBundleFromRelayBytes(bytes)`,
 `relayIdOfPublicId(publicId)`, `relayRecipientDeletedReason()`, `relayElsewhereName(reason)`,
-`relayRateLimitedReason()` (pedidos a mais por minuto) e
-`relayNoNewAccountsReason()` (federação: conta noutro relay, relay sem contas novas).
+`relayRateLimitedReason()` (pedidos a mais por minuto),
+`relayNoNewAccountsReason()` (federação: conta noutro relay, relay sem contas novas) e, desde a
+1.3.0, `relayNotRegisteredReason()` (o relay não tem esta conta).
 
 ## `relay_choice.rs`: relay de uma conta nova (desde a 0.9.69, §25.2)
 
@@ -38,6 +39,23 @@ Funções livres: `relayParseResponse(bytes)`, `peerBundleFromRelayBytes(bytes)`
 |---|---|
 | `relayOrderForNewAccount(relays, timeoutMs)` | Mede só a ligação TCP a cada relay da lista (sem TLS nem pedidos) e devolve os nomes do mais rápido para o mais lento; os que não respondem ficam no fim. Bloqueia até `timeoutMs` (no máximo 10 s). |
 | `relayNextForNewAccount(order, tried)` | O primeiro dessa ordem que ainda não respondeu "sem contas novas". |
+
+## `registration.rs`: registo da conta e prova maior (desde a 1.3.0, §11 e §11.1)
+
+| Função ou método | O que faz |
+|---|---|
+| `registrationState()` | `Done`, `New` (conta criada ou recuperada aqui, por registar) ou `Missing` (o relay respondeu que não a tem). Fica guardado na base cifrada. |
+| `registrationConfirmed()` / `registrationMissing()` | O relay deu o `Ack`; o relay respondeu `relayNotRegisteredReason()` (`true` se só agora se ficou a saber). |
+| `relayBiggerProofBits(reason)` | Os bits pedidos, se a resposta for "prova de trabalho maior". |
+| `relayNextToRegister(order, asked)` | O relay a seguir: primeiro os que ainda não responderam, com a prova normal; depois o que pediu menos bits. |
+| `biggerProof(bits, job)` | Faz a prova maior com todos os núcleos menos um e guarda-a. Bloqueia: correr fora da thread principal. `ProofJob.cancel()` para-a (`false`), e a seguinte continua de onde ia. |
+
+## `pace.rs`: esperas e lotes (desde a 1.3.0)
+
+`RetryPace`: `failed()` diz quantos milissegundos esperar depois de uma falha (de 3 s até 1 minuto, com
+acaso), `reset()` volta ao princípio, `failing()` e `singleTry()` dizem se está a falhar e se só vale a
+pena uma tentativa. `BatchPace`: `blocks()` é o número de blocos do lote seguinte (1 a 4) e
+`done(blocks, elapsedMs)` diz quanto demorou o anterior.
 
 ## `history.rs`: histórico, fila de saída e contactos (§12, §13)
 
@@ -68,6 +86,7 @@ Também `attachmentsPendingUpload` / `PendingDownload`, `attachmentBlobId`,
 `groupCreate`, `groups()`, `group`, `groupUpdate` (só administradores), `groupLeave`,
 `groupDelete`, `groupMembersNeedingSession` (abrir sessões antes de enviar), `groupSendText`,
 `groupAttachmentUploaded`, `groupReact`, `groupMessagesPage` e `groupIdOfConversation`.
+`GroupInvite.fromWasAdmin` (1.3.0) diz se quem convida era administrador na lista que eu tinha.
 
 ## `call.rs` e `call_audio.rs`: chamadas a dois (§18)
 
@@ -78,6 +97,7 @@ Também `attachmentsPendingUpload` / `PendingDownload`, `attachmentBlobId`,
 | `callCurrent()` / `callIsVideo` / `callVideoSupported` / `callVideoContacts()` | Estado da chamada e a quem se pode fazer videochamada. |
 | `callVideoSetCamera(on)` / `callVideoRespond(resposta)` | Ligar ou desligar a câmara e responder ao pedido de vídeo do outro lado. |
 | `callContactsSync(contactIds)` | A lista de contactos da app (decide a ligação direta entre contactos mútuos) e o anúncio "tenho vídeo". |
+| `contactIdsSync(publicIds)` | Os Public IDs que a pessoa guardou (1.3.0): para um contacto só vale esse. Chamar ao abrir e quando a lista muda. |
 | `callSetRelay` / `callRelay()` | Federação: o relay da conta e o relay das chamadas desta chamada. |
 | `callJoinPacket` / `callJoinOk` / `callSeal` / `callOpen` | Sala no relay das chamadas e cifra dos pacotes de áudio (todos do mesmo tamanho). |
 

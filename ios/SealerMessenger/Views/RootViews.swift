@@ -268,7 +268,8 @@ struct AppRoot: View {
                        onAdd: { showAddContact = true },
                        onDeleteConversation: model.deleteConversation, onDeleteContact: model.deleteContact,
                        onDeleteGroup: model.deleteGroup,
-                       onAcceptGroupInvite: model.acceptGroupInvite, onDeclineGroupInvite: model.declineGroupInvite)
+                       onAcceptGroupInvite: model.acceptGroupInvite, onDeclineGroupInvite: model.declineGroupInvite,
+                       onCancelProof: model.cancelProof, onRetryProof: model.retryProof)
         }
     }
 }

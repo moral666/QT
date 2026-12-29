@@ -52,6 +52,7 @@
 "gcall_waiting" = "Waiting for others to join…";
 "group_invite_from" = "Sent by %1$@";
 "group_invite_members" = "Members: %1$@";
+"group_invite_not_admin" = "%1$@ was not an admin of this group in the list you had when you left.";
 "group_invite_replaces" = "You already have this group. If you accept, its member list is replaced by the one in this invitation.";
 "group_invite_title" = "Invitation to the group \"%1$@\"";
 "ios_bio_changed" = "Face ID, Touch ID or the iPhone passcode changed. Use the app code and turn quick unlock on again.";
@@ -100,6 +101,8 @@
 "premium_unlocks" = "Premium unlocks:";
 "premium_until" = "Active until %1$@";
 "premium_until_forever" = "Active, no end date";
+"proof_busy" = "Many people are creating accounts. Yours may take a few minutes to be ready.";
+"proof_stopped" = "Your account is saved, but it is not ready to send or receive yet.";
 "push_new" = "You have new messages";
 "recovery_auth" = "Confirm it's you to continue: the words give access to your account.";
 "recovery_bad_backup" = "Could not open the copy.";
@@ -120,6 +123,7 @@
 "recovery_new_confirm" = "The current words will stop working. Continue?";
 "recovery_not_found" = "There is no copy for these words (it was never created, it was deleted, or the app was not opened for 90 days).";
 "recovery_on" = "The recovery key is on. The encrypted copy of your contacts updates by itself.";
+"recovery_open_90" = "Open the app at least once every 90 days. Otherwise, the account and the copy are deleted from the server and the words stop working.";
 "recovery_privacy" = "Your contacts are kept in an encrypted copy on the server that only opens with the words. Neither the server nor the Sealer team can read it.";
 "recovery_restore" = "Recover account";
 "recovery_restore_hint" = "Type the 12 words, in order, separated by spaces.";
@@ -136,6 +140,7 @@
 "recovery_working" = "One moment…";
 "recovery_write_down" = "Write these words on paper, in this order.";
 "recovery_written" = "I wrote them down";
+"register_pending" = "Your account is not ready yet. The app keeps trying.";
 "report" = "Report";
 "report_confirm" = "Report and block";
 "report_explain" = "The messages you choose are sent encrypted only to the Sealer team, without your ID. %1$@ is not notified and is blocked.";

@@ -36,7 +36,7 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
     para criar conta. As apps novas juntam uma prova leve, que o relay verifica primeiro; as que
     não a mandam (até à 1.1.x) têm uma quota própria mais pequena, por isso, com muita gente a criar
     conta ao mesmo tempo, podem ter de tentar mais vezes. Desde 29/12/2026 há mais 10 contas novas por minuto
-    para quem fizer uma prova maior, mas nenhuma app a pede ainda. Um atacante com muitas máquinas continua a conseguir criar contas.
+    para quem fizer uma prova maior, o que as apps fazem desde a 1.3.0. Um atacante com muitas máquinas continua a conseguir criar contas.
     Desde 19/10/2026 há limites de ligações (100 por IP no HAProxy, 2 000 por autenticar e 8 por
     conta no relay), mas criar contas custa pouco, por isso os limites por conta contornam-se
     com contas novas. Desde 22/10/2026 só contas registadas (com bundle) escrevem no relay, e só
@@ -170,6 +170,11 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
     responda. Os grupos criados até à 1.1.x não ficam ligados a quem os criou. Quem saiu de um grupo
     e volta a ser adicionado tem de aceitar o convite, que aparece no topo das conversas desde a 1.2.0
     (as apps até à 1.1.x não o mostram). Recusar não avisa quem convidou.
+    De um membro que não está nos contactos, a app só conhece o Public ID que vem na lista do grupo e
+    fica com o primeiro que o relay confirmar. Desde a 1.3.0, para um contacto vale sempre o ID que a
+    pessoa guardou; quem quiser essa certeza com um membro adiciona-o como contacto, com o ID dado por ele.
+    As mensagens de um grupo que o telemóvel ainda não conhece esperam 7 dias, ou 30 com o convite por
+    responder.
 38. **App iPhone (desde a 0.9.13; a 0.9.15 foi testada com a Android 0.9.16 a 20/10/2026, sem erros):**
     as mesmas funcionalidades da Android. Diferenças: com a app fechada não envia os recibos de entregue (só ao abrir); com o
     bloqueio da app ativo, uma chamada cancelada, de um bloqueado ou de quem não é contacto toca até

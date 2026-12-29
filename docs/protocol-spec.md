@@ -479,6 +479,10 @@ Um pedido ↔ uma resposta, sequenciais.
    desde a 1.1.0, também depois de mudar de relay (`relay_moved`).
    O bundle expira ao fim de 90 dias; as apps voltam a publicá-lo sempre que abrem
    (arranque, desbloqueio ou ID novo), por isso só expira para quem não abre a app há 90 dias.
+   Desde a 1.3.0, a app guarda que a conta falta registar e só o esquece com o `Ack`: até lá volta a
+   publicar sozinha. Se um pedido voltar com `NOT_REGISTERED`, pede primeiro o próprio bundle
+   (`FetchPreKeyBundle`) e só o publica se o relay continuar sem ele; se a conta estiver noutro relay,
+   não a publica por cima.
 3. `FetchPreKeyBundle{user_id}`: só contas registadas. A resposta
    `PreKeyBundle{bundle_bytes, one_time_pre_key?}` leva uma one-time prekey do dono (já
    apagada do relay), se ainda houver (no máximo 20 por hora de cada conta; acima disso vai o
@@ -602,13 +606,14 @@ tentativa). Falta medir num telemóvel:
 
 A `pow_light` de 24 bits junta 1 a 2 s. O relay gasta o mesmo a verificar qualquer uma: uma tentativa.
 
-**Como a app deve usar isto** (ainda nenhuma versão o faz):
+**Como a app usa isto** (Android e iPhone, desde a 1.3.0; `ffi/src/registration.rs`):
 
-* Mandar `pow_max` só no ecrã de criar conta. Pôr 14 e não 12, para o relay poder vir a pedir mais sem uma
+* Mandar `pow_max` só enquanto a conta falta registar (criar ou recuperar); a renovação vai sem ele. Pôr 14 e não 12, para o relay poder vir a pedir mais sem uma
   versão nova da app, e confirmar o valor com medidas num telemóvel lento. Se o relay responder
   `NO_NEW_ACCOUNTS`, passar ao seguinte da lista, como hoje.
 * Com mais do que um relay na lista, perguntar primeiro a todos com a prova normal. Só quando nenhum
-  tiver lugar é que vale a pena fazer a prova maior, no que pedir menos bits.
+  tiver lugar é que vale a pena fazer a prova maior, no que pedir menos bits
+  (`relay_next_to_register`).
 * Fazer a prova em segundo plano, com todos os núcleos menos um, e dizer à pessoa que há muita gente a
   criar conta e que pode demorar. Deixar cancelar.
 * Guardar o `nonce` e a `pow_light` assim que existirem e, se a ligação cair, repetir o pedido com eles.
@@ -829,7 +834,8 @@ quanto falta. Mudar os membros não tem prazo.
 
 **Versões.** Uma info que suba mais de 1000 versões de uma vez é recusada, e um grupo que ainda não
 conheço não pode começar acima da 10 000. Se dois administradores mudarem o grupo ao mesmo tempo,
-ficam duas listas com a mesma versão: vale a de menor resumo, igual em todos os telemóveis.
+ficam duas listas com a mesma versão: vale a de menor resumo, igual em todos os telemóveis. Se só o
+nome for diferente, o resumo é o mesmo, e desde a 1.3.0 o nome também se escolhe da mesma maneira em todos.
 
 **Quem criou o grupo.** Num grupo novo, o `group_id` é
 `SHA-256("QT-GROUP-ID-v2" ‖ chave de identidade de quem criou ‖ nonce)[..16]`, e a info leva essa
@@ -847,11 +853,13 @@ a marca, e ignoram o pedido.
 
 **Voltar a um grupo de onde saí.** Quem saiu só volta se aceitar: o convite fica em `group_invites`
 até `group_accept` ou `group_decline`. O mesmo se o grupo que tenho com um id não for o de quem o
-criou (`replaces_current`). Quem foi removido por um administrador, e não saiu, volta como antes.
+criou (`replaces_current`). Desde a 1.3.0, o convite diz também se quem convida era administrador na
+lista que eu tinha (`from_was_admin`; vazio se não se souber). Quem foi removido por um administrador, e não saiu, volta como antes.
 
 **Mensagens** (tipo 6) só são aceites de membros. Uma que chegue antes da info (envelopes
 de pessoas diferentes não chegam por ordem) fica guardada até a info chegar (no máximo 300, e 5 por
-remetente).
+remetente). Desde a 1.3.0, as de quem não é contacto nem membro de um grupo meu ativo ocupam no máximo
+100 desses lugares, e cada uma espera 7 dias, ou 30 se houver um convite desse grupo por responder.
 Vão texto, reações e, desde a app 0.9.0, anexos (fotos, GIFs, voz e ficheiros); outros tipos
 aparecem como "atualiza a app". Se dois membros usarem o mesmo id de mensagem, ficam as duas: a que
 chega depois é guardada com um id derivado de quem a escreveu

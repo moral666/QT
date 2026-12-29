@@ -357,6 +357,7 @@
     <string name="recovery_check_wrong">That is not it. Look at the words again.</string>
     <string name="recovery_see_again">See the words again</string>
     <string name="recovery_on">The recovery key is on. The encrypted copy of your contacts updates by itself.</string>
+    <string name="recovery_open_90">Open the app at least once every 90 days. Otherwise, the account and the copy are deleted from the server and the words stop working.</string>
     <string name="recovery_show">See the words</string>
     <string name="recovery_new">Generate new words</string>
     <string name="recovery_new_confirm">The current words will stop working. Continue?</string>
@@ -445,6 +446,10 @@
     <string name="group_invite_from">Sent by %1$s</string>
     <string name="group_invite_members">Members: %1$s</string>
     <string name="group_invite_replaces">You already have this group. If you accept, its member list is replaced by the one in this invitation.</string>
+    <string name="group_invite_not_admin">%1$s was not an admin of this group in the list you had when you left.</string>
     <string name="gcall_not_contact">Not in your contacts</string>
     <string name="photo_community_note">Because you have a badge, your photo also appears in the Community, where people who are not your contacts can see it.</string>
+    <string name="register_pending">Your account is not ready yet. The app keeps trying.</string>
+    <string name="proof_busy">Many people are creating accounts. Yours may take a few minutes to be ready.</string>
+    <string name="proof_stopped">Your account is saved, but it is not ready to send or receive yet.</string>
 </resources>

@@ -357,6 +357,7 @@
     <string name="recovery_check_wrong">Ce n\'est pas celui-là. Regarde à nouveau les mots.</string>
     <string name="recovery_see_again">Revoir les mots</string>
     <string name="recovery_on">La clé de récupération est active. La copie chiffrée des contacts se met à jour toute seule.</string>
+    <string name="recovery_open_90">Ouvrez l\'app au moins une fois tous les 90 jours. Sinon, le compte et la copie sont supprimés du serveur et les mots ne servent plus.</string>
     <string name="recovery_show">Voir les mots</string>
     <string name="recovery_new">Générer de nouveaux mots</string>
     <string name="recovery_new_confirm">Les mots actuels ne fonctionneront plus. Continuer ?</string>
@@ -445,6 +446,10 @@
     <string name="group_invite_from">Envoyée par %1$s</string>
     <string name="group_invite_members">Membres : %1$s</string>
     <string name="group_invite_replaces">Tu as déjà ce groupe. Si tu acceptes, la liste des membres est remplacée par celle de cette invitation.</string>
+    <string name="group_invite_not_admin">%1$s n\'était pas administrateur de ce groupe dans la liste que vous aviez en partant.</string>
     <string name="gcall_not_contact">Pas dans tes contacts</string>
     <string name="photo_community_note">Comme tu as un badge, ta photo apparaît aussi dans la Communauté, où des personnes hors de tes contacts la voient.</string>
+    <string name="register_pending">Votre compte n\'est pas encore prêt. L\'app continue d\'essayer.</string>
+    <string name="proof_busy">Beaucoup de personnes créent un compte. Le vôtre peut mettre quelques minutes à être prêt.</string>
+    <string name="proof_stopped">Votre compte est enregistré, mais il n\'est pas encore prêt à envoyer ni à recevoir.</string>
 </resources>

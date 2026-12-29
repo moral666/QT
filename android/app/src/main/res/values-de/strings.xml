@@ -357,6 +357,7 @@
     <string name="recovery_check_wrong">Das ist es nicht. Sieh dir die Wörter noch einmal an.</string>
     <string name="recovery_see_again">Wörter noch einmal ansehen</string>
     <string name="recovery_on">Der Wiederherstellungsschlüssel ist aktiv. Die verschlüsselte Kopie der Kontakte aktualisiert sich selbst.</string>
+    <string name="recovery_open_90">Öffne die App mindestens einmal alle 90 Tage. Sonst werden das Konto und die Kopie vom Server gelöscht und die Wörter funktionieren nicht mehr.</string>
     <string name="recovery_show">Wörter ansehen</string>
     <string name="recovery_new">Neue Wörter erzeugen</string>
     <string name="recovery_new_confirm">Die aktuellen Wörter funktionieren dann nicht mehr. Fortfahren?</string>
@@ -445,6 +446,10 @@
     <string name="group_invite_from">Gesendet von %1$s</string>
     <string name="group_invite_members">Mitglieder: %1$s</string>
     <string name="group_invite_replaces">Du hast diese Gruppe bereits. Wenn du annimmst, wird die Mitgliederliste durch die aus dieser Einladung ersetzt.</string>
+    <string name="group_invite_not_admin">%1$s war in der Liste, die du beim Verlassen hattest, kein Admin dieser Gruppe.</string>
     <string name="gcall_not_contact">Nicht in deinen Kontakten</string>
     <string name="photo_community_note">Weil du ein Abzeichen hast, erscheint dein Foto auch in der Community. Dort sehen es auch Personen, die nicht deine Kontakte sind.</string>
+    <string name="register_pending">Dein Konto ist noch nicht bereit. Die App versucht es weiter.</string>
+    <string name="proof_busy">Gerade erstellen viele Leute ein Konto. Bei deinem kann es ein paar Minuten dauern.</string>
+    <string name="proof_stopped">Dein Konto ist gespeichert, kann aber noch nichts senden oder empfangen.</string>
 </resources>

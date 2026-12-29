@@ -15,12 +15,15 @@ struct HomeScreen: View {
     let onDeleteGroup: (String) -> Void
     let onAcceptGroupInvite: (GroupInvite) -> Void
     let onDeclineGroupInvite: (GroupInvite) -> Void
+    let onCancelProof: () -> Void
+    let onRetryProof: () -> Void
     @State private var deleteTarget: DeleteTarget?
     @Environment(\.chat) private var c
 
     var body: some View {
         VStack(spacing: 0) {
             HomeHeader(ui: ui, onSettings: onSettings, onMyId: onMyId)
+            RegistrationNotice(ui: ui, onCancel: onCancelProof, onRetry: onRetryProof)
             let withHistory = Set(ui.conversations.map(\.contactId))
             let idle = ui.contacts.filter { !withHistory.contains($0.contactId) }
             let idleGroups = ui.groups.filter { !withHistory.contains($0.conversationId) }
@@ -100,6 +103,32 @@ struct HomeScreen: View {
     @ViewBuilder
     private func groupMenu(_ g: GroupInfo) -> some View {
         Button(s("t_apagar", g.name), systemImage: "trash", role: .destructive) { deleteTarget = .group(id: g.groupId, name: g.name) }
+    }
+}
+
+/// A conta ainda nao esta no servidor (1.3.0). Com muita gente a criar conta: o aviso, com Cancelar ou
+/// Tentar de novo. Senao, passados 20 s, uma linha discreta. Quem ja tem a conta nunca ve isto.
+struct RegistrationNotice: View {
+    let ui: UiState
+    let onCancel: () -> Void
+    let onRetry: () -> Void
+    @Environment(\.chat) private var c
+
+    var body: some View {
+        if ui.bigProof != .idle {
+            let working = ui.bigProof == .working
+            HStack(spacing: 12) {
+                Text(s(working ? "proof_busy" : "proof_stopped")).font(.sBodySmall).foregroundStyle(c.onSurfaceVariant)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button(s(working ? "t_cancelar" : "t_tentar_de_novo"), action: working ? onCancel : onRetry)
+                    .font(.sLabelLarge).foregroundStyle(c.primary)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 8)
+        } else if ui.registering {
+            Text(s("register_pending")).font(.sBodySmall).foregroundStyle(c.onSurfaceVariant)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16).padding(.vertical, 6)
+        }
     }
 }
 

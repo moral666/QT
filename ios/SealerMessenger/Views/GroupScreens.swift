@@ -314,6 +314,9 @@ struct GroupInviteCard: View {
             Text(s("group_invite_from", ui.memberName(invite.fromContact))).font(.sBodyMedium)
             Text(s("group_invite_members", invite.members.map { ui.memberName($0.contactId) }.joined(separator: ", ")))
                 .font(.sBodySmall).foregroundStyle(c.onSurfaceVariant)
+            if invite.fromWasAdmin == false {
+                Text(s("group_invite_not_admin", ui.memberName(invite.fromContact))).font(.sBodySmall).foregroundStyle(c.error)
+            }
             if invite.replacesCurrent {
                 Text(s("group_invite_replaces")).font(.sBodySmall).foregroundStyle(c.error)
             }

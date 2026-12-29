@@ -52,6 +52,7 @@
 "gcall_waiting" = "Esperando a que entren los demás…";
 "group_invite_from" = "Enviada por %1$@";
 "group_invite_members" = "Miembros: %1$@";
+"group_invite_not_admin" = "%1$@ no era administrador de este grupo en la lista que tenías al salir.";
 "group_invite_replaces" = "Ya tienes este grupo. Si aceptas, la lista de miembros se cambia por la de esta invitación.";
 "group_invite_title" = "Invitación al grupo «%1$@»";
 "ios_bio_changed" = "Face ID, Touch ID o el código del iPhone han cambiado. Usa el código de la app y vuelve a activar el desbloqueo rápido.";
@@ -100,6 +101,8 @@
 "premium_unlocks" = "Premium desbloquea:";
 "premium_until" = "Activo hasta el %1$@";
 "premium_until_forever" = "Activo, sin fecha de fin";
+"proof_busy" = "Hay mucha gente creando cuentas. La tuya puede tardar unos minutos en estar lista.";
+"proof_stopped" = "Tu cuenta está guardada, pero aún no está lista para enviar ni recibir.";
 "push_new" = "Tienes mensajes nuevos";
 "recovery_auth" = "Confirma que eres tú para continuar: las palabras dan acceso a tu cuenta.";
 "recovery_bad_backup" = "No se pudo abrir la copia.";
@@ -120,6 +123,7 @@
 "recovery_new_confirm" = "Las palabras actuales dejarán de servir. ¿Continuar?";
 "recovery_not_found" = "No hay copia para estas palabras (nunca se creó, se borró o pasaron 90 días sin abrir la app).";
 "recovery_on" = "La clave de recuperación está activa. La copia cifrada de los contactos se actualiza sola.";
+"recovery_open_90" = "Abre la app al menos una vez cada 90 días. Si no, la cuenta y la copia se borran del servidor y las palabras dejan de servir.";
 "recovery_privacy" = "Tus contactos quedan en una copia cifrada en el servidor que solo se abre con las palabras. Ni el servidor ni el equipo de Sealer pueden leerla.";
 "recovery_restore" = "Recuperar cuenta";
 "recovery_restore_hint" = "Escribe las 12 palabras, en orden, separadas por espacios.";
@@ -136,6 +140,7 @@
 "recovery_working" = "Un momento…";
 "recovery_write_down" = "Escribe estas palabras en papel, en este orden.";
 "recovery_written" = "Ya las escribí";
+"register_pending" = "Tu cuenta aún no está lista. La app sigue intentándolo.";
 "report" = "Denunciar";
 "report_confirm" = "Denunciar y bloquear";
 "report_explain" = "Los mensajes que elijas se envían cifrados solo al equipo de Sealer, sin tu ID. %1$@ no recibe aviso y queda bloqueado.";

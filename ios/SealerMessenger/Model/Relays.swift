@@ -64,11 +64,6 @@ enum Relays {
         return order.isEmpty ? all.map(\.name) : order
     }
 
-    /// CONTA NOVA: o primeiro de `order` ainda nao tentado (os tentados disseram "sem contas novas").
-    static func nextForNewAccount(_ order: [String], _ tried: Set<String>) -> RelayInfo? {
-        byName(relayNextForNewAccount(order: order, tried: Array(tried)))
-    }
-
     /// O nome que vai nas ofertas de chamada: so quando a conta nao esta no principal.
     static func callName(_ prefs: UserDefaults) -> String? {
         let h = home(prefs)

@@ -355,6 +355,7 @@
     <string name="recovery_check_wrong">هذه ليست الكلمة الصحيحة. يُرجى مراجعة الكلمات مجددًا.</string>
     <string name="recovery_see_again">عرض الكلمات مجددًا</string>
     <string name="recovery_on">مفتاح الاسترداد مفعّل. تُحدَّث النسخة المشفّرة من جهات الاتصال تلقائيًا.</string>
+    <string name="recovery_open_90">افتح التطبيق مرة واحدة على الأقل كل 90 يومًا. وإلا فسيُحذف الحساب والنسخة من الخادم ولن تعود الكلمات صالحة.</string>
     <string name="recovery_show">عرض الكلمات</string>
     <string name="recovery_new">إنشاء كلمات جديدة</string>
     <string name="recovery_new_confirm">ستتوقف الكلمات الحالية عن العمل. هل نتابع؟</string>
@@ -443,6 +444,10 @@
     <string name="group_invite_from">أرسلها %1$s</string>
     <string name="group_invite_members">الأعضاء: %1$s</string>
     <string name="group_invite_replaces">لديك هذه المجموعة بالفعل. عند القبول، تُستبدل قائمة الأعضاء بقائمة هذه الدعوة.</string>
+    <string name="group_invite_not_admin">لم يكن %1$s مشرفًا على هذه المجموعة في القائمة التي كانت لديك عند مغادرتك.</string>
     <string name="gcall_not_contact">ليس في جهات اتصالك</string>
     <string name="photo_community_note">لأن لديك شارة، تظهر صورتك أيضًا في المجتمع، حيث يراها من ليسوا في جهات اتصالك.</string>
+    <string name="register_pending">حسابك ليس جاهزًا بعد. يواصل التطبيق المحاولة.</string>
+    <string name="proof_busy">يُنشئ الكثير من الأشخاص حسابات الآن. قد يستغرق تجهيز حسابك بضع دقائق.</string>
+    <string name="proof_stopped">حسابك محفوظ، لكنه ليس جاهزًا بعد للإرسال أو الاستلام.</string>
 </resources>

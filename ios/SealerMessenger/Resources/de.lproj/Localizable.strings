@@ -52,6 +52,7 @@
 "gcall_waiting" = "Warten, bis andere beitreten…";
 "group_invite_from" = "Gesendet von %1$@";
 "group_invite_members" = "Mitglieder: %1$@";
+"group_invite_not_admin" = "%1$@ war in der Liste, die du beim Verlassen hattest, kein Admin dieser Gruppe.";
 "group_invite_replaces" = "Du hast diese Gruppe bereits. Wenn du annimmst, wird die Mitgliederliste durch die aus dieser Einladung ersetzt.";
 "group_invite_title" = "Einladung zur Gruppe „%1$@“";
 "ios_bio_changed" = "Face ID, Touch ID oder der iPhone-Code haben sich geändert. Nutze den App-Code und aktiviere die Schnellentsperrung erneut.";
@@ -100,6 +101,8 @@
 "premium_unlocks" = "Premium schaltet frei:";
 "premium_until" = "Aktiv bis %1$@";
 "premium_until_forever" = "Aktiv, ohne Enddatum";
+"proof_busy" = "Gerade erstellen viele Leute ein Konto. Bei deinem kann es ein paar Minuten dauern.";
+"proof_stopped" = "Dein Konto ist gespeichert, kann aber noch nichts senden oder empfangen.";
 "push_new" = "Du hast neue Nachrichten";
 "recovery_auth" = "Bestätige, dass du es bist: Die Wörter geben Zugriff auf dein Konto.";
 "recovery_bad_backup" = "Die Kopie konnte nicht geöffnet werden.";
@@ -120,6 +123,7 @@
 "recovery_new_confirm" = "Die aktuellen Wörter funktionieren dann nicht mehr. Fortfahren?";
 "recovery_not_found" = "Für diese Wörter gibt es keine Kopie (nie erstellt, gelöscht oder die App wurde 90 Tage nicht geöffnet).";
 "recovery_on" = "Der Wiederherstellungsschlüssel ist aktiv. Die verschlüsselte Kopie der Kontakte aktualisiert sich selbst.";
+"recovery_open_90" = "Öffne die App mindestens einmal alle 90 Tage. Sonst werden das Konto und die Kopie vom Server gelöscht und die Wörter funktionieren nicht mehr.";
 "recovery_privacy" = "Deine Kontakte liegen in einer verschlüsselten Kopie auf dem Server, die sich nur mit den Wörtern öffnen lässt. Weder der Server noch das Sealer-Team können sie lesen.";
 "recovery_restore" = "Konto wiederherstellen";
 "recovery_restore_hint" = "Gib die 12 Wörter in der richtigen Reihenfolge ein, getrennt durch Leerzeichen.";
@@ -136,6 +140,7 @@
 "recovery_working" = "Einen Moment…";
 "recovery_write_down" = "Schreib diese Wörter in dieser Reihenfolge auf Papier.";
 "recovery_written" = "Ich habe sie notiert";
+"register_pending" = "Dein Konto ist noch nicht bereit. Die App versucht es weiter.";
 "report" = "Melden";
 "report_confirm" = "Melden und blockieren";
 "report_explain" = "Die ausgewählten Nachrichten gehen verschlüsselt nur an das Sealer-Team, ohne deine ID. %1$@ wird nicht benachrichtigt und wird blockiert.";

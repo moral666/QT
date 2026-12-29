@@ -762,6 +762,7 @@ fun AppRoot(
             onDeleteConversation = vm::deleteConversation, onDeleteContact = vm::deleteContact,
             onDeleteGroup = vm::deleteGroup,
             onAcceptGroupInvite = vm::acceptGroupInvite, onDeclineGroupInvite = vm::declineGroupInvite,
+            onCancelProof = vm::cancelProof, onRetryProof = vm::retryProof,
         )
     } } } }
     // Por cima do bloqueio do telemovel: nenhum dialogo (so a chamada).
@@ -1082,6 +1083,25 @@ fun SealerTopBar(
 
 // ===================================================================== conversas
 
+/**
+ * A conta ainda nao esta no servidor (1.3.0). Com muita gente a criar conta: o aviso, com Cancelar
+ * ou Tentar de novo. Senao, passados 20 s, uma linha discreta. Quem ja tem a conta nunca ve isto.
+ */
+@Composable
+private fun RegistrationNotice(ui: UiState, onCancel: () -> Unit, onRetry: () -> Unit) {
+    val small = MaterialTheme.typography.bodySmall
+    val soft = MaterialTheme.colorScheme.onSurfaceVariant
+    if (ui.bigProof == BigProof.NONE) {
+        if (ui.registering) Text(s(R.string.register_pending), Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = small, color = soft)
+        return
+    }
+    val working = ui.bigProof == BigProof.WORKING
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(s(if (working) R.string.proof_busy else R.string.proof_stopped), Modifier.weight(1f), style = small, color = soft)
+        TextButton(onClick = if (working) onCancel else onRetry) { Text(s(if (working) R.string.t_cancelar else R.string.t_tentar_de_novo)) }
+    }
+}
+
 @Composable
 fun HomeScreen(
     ui: UiState,
@@ -1094,6 +1114,8 @@ fun HomeScreen(
     onDeleteGroup: (String) -> Unit = {},
     onAcceptGroupInvite: (uniffi.qt_ffi.GroupInvite) -> Unit = {},
     onDeclineGroupInvite: (uniffi.qt_ffi.GroupInvite) -> Unit = {},
+    onCancelProof: () -> Unit = {},
+    onRetryProof: () -> Unit = {},
 ) {
     /** Grupo escolhido com toque longo (para apagar). */
     var groupActions by remember { mutableStateOf<uniffi.qt_ffi.GroupInfo?>(null) }
@@ -1113,6 +1135,7 @@ fun HomeScreen(
         },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
+            RegistrationNotice(ui, onCancelProof, onRetryProof)
             val withHistory = ui.conversations.map { it.contactId }.toSet()
             val idle = ui.contacts.filter { it.contactId !in withHistory }
             val idleGroups = ui.groups.filter { it.conversationId !in withHistory }
