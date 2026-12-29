@@ -28,8 +28,10 @@ permissions:
 jobs:
   ios:
     name: Compilar (sem assinar)
-    runs-on: macos-15
-    timeout-minutes: 60
+    # Um Mac Intel: os Apple Silicon do GitHub estao com falta de lugar e a corrida era cancelada antes
+    # de comecar. A app sai igual, sempre para o iPhone (arm64). Demora mais, dai os 90 minutos.
+    runs-on: macos-15-intel
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
