@@ -1516,8 +1516,12 @@ impl Federacao {
                 crate::stats::inc(&crate::stats::STATS.fed_in);
                 Resposta::Feito
             }
-            Ok(Entrada::NaFila { avisada, .. }) => {
+            Ok(Entrada::NaFila { id, avisada }) => {
                 crate::stats::inc(&crate::stats::STATS.fed_in);
+                // Tempo de entrega, como numa mensagem local: so com a app do destinatario aberta.
+                if crate::waiters::is_online(&to) {
+                    crate::latency::queued(id);
+                }
                 crate::waiters::wake(&to);
                 if (!silent || wake.is_some()) && !avisada {
                     crate::push::after_enqueue(&self.store, &to, wake).await;

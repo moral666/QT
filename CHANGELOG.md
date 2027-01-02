@@ -6,6 +6,12 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 2 de janeiro de 2027: tempo de entrega também entre relays (sem mudanças nas apps)
+
+- **Relays:** o tempo de entrega passa a contar também as mensagens que vêm do outro relay. Até aqui só contavam as de
+  duas contas no mesmo relay, e o número ficava parado. As mensagens já chegavam bem.
+- **Testes:** uma mensagem entre dois relays, com a app de quem a recebe aberta, conta no relay que a entrega.
+
 ### 2 de janeiro de 2027: site e política de privacidade em dia com a 1.4.0 (só site e documentação)
 
 - **Política de privacidade:** diz o que o servidor guarda junto ao ID (o último dia em que a app abriu e, nos primeiros
