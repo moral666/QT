@@ -167,8 +167,9 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
     relay malicioso podia guardá-la. Quem tiver o `blob_id` consegue ler (cifrado) e apagar o
     ficheiro. Um anexo não descarregado em 24 horas perde-se. Ainda sem miniatura antes da
     descarga, sem vídeos, e a app iPhone só recebe GIFs do teclado colando-os.
-    O tamanho e as dimensões da imagem vão dentro da mensagem cifrada; a localização da foto
-    é removida ao recomprimir (as originais PNG/WebP/GIF vão como estão).
+    O tamanho e as dimensões da imagem vão dentro da mensagem cifrada. A localização da foto
+    é removida ao recomprimir. As que vão sem recomprimir (PNG, WebP e GIF) levam só os blocos precisos
+    para se verem: saem os textos, as datas, o EXIF, o XMP e a origem da imagem.
 37. **Grupos (desde a 0.8.0).** Texto, reações e, desde a 0.9.0, fotos, GIFs, voz e ficheiros. Sem
     recibos de entregue e vista. Os anexos de grupo ficam no relay (cifrados) até 24 horas, mesmo
     depois de todos os descarregarem: quem recebe não os apaga, porque os outros membros ainda
@@ -199,7 +200,8 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
     relay não sabe o que é, mas vê que, ao abrir a app, sai um envelope para cada contacto
     (como uma rajada de mensagens pequenas). Mostra-se só "online": não há "visto por último".
 40. **Ficheiros (desde a 0.9.0).** PDF, documentos e outros ficheiros até 25 MB vão tal como
-    estão (sem compressão nem limpeza de metadados, ao contrário das fotos). O nome e o tipo
+    estão (sem compressão nem limpeza de metadados, ao contrário das fotos): uma foto enviada assim
+    leva a data e o local, se a câmara os guardou. A app avisa antes de enviar. O nome e o tipo
     vão dentro da mensagem cifrada. A app nunca mostra um ficheiro: abre-o noutra app, que o
     lê da memória do SEALER (sem cópia decifrada em disco, até 10 minutos ou até a app
     bloquear), ou guarda-o onde o utilizador escolher. Em ambos os casos, a partir daí, a
@@ -221,7 +223,8 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
     lê a denúncia, mas não consegue confirmar o conteúdo. O ID denunciado é confirmado com o bundle
     dele, por isso não se consegue denunciar quem já não tem conta no relay. Os anexos não seguem. Banir recusa
     aquele ID, mas sem número de telefone a pessoa pode criar um ID novo (com a prova de
-    trabalho).
+    trabalho). A denúncia é cifrada com X25519 para a chave da equipa: não é pós-quântica, e o mesmo vale para a foto
+    e a medalha enviadas para a Comunidade.
 44. **Chave de recuperação (desde a 0.9.19).** Quem tiver as 12 palavras recupera a conta noutro
     telemóvel e passa a receber as mensagens dela (uma conta só funciona num telemóvel de cada
     vez). As palavras têm 128 bits e passam por Argon2id (64 MiB), por isso adivinhá-las não é
@@ -243,3 +246,25 @@ Ordenadas por impacto. O detalhe do modelo de adversário está em
     outras. É raro. Com o bloqueio da app ativo não se pode adicionar pessoas a meio da chamada (era
     preciso mostrar a lista de contactos). Um sinal para alguém da lista que não está nos contactos só sai depois de o ID
     ser confirmado com o relay.
+49. **O que o bundle mostra.** Quem tem o Public ID de uma conta pode pedir o bundle dela ao relay. Vê o
+    dia em que a chave da semana foi criada e o número dela, ou seja, que a app foi aberta nesse dia e há
+    mais ou menos quantas semanas a conta existe. A hora e quantas one-time prekeys já saíram não se veem
+    desde a 1.4.0.
+50. **Pedidos por responder (desde a 1.4.0).** Cabem 200 conversas abertas por pessoas que não são
+    contactos e a quem ainda não se respondeu. Com esse espaço cheio, quem escrever pela primeira vez não
+    aparece, e a pessoa não é avisada, até aceitar, responder, bloquear ou apagar algum pedido. Os contactos e os
+    membros dos grupos não contam.
+51. **O teclado é outra app.** O que se escreve passa por ele antes de chegar ao Sealer. No Android, desde a
+    1.4.0, a app pede-lhe que não aprenda com esse texto, mas não o pode obrigar. No iPhone, um teclado de
+    terceiros com acesso total pode enviar para fora o que se escreve; o teclado da Apple é o mais seguro.
+52. **Cabeçalhos do ratchet visíveis para o relay (até à 1.3.0).** Antes da 1.4.0, os cabeçalhos do Double
+    Ratchet eram visíveis para o relay, embora a ligação até ele já fosse cifrada. Um operador, ou alguém com
+    acesso ao relay, podia associar mensagens da mesma conversa através da chave pública DH e dos contadores,
+    sem conseguir decifrar o conteúdo. Desde a 1.4.0, o envelope inteiro, com esses cabeçalhos, é selado para o
+    destinatário. Só se aplica quando os dois lados têm uma versão compatível; entre membros de um grupo que
+    não são contactos, pode começar só com uma sessão nova. O selo usa X25519 e a chave de identidade do
+    destinatário: não é pós-quântico nem protege se essa chave privada for obtida mais tarde. Quem tiver
+    guardado os envelopes e a obtiver pode abrir o selo e recuperar a identidade do remetente, os cabeçalhos e
+    o texto cifrado do Double Ratchet. O conteúdo continua protegido pelas chaves do Double Ratchet. O relay
+    continua a conhecer o destinatário, o IP da ligação, o tamanho do envelope e o momento da transmissão, por
+    isso continua possível alguma análise estatística e correlação temporal do tráfego.

@@ -22,7 +22,7 @@ struct UiState {
     var publicId = ""
     var relayUrl = Config.relayURL
     var relayKeyHex = Config.relayPin
-    /// Estado da ligacao: nunca mostrado na app (decisao do Nuno), so no registo.
+    /// Estado da ligacao: nunca mostrado na app, so no registo.
     var status = ""
     /// A conta ainda nao esta no relay, ha mais de 20 s: linha discreta no ecra principal (1.3.0).
     var registering = false
@@ -2246,7 +2246,7 @@ final class AppModel: ObservableObject {
     func sendVoice(to conv: String, file: URL, durationMs: Int64) {
         tryNow()
         guard let client = qt else { try? FileManager.default.removeItem(at: file); return }
-        // Gratis desde a 0.9.73 (decisao do Nuno): as contas sem premium enviam texto e mensagens de
+        // Gratis desde a 0.9.73: as contas sem premium enviam texto e mensagens de
         // voz ate 10 s; fotos, GIFs e ficheiros sao pagos.
         Task {
             defer { try? FileManager.default.removeItem(at: file) }
@@ -3641,7 +3641,7 @@ final class AppModel: ObservableObject {
         // A app fora do ecra: a camara so abre quando voltar (`resumeCameraAfterBackground`).
         guard videoSender == nil, !cameraHeld, let a = callAudio else { return }
         let vs = VideoSender(audio: a)
-        // Nunca um aviso no ecra sobre a camara (decisao do Nuno, 0.9.67): so o registo.
+        // Nunca um aviso no ecra sobre a camara (0.9.67): so o registo.
         vs.onError = { log("SealerVideo", "camara: falhou") }
         videoSender = vs
         selfVideoSession = vs.session

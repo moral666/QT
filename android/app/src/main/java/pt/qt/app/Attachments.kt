@@ -66,75 +66,177 @@ import kotlin.math.roundToInt
 // ======================================================================= preparar
 
 /**
- * Tira os metadados de um PNG ou WebP sem voltar a gravar a imagem (fica igual, com a
- * transparencia e a animacao). PNG: sem os blocos de texto, EXIF e data (tEXt, zTXt, iTXt,
- * eXIf, tIME). WebP: sem os blocos EXIF e XMP. `null` se o ficheiro estiver mal formado.
- * Igual a `MetaStrip` do iPhone.
+ * Tira os metadados de um PNG, WebP ou GIF sem voltar a gravar a imagem (fica igual, com a transparencia
+ * e a animacao). So passam os blocos precisos para a mostrar.
  */
 object MetaStrip {
-    private val PNG_DROP = setOf("tEXt", "zTXt", "iTXt", "eXIf", "tIME")
-    private val WEBP_DROP = setOf("EXIF", "XMP ")
+    // So passa o que e preciso para mostrar a imagem. Tudo o resto sai, conhecido ou nao: textos, datas,
+    // EXIF, XMP, a origem e as edicoes (C2PA) e o perfil de cor, que pode trazer o modelo e o numero de
+    // serie do ecra onde a imagem foi feita.
+    private val PNG_KEEP = setOf(
+        "IHDR", "PLTE", "IDAT", "IEND", "tRNS", "gAMA", "cHRM", "sRGB", "cICP", "mDCV", "cLLI", "acTL", "fcTL", "fdAT",
+    )
+    private val WEBP_KEEP = setOf("VP8 ", "VP8L", "VP8X", "ALPH", "ANIM", "ANMF")
+    private val FRAME_KEEP = setOf("VP8 ", "VP8L", "ALPH")
 
+    /** As marcas do VP8X que ficam: animada (0x02) e com transparencia (0x10). */
+    private const val VP8X_KEEP = 0x12
+
+    /** A mesma imagem sem os metadados, ou `null` se estiver estragada. */
     fun strip(b: ByteArray, mime: String): ByteArray? = try {
         when (mime) {
             "image/png" -> png(b)
             "image/webp" -> webp(b)
+            "image/gif" -> gif(b)
             else -> b
         }
     } catch (e: IndexOutOfBoundsException) {
         null
     }
 
+    /**
+     * Imagem parada com perfil de cor: sem ele as cores mudavam. Volta a gravar-se, e o perfil passa a
+     * ser um dos do Android, igual em todos os telemoveis. Nas animadas o perfil sai.
+     */
+    fun needsReencode(b: ByteArray, mime: String): Boolean = try {
+        val types = when (mime) {
+            "image/png" -> pngTypes(b)
+            "image/webp" -> riffTypes(b, 12, b.size)
+            else -> emptyList()
+        }
+        ("iCCP" in types && "acTL" !in types) || ("ICCP" in types && "ANIM" !in types)
+    } catch (e: IndexOutOfBoundsException) {
+        false
+    }
+
+    private fun u8(b: ByteArray, i: Int) = b[i].toInt() and 0xFF
+
     private fun be32(b: ByteArray, i: Int) =
-        ((b[i].toLong() and 0xFF) shl 24) or ((b[i + 1].toLong() and 0xFF) shl 16) or
-            ((b[i + 2].toLong() and 0xFF) shl 8) or (b[i + 3].toLong() and 0xFF)
+        (u8(b, i).toLong() shl 24) or (u8(b, i + 1).toLong() shl 16) or (u8(b, i + 2).toLong() shl 8) or u8(b, i + 3).toLong()
 
     private fun le32(b: ByteArray, i: Int) =
-        (b[i].toLong() and 0xFF) or ((b[i + 1].toLong() and 0xFF) shl 8) or
-            ((b[i + 2].toLong() and 0xFF) shl 16) or ((b[i + 3].toLong() and 0xFF) shl 24)
+        u8(b, i).toLong() or (u8(b, i + 1).toLong() shl 8) or (u8(b, i + 2).toLong() shl 16) or (u8(b, i + 3).toLong() shl 24)
+
+    private fun type(b: ByteArray, i: Int) = String(b, i, 4, Charsets.ISO_8859_1)
+
+    /** Chama `each` com o tipo, o inicio e o fim de cada bloco ate ao IEND. `false`: nao chega la. */
+    private inline fun pngChunks(b: ByteArray, each: (String, Int, Int) -> Unit): Boolean {
+        var i = 8
+        while (i + 12 <= b.size) {
+            val end = i + 12L + be32(b, i)
+            if (end > b.size) return false
+            val type = type(b, i + 4)
+            each(type, i, end.toInt())
+            if (type == "IEND") return true
+            i = end.toInt()
+        }
+        return false
+    }
+
+    private fun pngTypes(b: ByteArray): List<String> = buildList { pngChunks(b) { type, _, _ -> add(type) } }
 
     private fun png(b: ByteArray): ByteArray? {
         if (b.size < 8) return null
         val out = java.io.ByteArrayOutputStream(b.size)
         out.write(b, 0, 8)
-        var i = 8
-        while (i + 12 <= b.size) {
-            val len = be32(b, i)
-            val total = 12L + len
-            if (len < 0 || i + total > b.size) return null
-            val type = String(b, i + 4, 4, Charsets.ISO_8859_1)
-            if (type !in PNG_DROP) out.write(b, i, total.toInt())
-            i += total.toInt()
-            if (type == "IEND") return out.toByteArray()
-        }
-        return null
+        val whole = pngChunks(b) { type, from, to -> if (type in PNG_KEEP) out.write(b, from, to - from) }
+        return if (whole) out.toByteArray() else null
     }
+
+    /** O mesmo para os blocos de um RIFF, entre `from` e `to`. O ultimo pode vir sem o byte de acerto. */
+    private inline fun riffChunks(b: ByteArray, from: Int, to: Int, each: (String, Int, Int) -> Unit): Boolean {
+        var i = from
+        while (i + 8 <= to) {
+            val len = le32(b, i + 4)
+            if (i + 8 + len > to) return false
+            val end = minOf(to.toLong(), i + 8 + len + (len and 1L)).toInt()
+            each(type(b, i), i, end)
+            i = end
+        }
+        return true
+    }
+
+    private fun riffTypes(b: ByteArray, from: Int, to: Int): List<String> = buildList { riffChunks(b, from, to) { type, _, _ -> add(type) } }
+
+    private fun riffChunk(type: String, data: ByteArray): ByteArray =
+        type.toByteArray(Charsets.ISO_8859_1) + le32Bytes(data.size) + data + ByteArray(data.size and 1)
+
+    private fun le32Bytes(n: Int) = byteArrayOf(n.toByte(), (n shr 8).toByte(), (n shr 16).toByte(), (n shr 24).toByte())
 
     private fun webp(b: ByteArray): ByteArray? {
         if (b.size < 12) return null
         val body = java.io.ByteArrayOutputStream(b.size)
-        var i = 12
-        while (i + 8 <= b.size) {
-            val type = String(b, i, 4, Charsets.ISO_8859_1)
-            val len = le32(b, i + 4)
-            val total = 8L + len + (len and 1L)
-            if (i + 8 + len > b.size) return null
-            val end = minOf(b.size.toLong(), i + total).toInt()
-            if (type !in WEBP_DROP) {
-                val chunk = b.copyOfRange(i, end)
-                // VP8X: tira as marcas "tem EXIF" (0x08) e "tem XMP" (0x04).
-                if (type == "VP8X" && chunk.size > 8) chunk[8] = (chunk[8].toInt() and 0x08.inv() and 0x04.inv()).toByte()
-                body.write(chunk)
+        var frames = true
+        val whole = riffChunks(b, 12, b.size) { type, from, to ->
+            when {
+                type !in WEBP_KEEP -> {}
+                type == "VP8X" && to - from > 8 -> {
+                    val chunk = b.copyOfRange(from, to)
+                    chunk[8] = (chunk[8].toInt() and VP8X_KEEP).toByte()
+                    body.write(chunk)
+                }
+                // Cada imagem de uma animacao tem 16 bytes de posicao e tempo, e blocos la dentro.
+                type == "ANMF" && to - from >= 24 -> {
+                    val frame = java.io.ByteArrayOutputStream(to - from)
+                    frame.write(b, from + 8, 16)
+                    val end = from + 8 + le32(b, from + 4).toInt()
+                    if (!riffChunks(b, from + 24, end) { t, f, e -> if (t in FRAME_KEEP) frame.write(b, f, e - f) }) frames = false
+                    body.write(riffChunk(type, frame.toByteArray()))
+                }
+                else -> body.write(b, from, to - from)
             }
+        }
+        if (!whole || !frames) return null
+        val payload = body.toByteArray()
+        return "RIFF".toByteArray(Charsets.ISO_8859_1) + le32Bytes(payload.size + 4) + "WEBP".toByteArray(Charsets.ISO_8859_1) + payload
+    }
+
+    /**
+     * GIF: ficam as imagens, os tempos e o numero de repeticoes. Saem os comentarios, o XMP e tudo o que os
+     * programas la poem. Muitos GIFs da Internet acabam a meio: com pelo menos uma imagem inteira, servem.
+     */
+    private fun gif(b: ByteArray): ByteArray? {
+        if (b.size < 13 || String(b, 0, 4, Charsets.ISO_8859_1) != "GIF8") return null
+        val out = java.io.ByteArrayOutputStream(b.size)
+        fun table(flags: Int) = if (flags and 0x80 != 0) 3 * (2 shl (flags and 7)) else 0
+        /** O fim dos sub-blocos que comecam em `i`, ou -1 se o ficheiro acabar antes. */
+        fun blocksEnd(i: Int): Int {
+            var p = i
+            while (p < b.size) {
+                val n = u8(b, p)
+                p += n + 1
+                if (n == 0) return p
+            }
+            return -1
+        }
+        var i = 13 + table(u8(b, 10))
+        if (i > b.size) return null
+        out.write(b, 0, i)
+        var images = 0
+        while (i < b.size) {
+            val image = u8(b, i) == 0x2C
+            val keep: Boolean
+            val end: Int
+            if (image) {
+                if (i + 11 > b.size) break
+                keep = true
+                end = blocksEnd(i + 11 + table(u8(b, i + 9)))
+            } else if (u8(b, i) == 0x21 && i + 3 < b.size) {
+                val label = u8(b, i + 1)
+                val loop = label == 0xFF && u8(b, i + 2) == 11 && i + 14 < b.size &&
+                    String(b, i + 3, 11, Charsets.ISO_8859_1).let { it == "NETSCAPE2.0" || it == "ANIMEXTS1.0" }
+                keep = label == 0xF9 || loop
+                end = blocksEnd(i + 2)
+            } else {
+                break   // O fim (0x3B), ou lixo: o que vier a seguir nao faz parte da imagem.
+            }
+            if (end < 0) break
+            if (keep) out.write(b, i, end - i)
+            if (image) images++
             i = end
         }
-        val payload = body.toByteArray()
-        val size = payload.size + 4
-        val out = java.io.ByteArrayOutputStream(payload.size + 12)
-        out.write("RIFF".toByteArray(Charsets.ISO_8859_1))
-        out.write(byteArrayOf(size.toByte(), (size shr 8).toByte(), (size shr 16).toByte(), (size shr 24).toByte()))
-        out.write("WEBP".toByteArray(Charsets.ISO_8859_1))
-        out.write(payload)
+        if (images == 0) return null
+        out.write(0x3B)
         return out.toByteArray()
     }
 }
@@ -146,11 +248,12 @@ data class PreparedImage(val file: File, val mime: String, val width: Int, val h
 
 /**
  * Prepara uma imagem para enviar, tudo no telemovel:
- *  - GIF: vai como esta (para continuar animado);
+ *  - GIF: continua animado, sem os comentarios nem o que os programas la escrevem ([MetaStrip]);
  *  - fotos: reduzidas para 1600 px no lado maior e JPEG 80 (~300 KB), ou, com
  *    "qualidade original", ate 4096 px e JPEG 92;
  *  - PNG/WebP do teclado (autocolantes) ou em qualidade original: a mesma imagem, sem os
- *    metadados ([MetaStrip], desde a 0.9.23; antes iam tal como estavam).
+ *    metadados ([MetaStrip], desde a 0.9.23; antes iam tal como estavam). Com um perfil de cor, volta
+ *    a ser gravada em PNG.
  * Voltar a gravar a foto apaga os metadados (incluindo a localizacao GPS).
  */
 object ImagePrep {
@@ -165,11 +268,19 @@ object ImagePrep {
         try {
             if (asIs) {
                 copyLimited(ctx, uri, out)
-                // Data, aparelho e as vezes a localizacao: fora (a imagem fica igual, bit a bit).
-                if (mime != "image/gif") {
-                    val clean = MetaStrip.strip(out.readBytes(), mime) ?: throw IOException("imagem invalida")
-                    out.writeBytes(clean)
+                val bytes = out.readBytes()
+                if (MetaStrip.needsReencode(bytes, mime)) {
+                    val bmp = decodeScaled(ctx, uri, ORIGINAL_SIDE, keepAlpha = true)
+                    try {
+                        out.outputStream().use { s -> bmp.compress(Bitmap.CompressFormat.PNG, 100, s) }
+                        if (out.length() > MAX_BYTES) throw ImageTooBigException()
+                        return PreparedImage(out, "image/png", bmp.width, bmp.height)
+                    } finally {
+                        bmp.recycle()
+                    }
                 }
+                // Data, aparelho e as vezes a localizacao: fora (a imagem fica igual, bit a bit).
+                out.writeBytes(MetaStrip.strip(bytes, mime) ?: throw IOException("imagem invalida"))
                 val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(out.path, o)
                 return PreparedImage(out, mime, max(o.outWidth, 1), max(o.outHeight, 1))
@@ -262,7 +373,7 @@ object ImagePrep {
         }
     }
 
-    private fun decodeScaled(ctx: Context, uri: Uri, maxSide: Int): Bitmap {
+    private fun decodeScaled(ctx: Context, uri: Uri, maxSide: Int, keepAlpha: Boolean = false): Bitmap {
         val decoded: Bitmap = if (Build.VERSION.SDK_INT >= 28) {
             // O ImageDecoder ja aplica a rotacao da camara (EXIF) e reduz enquanto le.
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, uri)) { dec, info, _ ->
@@ -277,7 +388,7 @@ object ImagePrep {
         }
         val scaled = fit(decoded, maxSide)
         // JPEG nao tem transparencia: fundo branco em vez de preto.
-        if (!scaled.hasAlpha()) return scaled
+        if (keepAlpha || !scaled.hasAlpha()) return scaled
         val flat = Bitmap.createBitmap(scaled.width, scaled.height, Bitmap.Config.ARGB_8888)
         Canvas(flat).apply { drawColor(android.graphics.Color.WHITE); drawBitmap(scaled, 0f, 0f, null) }
         scaled.recycle()

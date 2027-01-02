@@ -6,6 +6,46 @@ da versão (por exemplo, 1.1.0). O que vem a seguir está em `ROADMAP.md`.
 
 ## Alterações
 
+### 2 de janeiro de 2027: site e política de privacidade em dia com a 1.4.0 (só site e documentação)
+
+- **Política de privacidade:** diz o que o servidor guarda junto ao ID (o último dia em que a app abriu e, nos primeiros
+  30 dias, quando a conta foi criada), que a cópia de recuperação tem a hora em que foi feita, que o estado "online" espera
+  no servidor como as mensagens se o contacto estiver desligado, e que o servidor não recebe o nome nem os membros de um
+  grupo. Diz também que pode guardar notas técnicas da conta, como em qual dos dois servidores ela está. Nas dez
+  línguas.
+- **Proteção pós-quântica:** o site e o README explicam o que protege, o conteúdo das mensagens, em vez de falarem de
+  resistência em geral.
+- **Site, README e ROADMAP:** versão 1.4.0.
+
+### 2 de janeiro de 2027: envelope fechado por inteiro e menos metadados (apps 1.4.0 e relays)
+
+- **Apps (mensagens):** o envelope vai todo fechado para quem o recebe, com os cabeçalhos lá dentro. Quem o guarda ou
+  transporta não consegue saber que mensagens são da mesma conversa. Um contacto que ainda tenha a 1.3.0 ou anterior
+  continua a receber o formato que conhece, e passa ao novo sozinho quando atualizar.
+- **Apps (chaves publicadas):** a data da chave da semana vai arredondada ao dia e as de uso único têm números ao acaso.
+  Um bundle bem mais antigo do que outro já usado com o mesmo contacto é recusado.
+- **Apps (desconhecidos):** no máximo 200 conversas por responder abertas por quem não é contacto. Aceitar, responder,
+  bloquear ou apagar abre lugar.
+- **Apps (imagens):** nas que vão sem voltar a gravar (PNG, WebP e GIF) só passam os blocos precisos para as mostrar. As
+  animações continuam iguais. Com perfil de cor, a imagem é gravada de novo.
+- **Apps (ficheiros):** ao enviar uma foto ou um vídeo como ficheiro, a app lembra que leva a data e, se a câmara o
+  guardou, o local.
+- **Apps (Premium):** o preço anunciado para quando estiver à venda passa a 12 € por ano.
+- **Android (teclado):** a app pede ao teclado que não aprenda com o que se escreve nela.
+- **Núcleo:** cifrar é transacional, como decifrar já era. O estado de uma sessão só se lê no formato exato. Todos os DH
+  recusam chaves de ordem pequena e, no início de uma sessão, são limpos da memória também quando ela falha a meio.
+- **Relays:** o que só existe em memória (quem está ligado, os IPs das ligações, as chaves) não vai para a swap nem para
+  ficheiros de core dump. O bundle v3, das apps até à 0.9.2, deixou de ser aceite.
+- **Site (compilação):** Vite 8.3.8, que corrige uma falha do servidor usado só para desenvolver. O site publicado é o
+  mesmo.
+- **Documentação:** as primeiras secções da especificação descrevem o que existe hoje, e as limitações têm mais quatro
+  pontos (49 a 52) e dizem que as denúncias não têm proteção pós-quântica. Saiu a prova de conceito em Python.
+- **Testes (vetores):** os algoritmos do núcleo são conferidos com os vetores do NIST e do Wycheproof, e uma primeira
+  mensagem feita em Python só a partir da especificação abre no núcleo. A especificação passa a ter as derivações do
+  Double Ratchet, que faltavam.
+- **Testes:** envelopes de uma conversa sem nada em comum, passagem entre o formato antigo e o novo, chaves velhas
+  recusadas, lotes de uma base da 1.3.0, números de uma cadeia esgotados, memória limpa no PQXDH v2 e imagens sem metadados.
+
 ### 29 de dezembro de 2026: servidores ARM na simulação (só documentação)
 
 - **Desempenho:** o teste de pessoas ao mesmo tempo repetido como se os relays fossem máquinas ARM, com a velocidade

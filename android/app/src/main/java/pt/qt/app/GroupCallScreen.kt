@@ -88,8 +88,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 
 /**
- * Ecra da chamada de GRUPO (0.9.63). Layout do esboco do Nuno (so como referencia; cores e logo
- * da app): a minha camara no quadrado grande em cima (desde a 0.9.66) e os outros numa grelha de
+ * Ecra da chamada de GRUPO (0.9.63): a minha camara no quadrado grande em cima (desde a 0.9.66) e os outros numa grelha de
  * 2 por baixo, cada um com o nome e o icone do microfone ou da camara. Com video, o topo e os
  * botoes desaparecem ao fim de uns segundos sem toques (como na videochamada a dois); um toque
  * mostra-os outra vez.

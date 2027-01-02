@@ -17,7 +17,7 @@ t "Memoria e swap"
 free -m | sed 's/^/  /'
 for P in qt-relay redis-server haproxy qt-call-relay; do
   PID=$(pgrep -xo "$P") || { echo "  $P: nao esta a correr"; continue; }
-  awk -v p="$P" '/^VmRSS/{r=$2} /^VmSwap/{s=$2} END{printf "  %-14s RAM %6d MB · na swap %5d MB\n", p, r/1024, s/1024}' "/proc/$PID/status"
+  awk -v p="$P" '/^VmRSS/{r=$2} /^VmSwap/{s=$2} END{printf "  %-14s RAM %6d MB · na swap %5d MB (deve ser 0)\n", p, r/1024, s/1024}' "/proc/$PID/status"
 done
 
 t "Redis ↔ relay (ligacao parada fechada pelo Redis)"

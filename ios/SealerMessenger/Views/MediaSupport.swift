@@ -97,6 +97,13 @@ enum FilePrep {
         return (cleanName(values?.name ?? url.lastPathComponent), values?.fileSize.map { Int64($0) })
     }
 
+    /// O texto sobre o que vai dentro de uma foto ou de um video e a pessoa nao ve.
+    static func note(_ url: URL) -> String? {
+        guard let type = UTType(filenameExtension: url.pathExtension) else { return nil }
+        if type.conforms(to: .image) { return s("file_photo_note") }
+        return type.conforms(to: .movie) ? s("file_video_note") : nil
+    }
+
     static func prepare(_ url: URL) throws -> PreparedFile {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }

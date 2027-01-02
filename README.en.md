@@ -4,7 +4,7 @@
 
 **SEALER** is a private messenger: no phone number, no email, end-to-end encryption and post-quantum protection. **QT** is the name of the protocol and of this repository.
 
-**Status:** version **1.3.0** for Android and iPhone, in invitation-only early access, with two federated relays in the European Union (Stockholm and Spain). Next: Google Play and the App Store.
+**Status:** version **1.4.0** for Android and iPhone, in invitation-only early access, with two federated relays in the European Union (Stockholm and Spain). Next: Google Play and the App Store.
 
 [Ler em português →](README.md)
 
@@ -46,7 +46,7 @@ It is also a working example of "data protection by design", as the GDPR asks: e
 
 ## How it protects privacy
 
-- **Signal-style protocol:** PQXDH (X25519 + ML-KEM-768, resistant to quantum computers) to start a conversation, Double Ratchet for each message and Sealed Sender: the sender travels encrypted inside the message and the server does not store it (while sending, the connection is your account’s, and a malicious server could link the two).
+- **Signal-style protocol:** PQXDH (X25519 + ML-KEM-768) to start a conversation, with post-quantum protection of the content against anyone who records it today to decrypt it in the future (authentication is classical), Double Ratchet for each message and Sealed Sender: the sender travels encrypted inside the message and the server does not store it (while sending, the connection is your account’s, and a malicious server could link the two).
 - **Rotating keys:** the keys published on the server (signed pre-key and ML-KEM) rotate every 7 days, and there are one-time keys, one per new conversation.
 - **Same-size messages:** text is padded to 4 fixed sizes, so the server cannot tell a short message from a receipt.
 - **Protected connection:** Noise Protocol on top of TLS (`wss://`), with the server key pinned in the apps.
@@ -86,7 +86,7 @@ The design accepts more relays. The relay-to-relay protocol is in section 25 of 
 - Distribution through Google Play and the App Store (for now, the app is available by invitation). Already prepared: [`docs/google-play.md`](docs/google-play.md).
 - More people at the same time on each relay: next, the relay handling TLS itself.
 
-**Stages:** *closed testing* (0.9.x) → invitation-only *early access* since 1.0.0 (now on 1.3.0) → Google Play and the App Store. The full plan is in [`ROADMAP.md`](ROADMAP.md).
+**Stages:** *closed testing* (0.9.x) → invitation-only *early access* since 1.0.0 (now on 1.4.0) → Google Play and the App Store. The full plan is in [`ROADMAP.md`](ROADMAP.md).
 
 ## Architecture
 

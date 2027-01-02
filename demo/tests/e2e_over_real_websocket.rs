@@ -44,11 +44,12 @@ async fn mensagem_e2ee_atraves_de_websocket_real() {
         Some(&bob_one_time_pre_key),
         &alice_identity.public,
         &init_result.ephemeral_public,
-    );
+    )
+    .unwrap();
     assert_eq!(init_result.shared_secret, bob_shared_secret);
 
     let mut alice_ratchet =
-        RatchetState::init_as_initiator(init_result.shared_secret, bob_signed_pre_key.public);
+        RatchetState::init_as_initiator(init_result.shared_secret, bob_signed_pre_key.public).unwrap();
     let mut bob_ratchet = RatchetState::init_as_responder(bob_shared_secret, bob_signed_pre_key);
 
     // A mensagem original, em texto simples, que queremos entregar a Bob.

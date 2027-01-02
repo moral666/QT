@@ -35,6 +35,8 @@
 "core_voice_message" = "Mensagem de voz";
 "err_contact_no_keys" = "O contacto ainda não abriu a app SEALER (tem de a abrir uma vez).";
 "err_unknown_contact" = "Este contacto já não está na tua lista.";
+"file_photo_note" = "Uma foto enviada como ficheiro leva a data e, se a câmara o guardou, o local onde foi tirada. Envia-a como foto para ir sem isso.";
+"file_video_note" = "Um vídeo leva a data e, se a câmara o guardou, o local onde foi gravado.";
 "full_screen_later" = "Agora não";
 "full_screen_open" = "Abrir definições";
 "full_screen_text" = "Para uma chamada aparecer em ecrã inteiro com o telemóvel bloqueado, o Android precisa da tua autorização. Sem ela, a chamada só aparece como um aviso pequeno.";
@@ -94,7 +96,7 @@
 "premium_perk_groups" = "Criar grupos";
 "premium_perk_media" = "Enviar fotos, GIFs e ficheiros até 25 MB";
 "premium_perk_receive" = "Sem Premium continuas a enviar mensagens de texto e de voz (até 10 s), a receber tudo e a atender chamadas";
-"premium_price" = "6 € por ano";
+"premium_price" = "12 € por ano";
 "premium_soon" = "Em breve na Google Play";
 "premium_title" = "Sealer Premium";
 "premium_title_on" = "Sealer Premium (ativo)";

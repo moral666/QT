@@ -39,7 +39,7 @@ fn vetores_fixos_das_kdf_do_ratchet() {
 fn mensagens_do_codigo_antigo_decifram_no_novo() {
     let spk_priv = StaticSecret::from(SPK);
     let spk = DhKeyPair { public: PublicKey::from(&spk_priv), private: spk_priv };
-    let mut b = RatchetState::init_as_responder(SHARED, spk).with_associated_data(AD.to_vec());
+    let mut b = RatchetState::init_as_responder(SHARED, spk).with_associated_data(AD.to_vec()).unwrap();
     let dh = "6b6d75897dcd454408d85e4d550342640c755399a35f49b172f6515ef114f302";
     let m1 = msg(dh, 0, 1, "b970d6fdb649eb08983b75d7ce69c30a2edfe7adccd91bc903e9b44d3cea6dfeed68a1");
     let m0 = msg(dh, 0, 0, "4403fa4205a4436e2a654205634f752305e18ee89b232d154eb69016314dafcdc4d29056");

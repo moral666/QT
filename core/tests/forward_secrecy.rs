@@ -10,7 +10,7 @@ use qt_core::ratchet::{EncryptedMessage, RatchetState};
 fn par() -> (RatchetState, RatchetState) {
     let shared = [7u8; 32];
     let bob_spk = DhKeyPair::generate();
-    let alice = RatchetState::init_as_initiator(shared, bob_spk.public);
+    let alice = RatchetState::init_as_initiator(shared, bob_spk.public).unwrap();
     let bob = RatchetState::init_as_responder(shared, bob_spk);
     (alice, bob)
 }
@@ -262,8 +262,8 @@ fn limite_global_de_chaves_puladas() {
 #[test]
 fn associated_data_diferente_nao_autentica() {
     let (alice, bob) = par();
-    let mut alice = alice.with_associated_data(b"identidades-A".to_vec());
-    let mut bob = bob.with_associated_data(b"identidades-B".to_vec());
+    let mut alice = alice.with_associated_data(b"identidades-A".to_vec()).unwrap();
+    let mut bob = bob.with_associated_data(b"identidades-B".to_vec()).unwrap();
     let m = alice.encrypt(b"oi").unwrap();
     assert!(bob.decrypt(&m).is_err());
 }

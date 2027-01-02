@@ -56,6 +56,8 @@ pub(crate) const HDR: usize = 1 + 1 + 16 + 8;
 pub const MAX_TEXT_BYTES: usize = 9_000;
 /// Ids por recibo (16 bytes cada; 400 x 16 = 6400 bytes).
 const MAX_RECEIPT_IDS: usize = 400;
+/// Conversas abertas por desconhecidos e ainda sem resposta minha (ver `requests_full`).
+pub const MAX_REQUESTS: u32 = 200;
 const KV_PENDING_DELIVERED: &str = "rcpt_delivered:";
 /// Por enviar: o convite (o meu Public ID) a este contacto, antes da proxima mensagem.
 pub(crate) const KV_SEND_INTRO: &str = "send_intro:";
@@ -148,7 +150,7 @@ pub struct OutboxItem {
     pub relay_id: Option<String>,
     /// Chamadas de voz: a campainha vai marcada (oferta ou cancelada antes de atender),
     /// para uma app fechada com o bloqueio ativo tocar ou parar sem decifrar nada.
-    /// O relay e a Google ficam a saber que e uma chamada (aprovado pelo Nuno, 19/10/2026).
+    /// O relay e a Google ficam a saber que e uma chamada.
     pub wake: Option<CallWake>,
 }
 
@@ -968,6 +970,18 @@ pub(crate) fn restart_lost_session(c: &st::rusqlite::Connection, contact_id: &st
     Ok(())
 }
 
+/// Ha `MAX_REQUESTS` pessoas que me escreveram e a quem nunca respondi, e esta tambem nao e contacto
+/// nem membro dos meus grupos? Entao a primeira mensagem dela nao abre conversa. Uma so conta
+/// consegue dar-se por quem quiser (quem prova a identidade e a sessao, nao o relay), por isso bloquear
+/// uma a uma nao chegava para parar quem enchesse a lista. Conta o que a pessoa ve: aceitar,
+/// responder, bloquear ou apagar abre lugar.
+pub(crate) fn requests_full(c: &st::rusqlite::Connection, contact_id: &str) -> Result<bool, QtError> {
+    if crate::call::is_contact(c, contact_id)? || crate::groups::is_member_of_active(c, contact_id)? {
+        return Ok(false);
+    }
+    Ok(hm::unanswered(c, KV_INTRO, crate::call::KV_CONTACT, KV_BLOCKED)? >= MAX_REQUESTS)
+}
+
 /// Sessao nova instalada para `contact_id` (`start_session` ou recebida). Se ele
 /// tinha terminado a anterior, volta a cifrar o que estava por entregar (mensagens,
 /// envelopes de grupo) com a nova, depois do convite. Corre na transacao da sessao.
@@ -1192,6 +1206,51 @@ mod tests {
         let c = QtClient::open(p, vec![5; 32]).unwrap();
         let id = c.create_identity().unwrap();
         (c, id)
+    }
+
+    /// Quem inventa identidades nao enche a lista de conversas.
+    #[test]
+    fn desconhecidos_a_mais_nao_abrem_conversa() {
+        let (me, my_id) = client("req_me");
+        let my_cid = hex(&my_id.identity_public);
+        // Falta uma para o limite: metade escreveu, a outra metade so mandou o convite.
+        for i in 1..MAX_REQUESTS {
+            let (c, cid) = (me.lock().unwrap(), format!("{i:064x}"));
+            c.execute("INSERT INTO sessions (contact_id, ratchet_state) VALUES (?1, x'00')", [&cid]).unwrap();
+            if i % 2 == 0 {
+                st::kv_set(&c, &format!("{KV_INTRO}{cid}"), b"qt1:").unwrap();
+            } else {
+                let sql = "INSERT INTO messages (msg_id, contact_id, outgoing, kind, body, sent_at, local_at, status) VALUES (randomblob(16), ?1, 0, 1, '', 0, 0, 10)";
+                c.execute(sql, [&cid]).unwrap();
+            }
+        }
+        let arrive = |name: &str| {
+            let (p, id) = client(name);
+            let bundle = crate::client::peer_bundle_from_relay_bytes(me.publishable_bundle().unwrap()).unwrap();
+            p.start_session(my_id.public_id.clone(), bundle).unwrap();
+            (p, hex(&id.identity_public))
+        };
+        let writes = |p: &QtClient| me.receive_sealed(p.send_text(my_cid.clone(), "ola".into()).unwrap().blob);
+        let ((ana, ana_cid), (rui, rui_cid), (eva, eva_cid), (ivo, _)) =
+            (arrive("req_ana"), arrive("req_rui"), arrive("req_eva"), arrive("req_ivo"));
+        writes(&ana).unwrap();
+        for _ in 0..2 {
+            assert!(matches!(writes(&rui), Err(QtError::UnknownSession)));
+        }
+        assert!(!me.has_session(rui_cid.clone()).unwrap());
+        writes(&ana).expect("quem ja tinha conversa continua");
+        // Um contacto passa sempre. Bloquear ou responder abre lugar para outra pessoa.
+        me.call_contacts_sync(vec![rui_cid]).unwrap();
+        writes(&rui).unwrap();
+        assert!(writes(&eva).is_err());
+        me.block_contact(ana_cid.clone()).unwrap();
+        writes(&eva).unwrap();
+        me.unblock_contact(ana_cid.clone()).unwrap();
+        assert!(writes(&ivo).is_err());
+        for cid in [ana_cid, eva_cid] {
+            me.send_text(cid, "ola".into()).unwrap();
+        }
+        writes(&ivo).unwrap();
     }
 
     /// O contacto abre sessoes novas umas atras das outras: por hora so se repetem

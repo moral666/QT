@@ -69,3 +69,34 @@ fn caixa_selada_ligada_a_um_binding_nao_pode_ser_reutilizada() {
     assert!(unseal_sender_identity_bound(&bob, &env, b"envelope-2").is_err());
     assert!(unseal_sender_identity(&bob, &env).is_err());
 }
+
+#[test]
+fn envelope_inteiro_so_abre_para_o_destinatario_e_intacto() {
+    use qt_core::sealed_sender::{open_envelope, seal_envelope};
+    let (alice, bob, eve) = (DhKeyPair::generate(), DhKeyPair::generate(), DhKeyPair::generate());
+    let inner = vec![0x42; 300];
+    let sealed = seal_envelope(&alice.public, &bob.public, &inner).unwrap();
+    assert_eq!(sealed.len(), 32 + 12 + 32 + inner.len() + 16);
+    let (sender, opened) = open_envelope(&bob, &sealed).unwrap();
+    assert_eq!((sender.as_bytes(), &opened), (alice.public.as_bytes(), &inner));
+    assert!(open_envelope(&eve, &sealed).is_err() && open_envelope(&alice, &sealed).is_err());
+
+    // Fechar o mesmo duas vezes nao da nada igual, e nem o remetente nem o conteudo ficam a vista.
+    let again = seal_envelope(&alice.public, &bob.public, &inner).unwrap();
+    assert!(sealed.iter().zip(&again).filter(|(x, y)| x == y).count() < 30);
+    assert!(!sealed.windows(8).any(|w| w == &alice.public.as_bytes()[..8] || w == [0x42; 8]));
+
+    for i in 0..sealed.len() {
+        let mut t = sealed.clone();
+        t[i] ^= 0x80;
+        // O bit mais alto de uma chave X25519 nao conta para o DH, mas esta nos dados autenticados.
+        assert!(open_envelope(&bob, &t).is_err(), "byte {i}");
+    }
+    for cut in 0..32 + 12 + 32 + 16 {
+        assert!(open_envelope(&bob, &sealed[..cut]).is_err(), "cortado em {cut}");
+    }
+    // Uma chave efemera de ordem pequena dava um segredo que qualquer um conhece.
+    assert!(open_envelope(&bob, &[&[0u8; 32][..], &sealed[32..]].concat()).is_err());
+    // Um envelope vazio e valido aqui: quem o recusa e a camada de cima.
+    assert!(open_envelope(&bob, &seal_envelope(&alice.public, &bob.public, &[]).unwrap()).unwrap().1.is_empty());
+}

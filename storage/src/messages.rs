@@ -479,6 +479,20 @@ pub fn outbox_take(conn: &Connection, outbox_id: &[u8]) -> Result<Option<OutboxE
     Ok(e)
 }
 
+/// Quantas pessoas com sessao me escreveram (ou mandaram um convite, `intro_prefix` no `kv`) sem eu
+/// nunca lhes ter respondido, fora os contactos e os bloqueados (`contact_prefix` e `blocked_prefix`).
+pub fn unanswered(conn: &Connection, intro_prefix: &str, contact_prefix: &str, blocked_prefix: &str) -> Result<u32, StorageError> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM sessions s
+         WHERE NOT EXISTS (SELECT 1 FROM kv WHERE k IN (?2 || s.contact_id, ?3 || s.contact_id))
+           AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.contact_id = s.contact_id AND m.outgoing = 1)
+           AND (EXISTS (SELECT 1 FROM messages m WHERE m.contact_id = s.contact_id)
+                OR EXISTS (SELECT 1 FROM kv WHERE k = ?1 || s.contact_id))",
+        [intro_prefix, contact_prefix, blocked_prefix],
+        |r| r.get(0),
+    )?)
+}
+
 /// Tudo o que ainda nao foi confirmado pelo relay. Os sinais de chamada (os que tem prazo) vem primeiro: uma chamada toca logo, mesmo com muitas
 /// mensagens por enviar e o limite de envios da conta (desde a 1.0.4). O resto vai pela ordem em que
 /// foi criado. A ordem diferente e segura: o Double Ratchet guarda as chaves das que ficaram para tras.

@@ -16,6 +16,9 @@ const MAX_SKIP: usize = 1000;
 /// Limite GLOBAL de chaves puladas guardadas (todas as cadeias). Ao exceder,
 /// as mais antigas sao descartadas (memoria e disco limitados).
 pub const MAX_SKIPPED_TOTAL: usize = 2000;
+/// Tamanho maximo dos dados associados da sessao (no estado guardado ocupam 2 bytes de tamanho).
+/// Os das apps tem sempre 72 bytes.
+const MAX_AD: usize = u16::MAX as usize;
 
 /// Chave de uma mensagem saltada: ((chave DH publica do par, n), message key).
 type SkippedKey = (([u8; 32], u32), [u8; 32]);
@@ -56,6 +59,10 @@ pub enum RatchetError {
     MessageTooOld,
     #[error("ratchet nao inicializado corretamente (falta chain key)")]
     Uninitialized,
+    #[error("numeros desta cadeia esgotados")]
+    ChainExhausted,
+    #[error("dados associados da sessao demasiado grandes")]
+    AssociatedDataTooLong,
 }
 
 impl RatchetState {
@@ -112,7 +119,8 @@ impl RatchetState {
             out.extend_from_slice(&n.to_be_bytes());
             out.extend_from_slice(key);
         }
-        // Trailer (estados antigos nao o tem): [4 PN][2 len AD][AD]
+        // Trailer (estados antigos nao o tem): [4 PN][2 len AD][AD]. O tamanho cabe sempre:
+        // `with_associated_data` recusa mais do que `MAX_AD`.
         out.extend_from_slice(&self.prev_send_n.to_be_bytes());
         out.extend_from_slice(&(self.ad.len() as u16).to_be_bytes());
         out.extend_from_slice(&self.ad);
@@ -120,8 +128,9 @@ impl RatchetState {
         out
     }
 
-    /// Reconstroi um `RatchetState` a partir dos bytes produzidos por
-    /// `to_bytes`. Devolve `None` se o formato for invalido/corrompido.
+    /// Reconstroi um `RatchetState` a partir dos bytes produzidos por `to_bytes`. Devolve `None`
+    /// se o formato nao for exatamente esse: marcas que nao sejam 0 nem 1, bytes a mais ou a menos,
+    /// ou uma chave publica que nao e a da privada.
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
         let mut cursor = 0usize;
         let take = |cursor: &mut usize, n: usize| -> Option<&[u8]> {
@@ -141,25 +150,26 @@ impl RatchetState {
         let dh_send_private_bytes = key32(&mut cursor)?;
         let dh_send_public_bytes: [u8; 32] = take(&mut cursor, 32)?.try_into().ok()?;
 
-        let dh_send = DhKeyPair {
-            private: x25519_dalek::StaticSecret::from(*dh_send_private_bytes),
-            public: PublicKey::from(dh_send_public_bytes),
-        };
-        let mut state = Self::blank(&root_key, dh_send);
+        let private = x25519_dalek::StaticSecret::from(*dh_send_private_bytes);
+        let public = PublicKey::from(&private);
+        if public.as_bytes() != &dh_send_public_bytes {
+            return None;
+        }
+        let mut state = Self::blank(&root_key, DhKeyPair { private, public });
 
-        let has_recv = *take(&mut cursor, 1)?.first()?;
-        if has_recv == 1 {
+        let present = |cursor: &mut usize| match take(cursor, 1)? {
+            [0] => Some(false),
+            [1] => Some(true),
+            _ => None,
+        };
+        if present(&mut cursor)? {
             let b: [u8; 32] = take(&mut cursor, 32)?.try_into().ok()?;
             state.dh_recv = Some(PublicKey::from(b));
         }
-
-        let has_sending = *take(&mut cursor, 1)?.first()?;
-        if has_sending == 1 {
+        if present(&mut cursor)? {
             state.sending_chain_key = Some(*key32(&mut cursor)?);
         }
-
-        let has_receiving = *take(&mut cursor, 1)?.first()?;
-        if has_receiving == 1 {
+        if present(&mut cursor)? {
             state.receiving_chain_key = Some(*key32(&mut cursor)?);
         }
 
@@ -232,18 +242,17 @@ impl RatchetState {
 
     /// Inicializacao pelo lado que INICIOU o X3DH (Alice), ja conhecendo
     /// a signed pre-key publica de Bob como primeira chave DH remota.
-    pub fn init_as_initiator(shared_secret: [u8; 32], their_dh_public: PublicKey) -> Self {
+    pub fn init_as_initiator(shared_secret: [u8; 32], their_dh_public: PublicKey) -> Result<Self, RatchetError> {
         let shared_secret = Zeroizing::new(shared_secret);
         let dh_send = DhKeyPair::generate();
-        // A signed pre-key ja passou pela verificacao no aperto de mao.
-        let dh_out = Zeroizing::new(crate::primitives::dh_unverified(&dh_send.private, &their_dh_public));
+        let dh_out = Zeroizing::new(crate::primitives::dh(&dh_send.private, &their_dh_public)?);
         let (mut new_root, mut sending_chain) = kdf_root_key(&shared_secret, &dh_out);
         let mut state = Self::blank(&new_root, dh_send);
         state.dh_recv = Some(their_dh_public);
         state.sending_chain_key = Some(sending_chain);
         new_root.zeroize();
         sending_chain.zeroize();
-        state
+        Ok(state)
     }
 
     /// Inicializacao pelo lado que RESPONDEU ao X3DH (Bob). O par de chaves
@@ -259,9 +268,12 @@ impl RatchetState {
 
     /// Associa os dados da sessao (ver `identity::session_associated_data`).
     /// Tem de ser igual nos dois lados, ou nenhuma mensagem autentica.
-    pub fn with_associated_data(mut self, ad: Vec<u8>) -> Self {
+    pub fn with_associated_data(mut self, ad: Vec<u8>) -> Result<Self, RatchetError> {
+        if ad.len() > MAX_AD {
+            return Err(RatchetError::AssociatedDataTooLong);
+        }
         self.ad = ad;
-        self
+        Ok(self)
     }
 
     fn dh_ratchet_step(&mut self, their_new_dh_public: PublicKey) -> Result<(), RatchetError> {
@@ -290,23 +302,22 @@ impl RatchetState {
         Ok(())
     }
 
+    /// Cifra uma mensagem. TRANSACIONAL, como `decrypt`: a cadeia e o numero so avancam depois de
+    /// a cifra sair bem. Qualquer falha deixa `self` exatamente como estava.
     pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<EncryptedMessage, RatchetError> {
-        let mut chain = self.sending_chain_key.ok_or(RatchetError::Uninitialized)?;
-        let (mut message_key, mut next_chain) = kdf_chain_key(&chain);
-        chain.zeroize();
-        self.sending_chain_key = Some(next_chain);
-        next_chain.zeroize();
-
+        let chain = Zeroizing::new(self.sending_chain_key.ok_or(RatchetError::Uninitialized)?);
         let n = self.send_n;
-        self.send_n += 1;
+        let next_n = n.checked_add(1).ok_or(RatchetError::ChainExhausted)?;
+        // As duas chaves derivadas sao limpas ao sair, tambem se a cifra falhar.
+        let keys = Zeroizing::new(kdf_chain_key(&chain));
+        let (message_key, next_chain) = &*keys;
 
         let dh_public = self.dh_send.public;
         let pn = self.prev_send_n;
         let aad = build_aad(&self.ad, &dh_public, pn, n);
-        // A chave da mensagem e zerada logo depois de usada (tambem se a cifra falhar).
-        let ciphertext = aead_encrypt(&message_key, plaintext, &aad);
-        message_key.zeroize();
-        let ciphertext = ciphertext?;
+        let ciphertext = aead_encrypt(message_key, plaintext, &aad)?;
+        self.sending_chain_key = Some(*next_chain);
+        self.send_n = next_n;
 
         Ok(EncryptedMessage { dh_public, pn, n, ciphertext })
     }
@@ -381,7 +392,7 @@ impl RatchetState {
         chain.zeroize();
         self.receiving_chain_key = Some(next);
         next.zeroize();
-        self.recv_n = self.recv_n.checked_add(1).ok_or(RatchetError::MessageTooOld)?;
+        self.recv_n = self.recv_n.checked_add(1).ok_or(RatchetError::ChainExhausted)?;
         let r = aead_decrypt(&mk, &msg.ciphertext, &aad);
         mk.zeroize();
         Ok(r?)

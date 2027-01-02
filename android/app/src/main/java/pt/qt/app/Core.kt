@@ -37,7 +37,7 @@ import uniffi.qt_ffi.relayRateLimitedReason
  *
  * Em segundo plano a base de dados so abre sem o codigo: com o bloqueio da app ativo nao
  * se decifra nada. Nesse caso a campainha marcada como chamada ("call") toca "Chamada
- * SEALER" sem nome e o codigo e pedido ao atender (aprovado pelo Nuno a 19/10/2026).
+ * SEALER" sem nome e o codigo e pedido ao atender.
  *
  * Quando o ecra volta, fica com a chamada a tocar ([takeRinging]).
  */

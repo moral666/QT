@@ -77,11 +77,14 @@ apt-get install -y -q build-essential perl pkg-config git curl ca-certificates r
 
 # ---------- 1b. Servicos que nao fazem falta num relay (memoria e CPU) ----------
 # Desligados a mao a 18/10/2026; aqui ficam para cada EC2 nova vir igual.
+# O apport guarda em /var/crash a memoria de um programa do sistema que falhe. Aqui nao: a do HAProxy
+# tem os IPs das ligacoes abertas e as chaves TLS.
 # O amazon-ssm-agent (Session Manager) fica ligado, a nao ser que QT_DISABLE_SSM=1:
 # sem ele so se entra por SSH.
 log "A desligar servicos desnecessarios"
 for UNIT in multipathd.service multipathd.socket snapd.service snapd.socket snapd.seeded.service \
-            fwupd.service fwupd-refresh.timer networkd-dispatcher.service; do
+            fwupd.service fwupd-refresh.timer networkd-dispatcher.service \
+            apport.service apport-autoreport.path; do
   systemctl disable --now "$UNIT" >/dev/null 2>&1 || true
 done
 if [ "${QT_DISABLE_SSM:-0}" = 1 ]; then
@@ -145,6 +148,14 @@ if ! swapon --show | grep -q /swapfile; then
   fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile
   grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
+
+# ---------- 2b. O que e so em memoria nao vai para o disco ----------
+# A swap e para a compilacao. O HAProxy (IPs das ligacoes abertas, chaves TLS) e o Redis ficam sempre
+# na memoria e nao deixam ficheiros de core dump; os dois relays tem o mesmo nos servicos deles.
+for S in haproxy redis-server; do
+  install -d -m 755 "/etc/systemd/system/$S.service.d"
+  printf '[Service]\nMemorySwapMax=0\nLimitCORE=0\n' > "/etc/systemd/system/$S.service.d/memoria.conf"
+done
 
 # ---------- 3. Rust + codigo ----------
 if [ ! -x /root/.cargo/bin/cargo ]; then
@@ -648,6 +659,22 @@ haproxy -c -q -f /etc/haproxy/haproxy.cfg || { echo "Configuracao do HAProxy inv
 systemctl enable haproxy >/dev/null 2>&1
 systemctl restart haproxy
 
+# ---------- 7b. Limpar a swap ----------
+# Uma vez por maquina, com os servicos ja nas regras da seccao 2b: o que la estiver volta para a memoria
+# e o ficheiro e reescrito com zeros. Dai em diante so la fica o que for da compilacao.
+SWAP_LIMPA=/etc/qt/swap-limpa
+if [ ! -e "$SWAP_LIMPA" ] && swapon --show=NAME --noheadings | grep -qx /swapfile; then
+  log "A limpar a swap (uma vez, menos de um minuto)"
+  if swapoff /swapfile; then
+    dd if=/dev/zero of=/swapfile bs=1M count=$(($(stat -c %s /swapfile) / 1048576)) conv=notrunc,fsync status=none
+    mkswap /swapfile >/dev/null
+    swapon /swapfile
+    touch "$SWAP_LIMPA"
+  else
+    echo "Aviso: nao ha memoria livre para esvaziar a swap. Corre o script outra vez com menos gente ligada." >&2
+  fi
+fi
+
 # ---------- 8. Verificacao ----------
 log "Verificacao"
 sleep 3
@@ -660,6 +687,14 @@ if systemctl start qt-redis-historico.service; then
   echo "  Historico do Redis: reescrito (e uma vez por dia)"
 else
   echo "  Historico do Redis: FALHOU (journalctl -u qt-redis-historico); o resto funciona"
+fi
+NA_SWAP=$(for P in qt-relay redis-server haproxy qt-call-relay; do
+  for PID in $(pgrep -x "$P"); do cat "/proc/$PID/status" 2>/dev/null || true; done
+done | awk '/^VmSwap/{s+=$2} END{print s+0}')
+if [ "$NA_SWAP" = 0 ]; then
+  echo "  Memoria dos servicos: nada na swap"
+else
+  echo "  Memoria dos servicos: $NA_SWAP kB na swap (devia ser 0: systemctl show qt-relay haproxy redis-server -p MemorySwapMax)"
 fi
 echo "  Portas abertas para fora (so devem aparecer 22, 80 e 443):"
 ss -tlnH | awk '{print $4}' | grep -v -E '^(127\.0\.0\.1|\[::1\]):' | sed 's/^/    /'

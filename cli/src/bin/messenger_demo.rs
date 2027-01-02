@@ -145,7 +145,8 @@ async fn main() {
     let init_result = x3dh_initiate(&alice_identity, &bob_bundle)
         .expect("assinatura invalida - handshake abortado");
     let mut alice_ratchet =
-        RatchetState::init_as_initiator(init_result.shared_secret, bob_bundle.signed_pre_key);
+        RatchetState::init_as_initiator(init_result.shared_secret, bob_bundle.signed_pre_key)
+            .expect("signed pre-key invalida");
 
     let mensagem = "Ola Bob! Isto e uma mensagem real, cifrada ponta-a-ponta.";
     println!("    Alice escreve: \"{mensagem}\"");
@@ -196,7 +197,8 @@ async fn main() {
         Some(&bob_one_time_pre_key),
         &alice_identity.public,
         &init_result.ephemeral_public,
-    );
+    )
+    .expect("chave efemera invalida - handshake abortado");
     let mut bob_ratchet = RatchetState::init_as_responder(bob_shared_secret, bob_signed_pre_key);
 
     passo("Bob abre o envelope selado para descobrir quem enviou...");

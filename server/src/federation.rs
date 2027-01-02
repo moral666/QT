@@ -10,7 +10,7 @@
 //! chaves da lista. Cada relay abre UMA ligacao a cada par para as SUAS perguntas (pedidos
 //! numerados, varios ao mesmo tempo); as respostas vem pela mesma ligacao.
 //!
-//! Par que nao responde ao registar (decisao do Nuno, A1): regista na mesma e marca a conta
+//! Par que nao responde ao registar: regista na mesma e marca a conta
 //! para verificar (`fed:verificar`). Quando o par volta: se ele ja a tinha, este relay larga-a
 //! (passa-lhe as mensagens em fila e diz a app para mudar); se os dois a registaram sem
 //! verificar, fica no relay de nome menor.

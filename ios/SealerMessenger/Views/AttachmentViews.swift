@@ -5,19 +5,47 @@ import UniformTypeIdentifiers
 
 // ======================================================================== preparar
 
-/// Tira os metadados de um PNG ou WebP sem voltar a gravar a imagem (fica igual, com a
-/// transparencia e a animacao). PNG: sem tEXt, zTXt, iTXt, eXIf e tIME. WebP: sem EXIF e XMP.
-/// `nil` se o ficheiro estiver mal formado. Igual ao `MetaStrip` do Android.
+/// Tira os metadados de um PNG, WebP ou GIF sem voltar a gravar a imagem (fica igual, com a
+/// transparencia e a animacao). So passam os blocos precisos para a mostrar. Igual ao `MetaStrip`
+/// do Android.
 enum MetaStrip {
-    private static let pngDrop: Set<String> = ["tEXt", "zTXt", "iTXt", "eXIf", "tIME"]
-    private static let webpDrop: Set<String> = ["EXIF", "XMP "]
+    // So passa o que e preciso para mostrar a imagem. Tudo o resto sai, conhecido ou nao: textos,
+    // datas, EXIF, XMP, a origem e as edicoes (C2PA) e o perfil de cor, que pode trazer o modelo e
+    // o numero de serie do ecra onde a imagem foi feita.
+    private static let pngKeep: Set<String> = [
+        "IHDR", "PLTE", "IDAT", "IEND", "tRNS", "gAMA", "cHRM", "sRGB", "cICP", "mDCV", "cLLI", "acTL", "fcTL", "fdAT",
+    ]
+    private static let webpKeep: Set<String> = ["VP8 ", "VP8L", "VP8X", "ALPH", "ANIM", "ANMF"]
+    private static let frameKeep: Set<String> = ["VP8 ", "VP8L", "ALPH"]
 
+    /// As marcas do VP8X que ficam: animada (0x02) e com transparencia (0x10).
+    private static let vp8xKeep: UInt8 = 0x12
+
+    /// A mesma imagem sem os metadados, ou `nil` se estiver estragada.
     static func strip(_ d: Data, mime: String) -> Data? {
         let b = [UInt8](d)
         switch mime {
         case "image/png": return png(b)
         case "image/webp": return webp(b)
+        case "image/gif": return gif(b)
         default: return d
+        }
+    }
+
+    /// Imagem parada com perfil de cor: sem ele as cores mudavam, e por isso volta a gravar-se.
+    /// Nas animadas o perfil sai.
+    static func needsReencode(_ d: Data, mime: String) -> Bool {
+        let b = [UInt8](d)
+        var types: Set<String> = []
+        switch mime {
+        case "image/png":
+            _ = pngChunks(b) { type, _ in types.insert(type) }
+            return types.contains("iCCP") && !types.contains("acTL")
+        case "image/webp":
+            _ = riffChunks(b, from: 12, to: b.count) { type, _ in types.insert(type) }
+            return types.contains("ICCP") && !types.contains("ANIM")
+        default:
+            return false
         }
     }
 
@@ -25,44 +53,126 @@ enum MetaStrip {
         String(decoding: b[i..<(i + 4)], as: UTF8.self)
     }
 
-    private static func png(_ b: [UInt8]) -> Data? {
-        guard b.count >= 8 else { return nil }
-        var out = Data(b[0..<8])
+    private static func le32(_ b: [UInt8], _ i: Int) -> Int {
+        Int(b[i]) | Int(b[i + 1]) << 8 | Int(b[i + 2]) << 16 | Int(b[i + 3]) << 24
+    }
+
+    private static func le32Bytes(_ n: Int) -> [UInt8] {
+        [UInt8(n & 0xFF), UInt8(n >> 8 & 0xFF), UInt8(n >> 16 & 0xFF), UInt8(n >> 24 & 0xFF)]
+    }
+
+    /// Chama `each` com o tipo e o lugar de cada bloco, ate ao IEND. `false`: nao chega la.
+    private static func pngChunks(_ b: [UInt8], each: (String, Range<Int>) -> Void) -> Bool {
         var i = 8
         while i + 12 <= b.count {
             let len = Int(b[i]) << 24 | Int(b[i + 1]) << 16 | Int(b[i + 2]) << 8 | Int(b[i + 3])
-            let total = 12 + len
-            guard len >= 0, i + total <= b.count else { return nil }
+            let end = i + 12 + len
+            guard end <= b.count else { return false }
             let type = tag(b, i + 4)
-            if !pngDrop.contains(type) { out.append(contentsOf: b[i..<(i + total)]) }
-            i += total
-            if type == "IEND" { return out }
+            each(type, i..<end)
+            if type == "IEND" { return true }
+            i = end
         }
-        return nil
+        return false
+    }
+
+    private static func png(_ b: [UInt8]) -> Data? {
+        guard b.count >= 8 else { return nil }
+        var out = Data(b[0..<8])
+        let whole = pngChunks(b) { type, r in
+            if pngKeep.contains(type) { out.append(contentsOf: b[r]) }
+        }
+        return whole ? out : nil
+    }
+
+    /// O mesmo para os blocos de um RIFF, entre `from` e `to`. O ultimo pode vir sem o byte de acerto.
+    private static func riffChunks(_ b: [UInt8], from: Int, to: Int, each: (String, Range<Int>) -> Void) -> Bool {
+        var i = from
+        while i + 8 <= to {
+            let len = le32(b, i + 4)
+            guard i + 8 + len <= to else { return false }
+            let end = min(to, i + 8 + len + (len & 1))
+            each(tag(b, i), i..<end)
+            i = end
+        }
+        return true
     }
 
     private static func webp(_ b: [UInt8]) -> Data? {
         guard b.count >= 12 else { return nil }
-        var body = Data()
-        var i = 12
-        while i + 8 <= b.count {
-            let type = tag(b, i)
-            let len = Int(b[i + 4]) | Int(b[i + 5]) << 8 | Int(b[i + 6]) << 16 | Int(b[i + 7]) << 24
-            guard i + 8 + len <= b.count else { return nil }
-            let end = min(b.count, i + 8 + len + (len & 1))
-            if !webpDrop.contains(type) {
-                var chunk = Array(b[i..<end])
-                // VP8X: tira as marcas "tem EXIF" (0x08) e "tem XMP" (0x04).
-                if type == "VP8X", chunk.count > 8 { chunk[8] &= ~UInt8(0x0C) }
+        var body: [UInt8] = []
+        var frames = true
+        let whole = riffChunks(b, from: 12, to: b.count) { type, r in
+            guard webpKeep.contains(type) else { return }
+            if type == "VP8X", r.count > 8 {
+                var chunk = Array(b[r])
+                chunk[8] &= vp8xKeep
                 body.append(contentsOf: chunk)
+            } else if type == "ANMF", r.count >= 24 {
+                // Cada imagem de uma animacao tem 16 bytes de posicao e tempo, e blocos la dentro.
+                let inner = r.lowerBound + 24
+                var frame = Array(b[(r.lowerBound + 8)..<inner])
+                let end = r.lowerBound + 8 + le32(b, r.lowerBound + 4)
+                let ok = riffChunks(b, from: inner, to: end) { t, f in
+                    if frameKeep.contains(t) { frame.append(contentsOf: b[f]) }
+                }
+                if !ok { frames = false }
+                body.append(contentsOf: Array("ANMF".utf8) + le32Bytes(frame.count) + frame)
+                if frame.count & 1 == 1 { body.append(0) }
+            } else {
+                body.append(contentsOf: b[r])
             }
+        }
+        guard whole, frames else { return nil }
+        var out = Data("RIFF".utf8)
+        out.append(contentsOf: le32Bytes(body.count + 4))
+        out.append(contentsOf: Array("WEBP".utf8))
+        out.append(contentsOf: body)
+        return out
+    }
+
+    /// GIF: ficam as imagens, os tempos e o numero de repeticoes. Saem os comentarios, o XMP e tudo o
+    /// que os programas la poem. Muitos GIFs da Internet acabam a meio: com pelo menos uma imagem
+    /// inteira, servem.
+    private static func gif(_ b: [UInt8]) -> Data? {
+        guard b.count >= 13, tag(b, 0) == "GIF8" else { return nil }
+        func table(_ flags: UInt8) -> Int { flags & 0x80 == 0 ? 0 : 3 * (2 << Int(flags & 7)) }
+        /// O fim dos sub-blocos que comecam em `i`, ou `nil` se o ficheiro acabar antes.
+        func blocksEnd(_ i: Int) -> Int? {
+            var p = i
+            while p < b.count {
+                let n = Int(b[p])
+                p += n + 1
+                if n == 0 { return p }
+            }
+            return nil
+        }
+        var i = 13 + table(b[10])
+        guard i <= b.count else { return nil }
+        var out = Data(b[0..<i])
+        var images = 0
+        while i < b.count {
+            let image = b[i] == 0x2C
+            var keep = image
+            var data = 0
+            if image {
+                guard i + 11 <= b.count else { break }
+                data = i + 11 + table(b[i + 9])
+            } else if b[i] == 0x21, i + 3 < b.count {
+                let loop = b[i + 1] == 0xFF && b[i + 2] == 11 && i + 14 < b.count
+                    && ["NETSCAPE2.0", "ANIMEXTS1.0"].contains(String(decoding: b[(i + 3)..<(i + 14)], as: UTF8.self))
+                keep = b[i + 1] == 0xF9 || loop
+                data = i + 2
+            } else {
+                break   // O fim (0x3B), ou lixo: o que vier a seguir nao faz parte da imagem.
+            }
+            guard let end = blocksEnd(data) else { break }
+            if keep { out.append(contentsOf: b[i..<end]) }
+            if image { images += 1 }
             i = end
         }
-        let size = UInt32(body.count + 4)
-        var out = Data("RIFF".utf8)
-        withUnsafeBytes(of: size.littleEndian) { out.append(contentsOf: $0) }
-        out.append(contentsOf: Array("WEBP".utf8))
-        out.append(body)
+        guard images > 0 else { return nil }
+        out.append(0x3B)
         return out
     }
 }
@@ -81,11 +191,11 @@ struct PreparedImage: Sendable {
 }
 
 /// Prepara uma imagem para enviar, tudo no iPhone (mesmas regras que a app Android):
-///  - GIF: vai como esta (para continuar animado);
+///  - GIF: as mesmas imagens (para continuar animado), sem os metadados;
 ///  - fotos: reduzidas para 1600 px no lado maior e JPEG 80 (~300 KB), ou, com
 ///    "qualidade original", ate 4096 px e JPEG 92;
 ///  - PNG/WebP colados ou em qualidade original: a mesma imagem, sem os metadados (`MetaStrip`,
-///    desde a 0.9.23; antes iam tal como estavam).
+///    desde a 0.9.23; antes iam tal como estavam). Com perfil de cor, um PNG novo em sRGB.
 /// Voltar a gravar a foto apaga os metadados (incluindo a localizacao GPS).
 enum ImagePrep {
     static let maxBytes = 25 * 1024 * 1024
@@ -109,31 +219,36 @@ enum ImagePrep {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("envio-\(UUID().uuidString)")
         if asIs {
             guard data.count <= maxBytes else { throw ImagePrepError.tooBig }
-            // Data, aparelho e as vezes a localizacao: fora (a imagem fica igual, bit a bit).
-            let clean: Data
-            if mime == "image/gif" { clean = data } else {
-                guard let d = MetaStrip.strip(data, mime: mime) else { throw ImagePrepError.unreadable }
-                clean = d
-            }
+            let recolor = MetaStrip.needsReencode(data, mime: mime)
+            let type = recolor ? "image/png" : mime
+            let image: Data? = try recolor ? UIImage(cgImage: redraw(scaled(data, maxPixel: 4096), opaque: false)).pngData() : data
+            // Data, aparelho e as vezes a localizacao: fora. Sem perfil de cor, a imagem fica igual, bit a bit.
+            guard let image, let clean = MetaStrip.strip(image, mime: type) else { throw ImagePrepError.unreadable }
+            guard clean.count <= maxBytes else { throw ImagePrepError.tooBig }
             try clean.write(to: url, options: [.atomic, .completeFileProtection])
-            let (w, h) = pixelSize(data)
-            return PreparedImage(url: url, mime: mime, width: w, height: h)
+            let (w, h) = pixelSize(clean)
+            return PreparedImage(url: url, mime: type, width: w, height: h)
         }
-        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { throw ImagePrepError.unreadable }
-        let opts: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,   // aplica a rotacao da camara
-            kCGImageSourceThumbnailMaxPixelSize: original ? 4096 : 1600,
-            kCGImageSourceShouldCacheImmediately: true,
-        ]
-        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { throw ImagePrepError.unreadable }
-        let flat = flatten(cg)
+        let flat = try flatten(scaled(data, maxPixel: original ? 4096 : 1600))
         guard let jpeg = UIImage(cgImage: flat).jpegData(compressionQuality: original ? 0.92 : 0.8) else {
             throw ImagePrepError.unreadable
         }
         guard jpeg.count <= maxBytes else { throw ImagePrepError.tooBig }
         try jpeg.write(to: url, options: [.atomic, .completeFileProtection])
         return PreparedImage(url: url, mime: "image/jpeg", width: UInt32(flat.width), height: UInt32(flat.height))
+    }
+
+    /// A imagem com a rotacao da camara aplicada e, no maximo, `maxPixel` no lado maior.
+    private static func scaled(_ data: Data, maxPixel: Int) throws -> CGImage {
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { throw ImagePrepError.unreadable }
+        return cg
     }
 
     private static func pixelSize(_ data: Data) -> (UInt32, UInt32) {
@@ -144,22 +259,31 @@ enum ImagePrep {
         return (UInt32(max(w, 1)), UInt32(max(h, 1)))
     }
 
-    /// JPEG nao tem transparencia: fundo branco em vez de preto.
-    private static func flatten(_ cg: CGImage) -> CGImage {
-        switch cg.alphaInfo {
-        case .none, .noneSkipFirst, .noneSkipLast: return cg
-        default: break
-        }
+    /// Pronta para JPEG, que nao tem transparencia. Dos perfis de cor so ficam os do sistema, iguais em
+    /// todos os iPhones: outro qualquer pode trazer o modelo e o numero de serie de um ecra.
+    private static func flatten(_ cg: CGImage) throws -> CGImage {
+        let solid: [CGImageAlphaInfo] = [.none, .noneSkipFirst, .noneSkipLast]
+        let known = [CGColorSpace.sRGB as String, CGColorSpace.displayP3 as String]
+        if solid.contains(cg.alphaInfo), let name = cg.colorSpace?.name as String?, known.contains(name) { return cg }
+        return try redraw(cg, opaque: true)
+    }
+
+    /// A mesma imagem desenhada de novo, em sRGB. `opaque`: fundo branco em vez de transparente.
+    private static func redraw(_ cg: CGImage, opaque: Bool) throws -> CGImage {
         let size = CGSize(width: cg.width, height: cg.height)
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 1
-        fmt.opaque = true
+        fmt.opaque = opaque
+        fmt.preferredRange = .standard
         let img = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
-            UIColor.white.setFill()
-            ctx.fill(CGRect(origin: .zero, size: size))
+            if opaque {
+                UIColor.white.setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+            }
             UIImage(cgImage: cg).draw(in: CGRect(origin: .zero, size: size))
         }
-        return img.cgImage ?? cg
+        guard let out = img.cgImage else { throw ImagePrepError.unreadable }
+        return out
     }
 }
 

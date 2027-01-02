@@ -32,6 +32,8 @@ RestartSec=2
 
 LimitNOFILE=16384
 LimitCORE=0
+# As salas abertas e a chave Noise nunca vao para a swap (ver qt-relay.service).
+MemorySwapMax=0
 # Nunca tira CPU ao relay das mensagens.
 CPUQuota=60%
 

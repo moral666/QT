@@ -42,9 +42,10 @@ fn setup_session() -> (RatchetState, RatchetState) {
         None,
         &alice_identity.public,
         &init_result.ephemeral_public,
-    );
+    )
+    .unwrap();
 
-    let alice_state = RatchetState::init_as_initiator(init_result.shared_secret, bob_signed_pre_key.public);
+    let alice_state = RatchetState::init_as_initiator(init_result.shared_secret, bob_signed_pre_key.public).unwrap();
     let bob_state = RatchetState::init_as_responder(bob_shared_secret, bob_signed_pre_key);
     (alice_state, bob_state)
 }

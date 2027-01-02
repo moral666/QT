@@ -133,7 +133,7 @@ struct RegistrationNotice: View {
 }
 
 /// Cabecalho do ecra inicial: o logo a rodar como um piao (so aqui), "Sealer", a minha foto com
-/// a engrenagem das Definicoes, o titulo e o meu ID. Sem estado da ligacao (decisao do Nuno).
+/// a engrenagem das Definicoes, o titulo e o meu ID. Sem estado da ligacao.
 struct HomeHeader: View {
     let ui: UiState
     let onSettings: () -> Void

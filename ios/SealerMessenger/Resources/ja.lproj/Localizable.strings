@@ -35,6 +35,8 @@
 "core_voice_message" = "ボイスメッセージ";
 "err_contact_no_keys" = "相手がまだSEALERアプリを開いていません（一度開く必要があります）。";
 "err_unknown_contact" = "この連絡先はもうリストにありません。";
+"file_photo_note" = "ファイルとして送る写真には、撮影日時と、カメラが記録していれば撮影場所が含まれます。写真として送れば含まれません。";
+"file_video_note" = "動画には、撮影日時と、カメラが記録していれば撮影場所が含まれます。";
 "full_screen_later" = "後で";
 "full_screen_open" = "設定を開く";
 "full_screen_text" = "スマートフォンがロックされているときに着信を全画面で表示するには、Androidでの許可が必要です。許可がない場合、着信は小さな通知としてのみ表示されます。";
@@ -94,7 +96,7 @@
 "premium_perk_groups" = "グループの作成";
 "premium_perk_media" = "写真、GIF、25 MBまでのファイルの送信";
 "premium_perk_receive" = "Premiumがなくても、テキストとボイスメッセージ（10秒まで）を送信でき、すべて受信でき、通話に応答できます";
-"premium_price" = "年額6ユーロ";
+"premium_price" = "年額12ユーロ";
 "premium_soon" = "Google Playで近日提供予定";
 "premium_title" = "Sealer Premium";
 "premium_title_on" = "Sealer Premium（有効）";

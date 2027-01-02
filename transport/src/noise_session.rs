@@ -9,10 +9,9 @@
 //! trivialmente o protocolo de aplicacao por cima).
 //!
 //! Padrao escolhido: Noise_XX_25519_ChaChaPoly_SHA256 - permite autenticacao
-//! mutua sem que as partes precisem de conhecer antecipadamente a chave
-//! estatica uma da outra (adequado para a primeira ligacao cliente-servidor;
-//! ligacoes servidor-servidor de federacao podem usar Noise_IK, que exige
-//! menos round-trips quando a chave do destino ja e conhecida - TODO futuro).
+//! mutua. Quem liga sabe de antemao a chave do relay e recusa outra
+//! (`new_initiator_to`): as apps trazem-na fixada, e os relays da federacao tem a
+//! uns dos outros na lista.
 
 use snow::{Builder, HandshakeState, TransportState};
 use thiserror::Error;

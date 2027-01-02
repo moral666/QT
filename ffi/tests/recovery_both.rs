@@ -1,6 +1,6 @@
 //! As DUAS pessoas recuperam a conta (12 palavras) em telemoveis novos e continuam a falar.
 //!
-//! Caso real (14/11/2026): Nuno e um tester recuperaram as duas contas quase ao mesmo tempo,
+//! Caso real (14/11/2026): duas pessoas recuperaram as contas quase ao mesmo tempo,
 //! trocaram mensagens, o relay entregou-as (confirmadas pelas apps) e ninguem as viu.
 //!
 //! O relay simulado guarda o ultimo bundle publicado por cada conta: enquanto o segundo ainda

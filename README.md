@@ -4,7 +4,7 @@
 
 **SEALER** é um mensageiro privado: sem número de telefone, sem email, com cifra ponta a ponta e proteção pós-quântica. **QT** é o nome do protocolo e deste repositório.
 
-**Estado:** versão **1.3.0** para Android e iPhone, em acesso antecipado por convite, com dois relays em federação na União Europeia (Estocolmo e Espanha). A seguir: Google Play e App Store.
+**Estado:** versão **1.4.0** para Android e iPhone, em acesso antecipado por convite, com dois relays em federação na União Europeia (Estocolmo e Espanha). A seguir: Google Play e App Store.
 
 [Read this in English →](README.en.md)
 
@@ -46,7 +46,7 @@ Quase todos os mensageiros pedem o número de telefone. Mesmo com as mensagens c
 
 ## Como protege a privacidade
 
-- **Protocolo do tipo Signal:** PQXDH (X25519 + ML-KEM-768, resistente a computadores quânticos) para começar a conversa, Double Ratchet para cada mensagem e Sealed Sender: o remetente vai cifrado dentro da mensagem e o servidor não o guarda (ao enviar, a ligação é a da tua conta, e um servidor mal-intencionado podia associá-la).
+- **Protocolo do tipo Signal:** PQXDH (X25519 + ML-KEM-768) para começar a conversa, com proteção pós-quântica do conteúdo contra quem o grave hoje para o decifrar no futuro (a autenticação é clássica), Double Ratchet para cada mensagem e Sealed Sender: o remetente vai cifrado dentro da mensagem e o servidor não o guarda (ao enviar, a ligação é a da tua conta, e um servidor mal-intencionado podia associá-la).
 - **Chaves que rodam:** as chaves publicadas no servidor (signed pre-key e ML-KEM) rodam a cada 7 dias, e há chaves de uso único, uma por cada conversa nova.
 - **Mensagens do mesmo tamanho:** o texto leva enchimento até 4 tamanhos fixos, por isso o servidor não distingue uma mensagem curta de um recibo.
 - **Ligação protegida:** Noise Protocol por cima de TLS (`wss://`), com a chave do servidor fixada nas apps.
@@ -86,7 +86,7 @@ O desenho aceita mais relays. O protocolo entre relays está na secção 25 de [
 - Distribuição pela Google Play e pela App Store (por agora, a app chega por convite). Já preparado: [`docs/google-play.md`](docs/google-play.md).
 - Mais pessoas ao mesmo tempo em cada relay: a seguir, o próprio relay a tratar do TLS.
 
-**Etapas:** *testes fechados* (0.9.x) → *acesso antecipado* por convite, desde a 1.0.0 (agora, na 1.3.0) → Google Play e App Store. O plano completo está em [`ROADMAP.md`](ROADMAP.md).
+**Etapas:** *testes fechados* (0.9.x) → *acesso antecipado* por convite, desde a 1.0.0 (agora, na 1.4.0) → Google Play e App Store. O plano completo está em [`ROADMAP.md`](ROADMAP.md).
 
 ## Arquitetura
 

@@ -8,8 +8,8 @@
 //!    iPhone), "Tens mensagens novas". A Apple nao recebe o remetente, o conteudo nem o
 //!    `user_id`; so que "algo" chegou para aquele iPhone, e quando.
 //!  - chamadas (`WakeKind::Call`): um push VoIP (PushKit) vazio, `{"qt":"call"}`, com prazo
-//!    de 60 s. O iOS acorda a app, que mostra a chamada pelo CallKit. Como no Android
-//!    (aprovado pelo Nuno a 19/10/2026), a Apple fica a saber o momento de uma chamada.
+//!    de 60 s. O iOS acorda a app, que mostra a chamada pelo CallKit. Como a Google no
+//!    Android, a Apple fica a saber o momento de uma chamada.
 //!  - `WakeKind::CallEnd` nao vai para o iPhone: o iOS obriga cada push VoIP a mostrar uma
 //!    chamada nova. A app aberta pela chamada fica a espera no relay e ve o "desligou" la.
 //!

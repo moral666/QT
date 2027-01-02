@@ -376,12 +376,9 @@ fn caixa_selada_nao_pode_ser_reutilizada_com_outro_envelope() {
     let (a, b, bob_cid, _) = setup();
     let blob1 = a.c.encrypt_sealed(bob_cid.clone(), b"um".to_vec()).unwrap();
     let blob2 = a.c.encrypt_sealed(bob_cid, b"dois".to_vec()).unwrap();
-    // troca o envelope interior do blob1 pelo do blob2 mantendo a caixa do blob1
-    let l1 = u16::from_be_bytes([blob1[1], blob1[2]]) as usize;
-    let l2 = u16::from_be_bytes([blob2[1], blob2[2]]) as usize;
-    let mut mix = blob1[..3 + l1].to_vec();
-    mix.extend_from_slice(&blob2[3 + l2..]);
-    assert!(b.c.decrypt_sealed(mix).is_err());
+    // O conteudo do blob2 com a chave efemera do blob1: [1 versao][32 efemera][resto].
+    assert_eq!((blob1[0], blob1.len()), (3, blob2.len()));
+    assert!(b.c.decrypt_sealed([&blob1[..33], &blob2[33..]].concat()).is_err());
     assert_eq!(b.c.decrypt_sealed(blob1).unwrap().plaintext, b"um");
 }
 

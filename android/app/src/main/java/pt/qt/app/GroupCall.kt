@@ -542,7 +542,7 @@ class GroupCallController(
         val on = _ui.value?.camera == true
         if (on && sender == null) {
             sender = VideoSender(app, a.videoOut()).also { vs ->
-                // Nunca um aviso no ecra sobre a camara (decisao do Nuno, 0.9.67): so o registo.
+                // Nunca um aviso no ecra sobre a camara (0.9.67): so o registo.
                 vs.onError = { Log.w(TAG, "camara: falhou") }
                 vs.onPreview = {
                     vs.previewSize?.let { size -> _ui.update { it?.copy(previewW = size.width, previewH = size.height) } }

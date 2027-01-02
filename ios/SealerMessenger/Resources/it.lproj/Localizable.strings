@@ -35,6 +35,8 @@
 "core_voice_message" = "Messaggio vocale";
 "err_contact_no_keys" = "Il contatto non ha ancora aperto l'app SEALER (deve aprirla una volta).";
 "err_unknown_contact" = "Questo contatto non è più nel tuo elenco.";
+"file_photo_note" = "Una foto inviata come file contiene la data e, se la fotocamera l'ha salvato, il luogo in cui è stata scattata. Inviala come foto per non includerli.";
+"file_video_note" = "Un video contiene la data e, se la fotocamera l'ha salvato, il luogo in cui è stato registrato.";
 "full_screen_later" = "Non ora";
 "full_screen_open" = "Apri impostazioni";
 "full_screen_text" = "Perché una chiamata appaia a schermo intero con il telefono bloccato, Android ha bisogno del tuo permesso. Senza, la chiamata appare solo come una piccola notifica.";
@@ -94,7 +96,7 @@
 "premium_perk_groups" = "Creare gruppi";
 "premium_perk_media" = "Inviare foto, GIF e file fino a 25 MB";
 "premium_perk_receive" = "Senza Premium continui a inviare messaggi di testo e vocali (fino a 10 s), a ricevere tutto e a rispondere alle chiamate";
-"premium_price" = "6 € all'anno";
+"premium_price" = "12 € all'anno";
 "premium_soon" = "Presto su Google Play";
 "premium_title" = "Sealer Premium";
 "premium_title_on" = "Sealer Premium (attivo)";

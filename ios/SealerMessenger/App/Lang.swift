@@ -13,7 +13,7 @@ import Foundation
 enum Lang {
     static let supported = ["pt", "en", "fr", "es", "de", "it", "ja", "zh", "hi", "ar"]
 
-    /// Locale para datas e numeros: o do iPhone, mas em arabe com algarismos 0-9 (decisao do Nuno).
+    /// Locale para datas e numeros: o do iPhone, mas em arabe com algarismos 0-9.
     static var numbersLocale: Locale {
         let cur = Locale.current
         guard cur.language.languageCode?.identifier == "ar" || Bundle.main.preferredLocalizations.first == "ar" else { return cur }

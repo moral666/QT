@@ -1,6 +1,6 @@
 //! Chamadas de GRUPO (0.9.62): ate 5 pessoas (eu e mais 4), voz e video.
 //!
-//! 0.9.70 (decisao do Nuno, 05/11/2026): os GRUPOS deixam de ter chamadas (so mensagens).
+//! 0.9.70: os GRUPOS deixam de ter chamadas (so mensagens).
 //! 0.9.71: a chamada de grupo comeca numa chamada a dois, com "Adicionar a ligacao"
 //! (`group_call_add`). Qualquer participante pode adicionar contactos seus, ate 5 na chamada.
 //! A chamada tem a SUA lista de quem pode estar nela (`roster`: id da conversa -> public ID),
@@ -8,7 +8,7 @@
 //! sessao com ele pelo public ID da lista (`group_call_needing_session`), como nos grupos.
 //! Os ops 1, 2 e 3 (convite, entrei e sai com o id do grupo, 0.9.62 a 0.9.69) sao ignorados.
 //!
-//! DESENHO (aprovado pelo Nuno a 30/10/2026):
+//! DESENHO:
 //!   * Uma chamada de grupo e uma MALHA de chamadas a dois ("pernas"): cada par de
 //!     participantes tem a sua perna, com chaves proprias (`qt_core::call`, da oferta E da
 //!     resposta da perna) e o seu motor (`qt_call::engine`, o mesmo das chamadas a dois). O

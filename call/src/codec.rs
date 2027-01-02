@@ -1,6 +1,6 @@
 //! Opus 1.6.1 (libopus oficial, em C, pelo `opusic-sys`), com DRED e PLC neural.
 //!
-//! Escolhas (aprovadas pelo Nuno a 19/10/2026, "A1 + B1"):
+//! Escolhas:
 //!   * 48 kHz mono, frames de 20 ms (960 amostras), voz em banda larga (SILK 16 kHz).
 //!   * VBR com restricao e um teto de `MAX_OPUS_BYTES`: o pacote cifrado tem tamanho
 //!     fixo na mesma (`qt_core::call`), por isso o tamanho do Opus nao se ve na rede.

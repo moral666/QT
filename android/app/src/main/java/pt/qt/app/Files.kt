@@ -479,6 +479,11 @@ fun SendFileDialog(uri: Uri, onSend: () -> Unit, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val info = remember(uri) { FilePrep.describe(ctx, uri) }
     val tooBig = (info.second ?: 0L) > FilePrep.MAX_BYTES
+    // O que vai dentro de uma foto ou de um video e a pessoa nao ve.
+    val note = remember(uri) {
+        val type = ctx.contentResolver.getType(uri).orEmpty()
+        if (type.startsWith("image/")) R.string.file_photo_note else if (type.startsWith("video/")) R.string.file_video_note else null
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(s(R.string.t_enviar_ficheiro)) },
@@ -492,6 +497,7 @@ fun SendFileDialog(uri: Uri, onSend: () -> Unit, onDismiss: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = if (tooBig) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (note != null && !tooBig) Text(s(note), style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = { TextButton(onClick = onSend, enabled = !tooBig) { Text(s(R.string.t_enviar)) } },

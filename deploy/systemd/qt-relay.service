@@ -41,6 +41,9 @@ LimitNOFILE=65536
 # Sem ficheiros de core dump: um crash nao pode deixar a chave privada Noise
 # do relay (que esta em memoria) escrita no disco.
 LimitCORE=0
+# Pela mesma razao, nem com pouca memoria o kernel passa para a swap o que e so desta memoria: as
+# chaves, quem esta ligado e as contagens do dia.
+MemorySwapMax=0
 
 # --- Isolamento ---
 NoNewPrivileges=yes

@@ -39,7 +39,9 @@ fn contents(path: &str) -> (BTreeMap<String, Vec<String>>, BTreeMap<String, Vec<
     let names: Vec<String> =
         c.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
     for t in names.into_iter().filter(|t| t != "kv") {
-        let mut stmt = c.prepare(&format!("SELECT * FROM {t}")).unwrap();
+        // As one-time prekeys ganham a coluna com a hora do lote; o que ja tinham fica igual.
+        let columns = if t == "one_time_prekeys" { "id, private" } else { "*" };
+        let mut stmt = c.prepare(&format!("SELECT {columns} FROM {t}")).unwrap();
         let n = stmt.column_count();
         let rows = stmt.query_map([], |r| Ok((0..n).map(|i| format!("{:?}", r.get_ref(i).unwrap())).collect::<Vec<_>>().join(","))).unwrap();
         tables.insert(t, rows.map(|r| r.unwrap()).collect());

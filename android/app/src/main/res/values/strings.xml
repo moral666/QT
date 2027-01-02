@@ -78,6 +78,8 @@
     <string name="t_enviar_ficheiro">Enviar ficheiro</string>
     <string name="t_o_ficheiro_tem_mais_de_25">O ficheiro tem mais de 25 MB e não pode ser enviado.</string>
     <string name="t_vai_tal_como_esta_cifrado_no">Vai tal como está, cifrado no teu telemóvel antes de sair.</string>
+    <string name="file_photo_note">Uma foto enviada como ficheiro leva a data e, se a câmara o guardou, o local onde foi tirada. Envia-a como foto para ir sem isso.</string>
+    <string name="file_video_note">Um vídeo leva a data e, se a câmara o guardou, o local onde foi gravado.</string>
     <string name="t_n_pessoas">%1$s pessoas</string>
     <string name="t_informacao_do_grupo">Informação do grupo</string>
     <string name="t_a_carregar_mensagens_anteriores">A carregar mensagens anteriores…</string>
@@ -382,7 +384,7 @@
     <string name="recovery_restored">Conta recuperada. As conversas recomeçam sozinhas.</string>
     <string name="premium_title">Sealer Premium</string>
     <string name="premium_title_on">Sealer Premium (ativo)</string>
-    <string name="premium_price">6 € por ano</string>
+    <string name="premium_price">12 € por ano</string>
     <string name="premium_active">O teu Premium está ativo. Obrigado por apoiares o Sealer.</string>
     <string name="premium_free_text">As mensagens de texto são e serão sempre grátis.</string>
     <string name="premium_unlocks">O Premium desbloqueia:</string>

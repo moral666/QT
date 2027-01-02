@@ -1,6 +1,6 @@
 //! Chamadas de voz 1 a 1: sinalizacao dentro do Double Ratchet (tipo 11).
 //!
-//! DESENHO (aprovado pelo Nuno a 19/10/2026, ver docs/protocol-spec.md, seccao 18):
+//! DESENHO (ver docs/protocol-spec.md, seccao 18):
 //!   * A oferta, o "a tocar", a resposta e o desligar vao como mensagens cifradas
 //!     iguais as outras (envelope v3 com enchimento): o relay nao sabe que e uma
 //!     chamada pelo conteudo. A oferta e o cancelamento antes de atender tocam a
@@ -13,8 +13,7 @@
 //!   * O audio comeca SEMPRE pelo relay. LIGACAO DIRETA (P2P, fase 5) AUTOMATICA, ja na
 //!     primeira chamada, so depois de atender e so se, DESTE lado, o outro estiver nos
 //!     contactos (`call_contacts_sync`) e nao bloqueado (`p2p_allowed`). Sem janela de aviso,
-//!     opcao, verificacao, QR nem codigos (decisao do Nuno a 23/10/2026, 0006; substitui o OK
-//!     por contacto do 0005). Cada lado ve o IP do outro (protocol-spec, threat model):
+//!     opcao, verificacao, QR nem codigos. Cada lado ve o IP do outro (protocol-spec, threat model):
 //!       1. cada lado que cumpre a regra envia "posso" (op 5, sem enderecos);
 //!       2. so quem enviou "posso" E recebeu o "posso" do outro envia os seus enderecos
 //!          (op 6). Assim so ha enderecos entre contactos MUTUOS: quem nao tem o outro nos
@@ -37,7 +36,8 @@
 //!     segue sozinho (op 8) e quem atendeu escolhe se ve, como num pedido normal.
 //!   * ANUNCIO "tenho video" fora de uma chamada (op 7 com o call_id fixo `CAPS_ANNOUNCE_ID`):
 //!     uma vez por contacto (`call_contacts_sync`), para o botao da videochamada so aparecer
-//!     a quem tem video (`call_video_contacts`).
+//!     a quem tem video (`call_video_contacts`). Desde a 1.4.0 diz tambem que esta app abre
+//!     envelopes fechados por inteiro (`CAP_SEALED_V3`), para as conversas que ja existiam.
 //!   * Ligamos os dois ao mesmo tempo um ao outro: fica a chamada com o call_id menor;
 //!     quem tinha a outra recebe `Ended(Cancelled)` dela e `Incoming` da que fica.
 //!   * So contactos (`call_contacts_sync`) fazem tocar. Uma oferta de outra pessoa e recusada
@@ -91,6 +91,9 @@ const OP_VIDEO: u8 = 8;
 const CAP_VIDEO: u8 = 1;
 /// Op 7 de quem liga, logo a seguir a oferta: videochamada (a camara de quem liga comeca ligada).
 const CAP_VIDEO_CALL: u8 = 2;
+/// Esta app abre envelopes fechados por inteiro (ver `peer_ids::opens_v3`). Vai em todas as ops 7; as
+/// apps ate a 1.3.0 so leem as duas marcas de cima.
+const CAP_SEALED_V3: u8 = 4;
 /// call_id da op 7 fora de uma chamada (anuncio "tenho video"). Fixo: uma app sem chamadas
 /// mostra "atualiza a app" uma so vez; uma app com chamadas ignora-a (nao e a chamada atual).
 const CAPS_ANNOUNCE_ID: [u8; 16] = *b"QT-CAPS-v1\0\0\0\0\0\0";
@@ -107,7 +110,7 @@ pub(crate) const MAX_ADDR_LISTS: u8 = 20;
 /// Um sinal de chamada que nao saiu neste prazo ja nao serve para nada.
 const SIGNAL_TTL_MS: i64 = 2 * 60 * 1000;
 /// Esta nos meus contactos (a lista e da app: `call_contacts_sync`).
-const KV_CONTACT: &str = "call:contact:";
+pub(crate) const KV_CONTACT: &str = "call:contact:";
 /// Resposta a antiga janela de aviso da ligacao direta (0005). Ja nao se usa: apagada no
 /// `call_contacts_sync` (o P2P e automatico entre contactos mutuos desde o 0006).
 const KV_DIRECT_OLD: &str = "call:direct:";
@@ -630,7 +633,7 @@ fn video_on_answered(client: &QtClient, c: &st::rusqlite::Connection, call: &mut
     if call.state != State::Active || call.video.caps_sent || !capable {
         return Ok(());
     }
-    queue(client, c, &call.contact.clone(), &encode(OP_CAPS, &call.id, &[CAP_VIDEO]), None)?;
+    queue(client, c, &call.contact.clone(), &encode(OP_CAPS, &call.id, &[CAP_VIDEO | CAP_SEALED_V3]), None)?;
     call.video.caps_sent = true;
     Ok(())
 }
@@ -788,6 +791,7 @@ pub(crate) fn on_call(
         }
         OP_CAPS if rest.len() == 1 => {
             let video = rest[0] & CAP_VIDEO != 0;
+            crate::peer_ids::set_opens_v3(c, cid, rest[0] & CAP_SEALED_V3 != 0)?;
             if !is_current {
                 // Anuncio fora de uma chamada (ou uma op 7 atrasada): so guarda se tem video.
                 return Ok(if set_peer_video(c, cid, video)? { ReceiveResult::Updated { contact_id: cid.to_string() } } else { no_change });
@@ -963,7 +967,7 @@ impl QtClient {
         let item = queue(self, &tx, &contact_id, &plain, Some(CallWake::Call))?;
         if video {
             // Depois da oferta (mesma ordem na outbox): sem campainha, so muda o texto do toque.
-            queue(self, &tx, &contact_id, &encode(OP_CAPS, &id, &[CAP_VIDEO | CAP_VIDEO_CALL]), None)?;
+            queue(self, &tx, &contact_id, &encode(OP_CAPS, &id, &[CAP_VIDEO | CAP_VIDEO_CALL | CAP_SEALED_V3]), None)?;
         }
         tx.commit()?;
         let outbox_id = parse_call_id(&item.outbox_id)?;
@@ -1215,7 +1219,7 @@ impl QtClient {
         }
         let mut sorted: Vec<&String> = wanted.iter().collect();
         sorted.sort();
-        let caps = if capable { CAP_VIDEO } else { 0 };
+        let caps = if capable { CAP_VIDEO | CAP_SEALED_V3 } else { 0 };
         let mut n = 0;
         for cid in sorted {
             st::kv_set(&tx, &format!("{KV_CONTACT}{cid}"), &[1])?;
@@ -1940,6 +1944,23 @@ mod p2p_tests {
         // Sessao nova (B reinstalou): o anuncio volta a seguir.
         forget_sent(&a.c.lock().unwrap(), &b.cid()).unwrap();
         assert_eq!(a.c.call_contacts_sync(vec![b.cid()]).unwrap(), 1);
+    }
+
+    /// Conversas de antes da 1.4.0: o anuncio diz se a app abre envelopes fechados por inteiro. O das
+    /// apps antigas so diz que tem video.
+    #[test]
+    fn anuncio_diz_que_envelopes_a_app_abre() {
+        let (a, b) = pair();
+        let opens = |p: &Peer, other: &Peer| crate::peer_ids::opens_v3(&p.c.lock().unwrap(), &other.cid()).unwrap();
+        for (p, other) in [(&a, &b), (&b, &a)] {
+            crate::peer_ids::set_opens_v3(&p.c.lock().unwrap(), &other.cid(), false).unwrap();
+        }
+        a.add(&b);
+        assert!(opens(&b, &a) && !opens(&a, &b));
+        let old = encode(OP_CAPS, &CAPS_ANNOUNCE_ID, &[CAP_VIDEO]);
+        queue_until(&a.c, &a.c.lock().unwrap(), &b.cid(), &old, None, 0).unwrap();
+        deliver(&a, &b);
+        assert!(!opens(&b, &a));
     }
 
     /// Uma chamada atendida e longa sem "tenho video" do outro: ele deixou de ter video.

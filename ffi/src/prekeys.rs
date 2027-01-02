@@ -12,6 +12,9 @@
 //!   `OPK_BATCH` chaves publicas, que substitui as que o relay tinha. O relay entrega
 //!   uma a cada pedido de bundle e apaga-a. As privadas ficam no storage ate serem
 //!   usadas, ou ate `KEEP_OPK_SECS` depois do lote.
+//! - **O que o bundle nao conta:** quem tem o Public ID pode pedir o bundle. A data da signed
+//!   pre-key vai arredondada ao dia e os numeros das one-time prekeys sao ao acaso: a hora certa e
+//!   numeros seguidos diziam quando a app foi aberta, em quantos dias e quanta gente pediu o bundle.
 //! - **Prova de trabalho:** calculada uma vez (uns segundos) e guardada; vai em todos
 //!   os registos, e o relay so a verifica quando a conta e nova (ver `qt_core::pow`).
 
@@ -25,8 +28,9 @@ const KV_SPK_TS: &str = "spk_ts";
 const KV_SPK_OLD: &str = "spk_old:";
 const KV_PQ_ID: &str = "pq_id";
 const KV_OPK_UPLOAD: &str = "opk_upload_ts";
+/// Bases ate a 1.3.0 (ver `date_old_batches`).
 const KV_OPK_BATCHES: &str = "opk_batches";
-pub(crate) const KV_OPK_NEXT: &str = "opk_next";
+const KV_OPK_NEXT: &str = "opk_next";
 const KV_POW: &str = "pow_nonce";
 const KV_POW_LIGHT: &str = "pow_light";
 
@@ -42,8 +46,16 @@ pub const OPK_UPLOAD_EVERY_SECS: u64 = 86_400;
 /// Durante quanto tempo se guardam as privadas de um lote (fila do relay: 30 dias).
 pub const KEEP_OPK_SECS: u64 = 35 * 86_400;
 /// Bundle de um contacto: mais antigo do que isto (ou no futuro) e recusado.
-pub const MAX_BUNDLE_AGE_SECS: u64 = 90 * 86_400;
-pub const MAX_BUNDLE_FUTURE_SECS: u64 = 86_400;
+pub const MAX_BUNDLE_AGE_SECS: u64 = 90 * DAY;
+pub const MAX_BUNDLE_FUTURE_SECS: u64 = DAY;
+/// Quanto pode um bundle ser mais antigo do que outro ja visto do mesmo contacto. A folga e para um
+/// relay que voltou de uma copia, ou que esteve parado, e ainda tem o bundle de uma rotacao atras.
+pub const MAX_BUNDLE_BACK_SECS: u64 = 2 * ROTATE_SECS;
+/// Marca no numero da prekey ML-KEM publicada: esta app abre envelopes fechados por inteiro
+/// (`qt_core::sealed_sender::seal_envelope`). O numero esta assinado, por isso um relay nao a tira. As
+/// apps ate a 1.3.0 devolvem o numero tal como veio, sem lhe ligar.
+pub(crate) const OPENS_SEALED_V3: u32 = 1 << 31;
+const DAY: u64 = 86_400;
 
 pub(crate) fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -97,7 +109,7 @@ pub(crate) fn load_spk(c: &st::rusqlite::Connection, ident: &st::StoredIdentity,
 }
 
 /// Troca a signed pre-key e a prekey ML-KEM se tiverem mais de `ROTATE_SECS`.
-/// Devolve (numero da spk, hora de criacao da spk, numero da prekey PQ) atuais.
+/// Devolve (numero da spk, dia em que a spk foi criada, numero da prekey PQ) atuais.
 /// Corre dentro da transacao do chamador.
 pub(crate) fn rotate_if_due(c: &st::rusqlite::Connection, ident: &mut st::StoredIdentity) -> Result<(u32, u64, u32), QtError> {
     let mut spk_id = current_spk_id(c)?;
@@ -131,22 +143,47 @@ pub(crate) fn rotate_if_due(c: &st::rusqlite::Connection, ident: &mut st::Stored
         }
         crate::old_sessions::prune(c, spk_id, pq_id)?;
     }
-    Ok((spk_id, created, pq_id))
+    Ok((spk_id, created - created % DAY, pq_id))
 }
 
-/// Gera `count` one-time prekeys novas (numeros nunca reutilizados), guarda as
-/// privadas e devolve (numero, publica).
-pub(crate) fn new_one_time_prekeys(c: &st::rusqlite::Connection, count: u32) -> Result<Vec<(u32, [u8; 32])>, QtError> {
-    let mut next = get_u32(c, KV_OPK_NEXT)?.unwrap_or(1);
+/// Gera um lote de `count` one-time prekeys com numeros ao acaso, guarda as privadas e devolve
+/// (numero, publica).
+pub(crate) fn new_one_time_prekeys(c: &st::rusqlite::Connection, count: u32, created_at: u64) -> Result<Vec<(u32, [u8; 32])>, QtError> {
     let mut out = Vec::with_capacity(count as usize);
-    for _ in 0..count {
+    while out.len() < count as usize {
+        let mut id = [0u8; 4];
+        getrandom::getrandom(&mut id).map_err(|_| QtError::Crypto)?;
+        let id = u32::from_be_bytes(id);
         let kp = DhKeyPair::generate();
-        st::save_one_time_prekey(c, next, &kp)?;
-        out.push((next, kp.public.to_bytes()));
-        next = next.checked_add(1).ok_or(QtError::Storage)?;
+        // O 0 quer dizer "sem prekey", e um numero que ja exista fica com quem o tem.
+        if id != 0 && st::add_one_time_prekey(c, id, &kp, created_at)? {
+            out.push((id, kp.public.to_bytes()));
+        }
     }
-    st::kv_set(c, KV_OPK_NEXT, &next.to_be_bytes())?;
     Ok(out)
+}
+
+/// Um lote como vai para o relay (`[4 numero BE][32 publica]` por chave), que as entrega por esta
+/// ordem. E a das chaves publicas: a dos numeros dizia a quem recebe uma quantas ja tinham saido. Um
+/// lote repetido vai igual.
+fn to_wire(mut keys: Vec<(u32, [u8; 32])>) -> Vec<Vec<u8>> {
+    keys.sort_by_key(|(_, public)| *public);
+    keys.into_iter().map(|(id, public)| [&id.to_be_bytes()[..], &public].concat()).collect()
+}
+
+/// Bases ate a 1.3.0: os numeros eram seguidos e a hora de cada lote estava a parte
+/// (`[4 primeiro numero BE][8 hora BE]` por lote, do mais antigo ao mais novo). Passa para as prekeys.
+fn date_old_batches(c: &st::rusqlite::Connection, now: u64) -> Result<(), QtError> {
+    if st::kv_get(c, KV_OPK_NEXT)?.is_none() {
+        return Ok(());
+    }
+    for b in st::kv_get(c, KV_OPK_BATCHES)?.unwrap_or_default().as_chunks::<12>().0.iter().rev() {
+        let (start, at) = (u32::from_be_bytes([b[0], b[1], b[2], b[3]]), u64::from_be_bytes([b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11]]));
+        st::date_one_time_prekeys(c, start, at)?;
+    }
+    st::date_one_time_prekeys(c, 0, now)?;
+    st::kv_delete(c, KV_OPK_BATCHES)?;
+    Ok(st::kv_delete(c, KV_OPK_NEXT)?)
 }
 
 /// O proximo registo leva um lote novo, mesmo que tenha ido um ha menos de um dia.
@@ -155,63 +192,28 @@ pub(crate) fn reset_upload(c: &st::rusqlite::Connection) -> Result<(), QtError> 
     Ok(())
 }
 
-/// Se passou um dia desde o ultimo lote, gera um lote novo para enviar ao relay
-/// (`[4 numero BE][32 publica]` por chave) e apaga as privadas dos lotes com mais de
-/// `KEEP_OPK_SECS`. `None`: ainda nao e altura.
+/// Se passou um dia desde o ultimo lote, gera um lote novo para enviar ao relay e apaga as privadas
+/// dos lotes com mais de `KEEP_OPK_SECS`. `None`: ainda nao e altura.
 pub(crate) fn one_time_prekeys_to_upload(c: &st::rusqlite::Connection) -> Result<Option<Vec<Vec<u8>>>, QtError> {
     let t = now();
-    if let Some(last) = get_u64(c, KV_OPK_UPLOAD)? {
-        if t.saturating_sub(last) < OPK_UPLOAD_EVERY_SECS {
-            return Ok(None);
-        }
+    if get_u64(c, KV_OPK_UPLOAD)?.is_some_and(|last| t.saturating_sub(last) < OPK_UPLOAD_EVERY_SECS) {
+        return Ok(None);
     }
-    let keys = new_one_time_prekeys(c, OPK_BATCH)?;
-    let start = keys.first().map(|k| k.0).unwrap_or(1);
-    // Lotes: [4 primeiro numero BE][8 hora BE] por lote, do mais antigo ao mais novo.
-    let stored = st::kv_get(c, KV_OPK_BATCHES)?.unwrap_or_default();
-    let mut batches: Vec<(u32, u64)> = stored
-        .as_chunks::<12>()
-        .0
-        .iter()
-        .map(|b| (u32::from_be_bytes([b[0], b[1], b[2], b[3]]), u64::from_be_bytes([b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11]])))
-        .collect();
-    batches.push((start, t));
-    batches.retain(|(_, at)| t.saturating_sub(*at) < KEEP_OPK_SECS);
-    if let Some((oldest, _)) = batches.first() {
-        st::delete_one_time_prekeys_below(c, *oldest)?;
-    }
-    let packed: Vec<u8> = batches.iter().flat_map(|(s, at)| s.to_be_bytes().into_iter().chain(at.to_be_bytes())).collect();
-    st::kv_set(c, KV_OPK_BATCHES, &packed)?;
+    date_old_batches(c, t)?;
+    let keys = new_one_time_prekeys(c, OPK_BATCH, t)?;
+    st::delete_one_time_prekeys_before(c, t.saturating_sub(KEEP_OPK_SECS))?;
     st::kv_set(c, KV_OPK_UPLOAD, &t.to_be_bytes())?;
-    Ok(Some(
-        keys.into_iter()
-            .map(|(id, public)| {
-                let mut v = id.to_be_bytes().to_vec();
-                v.extend_from_slice(&public);
-                v
-            })
-            .collect(),
-    ))
+    Ok(Some(to_wire(keys)))
 }
 
 /// O ultimo lote de one-time prekeys, para um registo repetido (o relay nao chegou a responder):
 /// as que ainda nao foram usadas. Assim uma conta que demora a registar-se nao gera um lote por
 /// tentativa. `None`: nao ha lote do ultimo dia.
 pub(crate) fn last_batch(c: &st::rusqlite::Connection) -> Result<Option<Vec<Vec<u8>>>, QtError> {
-    if get_u64(c, KV_OPK_UPLOAD)?.is_none() {
-        return Ok(None);
-    }
-    let stored = st::kv_get(c, KV_OPK_BATCHES)?.unwrap_or_default();
-    let Some(last) = stored.as_chunks::<12>().0.last() else { return Ok(None) };
-    let start = u32::from_be_bytes([last[0], last[1], last[2], last[3]]);
-    let mut out = Vec::new();
-    for id in start..start.saturating_add(OPK_BATCH) {
-        match st::load_one_time_prekey(c, id) {
-            Ok(k) => out.push([&id.to_be_bytes()[..], k.public.as_bytes()].concat()),
-            Err(_) => continue,
-        }
-    }
-    Ok((!out.is_empty()).then_some(out))
+    let Some(at) = get_u64(c, KV_OPK_UPLOAD)? else { return Ok(None) };
+    date_old_batches(c, at)?;
+    let keys: Vec<_> = st::one_time_prekeys_of(c, at, OPK_BATCH)?.into_iter().map(|(id, k)| (id, k.public.to_bytes())).collect();
+    Ok((!keys.is_empty()).then(|| to_wire(keys)))
 }
 
 /// `nonce` da prova de trabalho guardado (se ja foi calculado) e a prova leve dele.
@@ -263,14 +265,14 @@ mod tests {
         let (alice, _) = client("rot_a");
         let (bob, _) = client("rot_b");
         let b1 = peer_bundle_from_relay_bytes(bob.publishable_bundle().unwrap()).unwrap();
-        assert_eq!((b1.signed_pre_key_id, b1.pq_pre_key_id), (FIRST_ID, FIRST_ID));
+        assert_eq!((b1.signed_pre_key_id, b1.pq_pre_key_id), (FIRST_ID, FIRST_ID | OPENS_SEALED_V3));
         // A Alice inicia com o bundle antigo; entretanto o Bob roda as chaves.
         let bob_pid = bob.export_public_identity().unwrap().public_id;
         let cid = alice.start_session(bob_pid, b1).unwrap();
         let env = alice.encrypt(cid, b"ainda com a chave antiga".to_vec()).unwrap();
         age_spk(&bob, ROTATE_SECS + 10);
         let b2 = peer_bundle_from_relay_bytes(bob.publishable_bundle().unwrap()).unwrap();
-        assert_eq!((b2.signed_pre_key_id, b2.pq_pre_key_id), (2, 2));
+        assert_eq!((b2.signed_pre_key_id, b2.pq_pre_key_id), (2, 2 | OPENS_SEALED_V3));
         // Publicar outra vez logo a seguir nao volta a rodar.
         let b3 = peer_bundle_from_relay_bytes(bob.publishable_bundle().unwrap()).unwrap();
         assert_eq!(b3.signed_pre_key_id, 2);
@@ -343,20 +345,74 @@ mod tests {
         assert_eq!(st::count_one_time_prekeys(&c.lock().unwrap()).unwrap(), 2 * OPK_BATCH);
     }
 
+    fn ids(batch: &[Vec<u8>]) -> Vec<u32> {
+        batch.iter().map(|k| u32::from_be_bytes(k[..4].try_into().unwrap())).collect()
+    }
+
     #[test]
     fn lotes_antigos_sao_apagados() {
         let (c, _) = client("opk_old");
         let conn = c.lock().unwrap();
-        let first = one_time_prekeys_to_upload(&conn).unwrap().unwrap();
-        let first_id = u32::from_be_bytes(first[0][..4].try_into().unwrap());
+        let first = ids(&one_time_prekeys_to_upload(&conn).unwrap().unwrap());
         // O lote tem mais de 35 dias e ja passou um dia desde o envio.
         let old = now() - KEEP_OPK_SECS - 10;
-        let mut b = first_id.to_be_bytes().to_vec();
-        b.extend_from_slice(&old.to_be_bytes());
-        st::kv_set(&conn, KV_OPK_BATCHES, &b).unwrap();
+        conn.execute("UPDATE one_time_prekeys SET created_at = ?1", [old as i64]).unwrap();
         st::kv_set(&conn, KV_OPK_UPLOAD, &old.to_be_bytes()).unwrap();
         assert!(one_time_prekeys_to_upload(&conn).unwrap().is_some());
-        assert!(st::load_one_time_prekey(&conn, first_id).is_err(), "lote antigo apagado");
+        assert!(first.iter().all(|id| st::load_one_time_prekey(&conn, *id).is_err()), "lote antigo apagado");
         assert_eq!(st::count_one_time_prekeys(&conn).unwrap(), OPK_BATCH);
+    }
+
+    #[test]
+    fn o_bundle_nao_diz_a_hora_nem_quantas_prekeys_ja_sairam() {
+        let (c, _) = client("meta");
+        let b = peer_bundle_from_relay_bytes(c.publishable_bundle().unwrap()).unwrap();
+        assert_eq!(b.created_at % DAY, 0, "so o dia");
+        assert!(now() - b.created_at < DAY + 60);
+        let conn = c.lock().unwrap();
+        let sent = ids(&one_time_prekeys_to_upload(&conn).unwrap().unwrap());
+        // Ao acaso em toda a gama, e a ordem em que o relay as entrega nao e a dos numeros.
+        assert!(sent.iter().any(|id| *id > u32::MAX / 2) && sent.iter().any(|id| *id < u32::MAX / 2));
+        let rising = sent.windows(2).filter(|w| w[0] < w[1]).count();
+        assert!((20..80).contains(&rising), "{rising} subidas em 99");
+    }
+
+    /// Como a 1.3.0 deixa a base: numeros seguidos, e a hora de cada lote a parte.
+    fn as_1_3_0(c: &st::rusqlite::Connection, batches: &[(u32, u64)]) {
+        c.execute("DELETE FROM one_time_prekeys", []).unwrap();
+        let mut packed = Vec::new();
+        for (start, at) in batches {
+            for id in *start..*start + OPK_BATCH {
+                st::save_one_time_prekey(c, id, &DhKeyPair::generate()).unwrap();
+            }
+            packed.extend([&start.to_be_bytes()[..], &at.to_be_bytes()].concat());
+            st::kv_set(c, KV_OPK_NEXT, &(start + OPK_BATCH).to_be_bytes()).unwrap();
+            st::kv_set(c, KV_OPK_UPLOAD, &at.to_be_bytes()).unwrap();
+        }
+        st::kv_set(c, KV_OPK_BATCHES, &packed).unwrap();
+    }
+
+    #[test]
+    fn lotes_de_uma_base_da_1_3_0_mantem_o_prazo() {
+        let (c, _) = client("opk_130");
+        let conn = c.lock().unwrap();
+        as_1_3_0(&conn, &[(1, now() - KEEP_OPK_SECS - 10), (101, now() - 2 * DAY)]);
+        assert_eq!(one_time_prekeys_to_upload(&conn).unwrap().unwrap().len(), OPK_BATCH as usize);
+        assert!((1..=100).all(|id| st::load_one_time_prekey(&conn, id).is_err()), "fora do prazo");
+        assert!((101..=200).all(|id| st::load_one_time_prekey(&conn, id).is_ok()), "ainda podem chegar mensagens com elas");
+        assert_eq!(st::count_one_time_prekeys(&conn).unwrap(), 2 * OPK_BATCH);
+        assert!(st::kv_get(&conn, KV_OPK_BATCHES).unwrap().is_none() && st::kv_get(&conn, KV_OPK_NEXT).unwrap().is_none());
+        // Passado o prazo delas, saem tambem.
+        conn.execute("UPDATE one_time_prekeys SET created_at = created_at - ?1", [(KEEP_OPK_SECS - DAY) as i64]).unwrap();
+        st::kv_set(&conn, KV_OPK_UPLOAD, &(now() - DAY).to_be_bytes()).unwrap();
+        one_time_prekeys_to_upload(&conn).unwrap().unwrap();
+        assert!((101..=200).all(|id| st::load_one_time_prekey(&conn, id).is_err()));
+
+        // Registo por confirmar ao atualizar: volta a seguir o mesmo lote.
+        as_1_3_0(&conn, &[(301, now() - 3 * DAY), (401, now() - 60)]);
+        assert!(one_time_prekeys_to_upload(&conn).unwrap().is_none());
+        let mut again = ids(&last_batch(&conn).unwrap().unwrap());
+        again.sort();
+        assert_eq!(again, (401..=500).collect::<Vec<_>>());
     }
 }

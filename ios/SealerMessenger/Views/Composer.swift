@@ -195,6 +195,7 @@ struct SendFileSheet: View {
             if let size { Text(formatSize(size)).font(.sBodyMedium) }
             Text(tooBig ? s("t_o_ficheiro_tem_mais_de_25") : s("t_vai_tal_como_esta_cifrado_no"))
                 .font(.sBodySmall).foregroundStyle(tooBig ? c.error : c.onSurfaceVariant)
+            if let note = FilePrep.note(url), !tooBig { Text(note).font(.sBodySmall) }
             HStack {
                 Spacer()
                 Button(s("t_cancelar"), action: onCancel)

@@ -1,16 +1,14 @@
 //! qt_server
 //!
-//! Servidor/relay: recebe mensagens ja cifradas (Double Ratchet, de
-//! `core/`), guarda-as em fila, e entrega-as ao destinatario - sem nunca
-//! conseguir ler o conteudo. Tambem serve como diretorio de pre-keys
-//! publicas para permitir handshakes assincronos (destinatario offline).
+//! O relay: recebe mensagens ja cifradas, guarda-as em fila e entrega-as ao destinatario, sem nunca
+//! conseguir ler o conteudo. Serve tambem os bundles de chaves publicas, para se poder escrever a quem
+//! esta desligado, e guarda os anexos cifrados. Ha dois programas: `relay_server` (mensagens) e
+//! `call_relay` (chamadas de voz).
 //!
-//! NOTA DE ARQUITETURA: esta implementacao vive no mesmo workspace que
-//! `core/` e `transport/` por conveniencia de desenvolvimento/testes.
-//! Conforme decidido em CONTRIBUTING.md, antes de um deployment real este
-//! crate deve ser extraido para um repositorio separado
-//! (`secure-messenger-server`), ja que quem so quer fazer self-host do
-//! servidor nao precisa clonar os clientes.
+//! Tudo o que um cliente pede passa por `connection.rs`, com a conta ja autenticada pela assinatura
+//! dela. As contas e as filas estao no disco (`base.rs`, `contas.rs`, `filas.rs`), cifradas, e a
+//! resposta so sai depois de a escrita la estar. Protocolo: docs/protocol-spec.md, secoes 11 e
+//! seguintes. Instalacao: docs/deploy-wss.md.
 
 pub mod backups;
 pub mod base;

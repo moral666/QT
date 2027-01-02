@@ -2421,7 +2421,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun sendVoice(contact: Contact, file: File, durationMs: Long) = sendVoiceTo(contact.contactId, file, durationMs)
 
     /**
-     * Voz para uma conversa a dois ou de grupo ("g:..."). Gratis desde a 0.9.73 (decisao do Nuno):
+     * Voz para uma conversa a dois ou de grupo ("g:..."). Gratis desde a 0.9.73:
      * as contas sem premium enviam texto e mensagens de voz ate 10 s; fotos, GIFs e ficheiros sao pagos.
      */
     fun sendVoiceTo(conversationId: String, file: File, durationMs: Long) = io {
@@ -3839,7 +3839,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val a = callAudio ?: return
             val front = _ui.value.call?.video?.front ?: true
             videoSender = VideoSender(getApplication(), a.videoOut()).also { vs ->
-                // Nunca um aviso no ecra sobre a camara (decisao do Nuno, 0.9.67): so o registo.
+                // Nunca um aviso no ecra sobre a camara (0.9.67): so o registo.
                 vs.onError = { CallDiag.log(TAG, "camara: falhou") }
                 vs.onPreview = {
                     val size = vs.previewSize

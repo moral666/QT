@@ -24,7 +24,7 @@ struct Contact: Equatable, Hashable, Identifiable, Sendable {
     }
 }
 
-/// Intervalo entre duas mudancas do nome de um contacto (decisao do Nuno, 0.9.72): 10 minutos.
+/// Intervalo entre duas mudancas do nome de um contacto (0.9.72): 10 minutos.
 let contactRenameCooldownMs: Int64 = 10 * 60 * 1000
 
 /// Minutos que faltam, arredondados para cima (nunca 0 enquanto falta alguma coisa).

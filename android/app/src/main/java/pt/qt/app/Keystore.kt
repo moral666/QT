@@ -430,7 +430,7 @@ class StorageKeyProvider(
  * NOTA sobre setUnlockedDeviceRequired(true): com o ecra bloqueado a chave nao pode ser
  * usada, logo a base de dados nao abre em segundo plano com o aparelho bloqueado.
  *
- * Desde a 0.9.6 (chamadas com a app fechada, aprovado pelo Nuno a 19/10/2026, "1B") a chave
+ * Desde a 0.9.6 (chamadas com a app fechada) a chave
  * do SQLCipher e a camada exterior da lista de contactos usam uma chave DEDICADA
  * (`BACKGROUND_ALIAS`) sem essa restricao: funciona com o telemovel bloqueado, mas so depois
  * do primeiro desbloqueio desde que ligou (antes disso os ficheiros da app nem estao

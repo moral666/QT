@@ -21,7 +21,7 @@ da pessoa (a chave pública que o servidor guarda) declara-se.
 
 | Pergunta | Resposta |
 |---|---|
-| A app recolhe ou partilha algum dos tipos de dados exigidos? | **Sim** (só o ID, ver abaixo) |
+| A app recolhe ou partilha algum dos tipos de dados exigidos? | **Sim** (ver abaixo) |
 | Todos os dados recolhidos são cifrados em trânsito? | **Sim** (TLS mais Noise até ao servidor) |
 | Que métodos de criação de conta a app suporta? | **Outro**: "A conta é um par de chaves criado no telemóvel, sem nome de utilizador, palavra-passe, telefone nem email." |
 | Dás aos utilizadores uma forma de pedir a eliminação dos dados? | **Sim** |
@@ -29,7 +29,7 @@ da pessoa (a chave pública que o servidor guarda) declara-se.
 
 ### Tipos de dados
 
-Marcar **só** isto:
+Marcar isto, e o identificador das notificações (última secção):
 
 **Informações pessoais → IDs de utilizador (User IDs)**
 
@@ -44,9 +44,22 @@ Marcar **só** isto:
 Porquê: o servidor guarda o ID (a chave pública de identidade) e o pacote de chaves públicas
 para que outros possam iniciar uma conversa, e usa o ID para guardar as mensagens à espera.
 
+**Mensagens → Outras mensagens na app** e **Fotos e vídeos → Fotos**
+
+| Pergunta | Mensagens | Fotos |
+|---|---|---|
+| Recolhido | **Sim** | **Sim** |
+| Partilhado | **Não** | **Não** |
+| Obrigatório ou opcional | **Opcional** | **Opcional** |
+| Finalidade | **Prevenção de fraudes, segurança e conformidade** | **Funcionalidade da app** |
+
+Porquê: a cifra ponta a ponta só dispensa a declaração quando nem o programador consegue ler. Numa denúncia,
+a pessoa escolhe até 20 mensagens e cifra-as para a equipa, que as lê. Na Comunidade, a foto de perfil de quem
+tem medalha também vai cifrada para a equipa. Todas as outras mensagens e fotos ficam de fora desta conta.
+
 **Não marcar** (e porquê):
 
-- Mensagens, fotos, imagens, GIFs: cifra ponta a ponta, o servidor não os consegue ler.
+- As mensagens, fotos, imagens e GIFs das conversas: cifra ponta a ponta, o servidor não os consegue ler.
 - Endereço IP: só é usado em memória para manter a ligação; não fica registado.
 - Contactos: ficam só no telemóvel, cifrados.
 - Localização, identificadores do dispositivo, atividade na app, diagnósticos, falhas: a app

@@ -74,7 +74,7 @@ jobs:
       - name: Keystore descartavel (so para o R8 da release correr aqui)
         # O build.gradle.kts recusa qualquer release sem keystore. Esta e criada nesta
         # maquina, com uma password aleatoria, e desaparece com ela: nao e a keystore
-        # de publicacao (essa nunca sai do PC do Nuno) e o APK daqui nao e guardado.
+        # de publicacao (essa nunca sai do PC de quem publica) e o APK daqui nao e guardado.
         run: |
           PASS=$(openssl rand -hex 16)
           keytool -genkeypair -keystore "$RUNNER_TEMP/ci.jks" -storepass "$PASS" -keypass "$PASS" \

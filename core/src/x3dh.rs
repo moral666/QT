@@ -1,15 +1,12 @@
-//! X3DH (Extended Triple Diffie-Hellman) - estabelecimento do segredo inicial.
+//! X3DH (Extended Triple Diffie-Hellman), o aperto de mao classico, sem componente pos-quantico. As
+//! apps usam o PQXDH (`pqxdh.rs`); este fica para os testes do nucleo e a demonstracao no terminal.
 //!
-//! Versao classica (sem componente pos-quantico - ver pqxdh.rs para a
-//! variante PQXDH, que combina isto com ML-KEM/Kyber, atras da feature "pq").
-//!
-//! Ja cobre os dois TODOs criticos da v0.1:
-//!   1. Assinatura Ed25519 da signed pre-key, verificada pelo iniciador -
-//!      protege contra um servidor malicioso substituir a pre-key publicada.
-//!   2. One-time pre-key (DH4), quando disponivel - fortalece a garantia de
-//!      forward secrecy logo na primeira mensagem.
+//! - A signed pre-key vem assinada (Ed25519) e quem inicia verifica a assinatura antes de a usar: um
+//!   servidor malicioso nao a consegue trocar.
+//! - Uma one-time pre-key (DH4), quando ha, reforca a forward secrecy da primeira mensagem.
+//! - Todos os DH recusam chaves publicas de ordem pequena.
 
-use crate::primitives::{dh_unverified as dh, hkdf_derive, verify_signature, DhKeyPair, SigningKeyPair};
+use crate::primitives::{dh, hkdf_derive, verify_signature, DhKeyPair, SigningKeyPair};
 use ed25519_dalek::{Signature, VerifyingKey};
 use thiserror::Error;
 use x25519_dalek::PublicKey;
@@ -65,14 +62,14 @@ pub fn x3dh_initiate(
 
     let ephemeral = DhKeyPair::generate();
 
-    let dh1 = Zeroizing::new(dh(&my_identity.private, &their_bundle.signed_pre_key));
-    let dh2 = Zeroizing::new(dh(&ephemeral.private, &their_bundle.identity_key));
-    let dh3 = Zeroizing::new(dh(&ephemeral.private, &their_bundle.signed_pre_key));
+    let dh1 = Zeroizing::new(dh(&my_identity.private, &their_bundle.signed_pre_key)?);
+    let dh2 = Zeroizing::new(dh(&ephemeral.private, &their_bundle.identity_key)?);
+    let dh3 = Zeroizing::new(dh(&ephemeral.private, &their_bundle.signed_pre_key)?);
     let dh4 = their_bundle
         .one_time_pre_key
         .as_ref()
-        .map(|opk| dh(&ephemeral.private, opk))
-        .map(Zeroizing::new);
+        .map(|opk| dh(&ephemeral.private, opk).map(Zeroizing::new))
+        .transpose()?;
 
     let mut combined = Zeroizing::new(Vec::with_capacity(32 * 4));
     combined.extend_from_slice(&*dh1);
@@ -101,11 +98,13 @@ pub fn x3dh_respond(
     my_one_time_pre_key: Option<&DhKeyPair>,
     their_identity_pub: &PublicKey,
     their_ephemeral_pub: &PublicKey,
-) -> [u8; 32] {
-    let dh1 = Zeroizing::new(dh(&my_signed_pre_key.private, their_identity_pub));
-    let dh2 = Zeroizing::new(dh(&my_identity.private, their_ephemeral_pub));
-    let dh3 = Zeroizing::new(dh(&my_signed_pre_key.private, their_ephemeral_pub));
-    let dh4 = my_one_time_pre_key.map(|opk| dh(&opk.private, their_ephemeral_pub)).map(Zeroizing::new);
+) -> Result<[u8; 32], X3dhError> {
+    let dh1 = Zeroizing::new(dh(&my_signed_pre_key.private, their_identity_pub)?);
+    let dh2 = Zeroizing::new(dh(&my_identity.private, their_ephemeral_pub)?);
+    let dh3 = Zeroizing::new(dh(&my_signed_pre_key.private, their_ephemeral_pub)?);
+    let dh4 = my_one_time_pre_key
+        .map(|opk| dh(&opk.private, their_ephemeral_pub).map(Zeroizing::new))
+        .transpose()?;
 
     let mut combined = Zeroizing::new(Vec::with_capacity(32 * 4));
     combined.extend_from_slice(&*dh1);
@@ -118,5 +117,5 @@ pub fn x3dh_respond(
     let derived = Zeroizing::new(hkdf_derive(&combined, &[], b"X3DH_v1", 32));
     let mut shared_secret = [0u8; 32];
     shared_secret.copy_from_slice(&derived);
-    shared_secret
+    Ok(shared_secret)
 }

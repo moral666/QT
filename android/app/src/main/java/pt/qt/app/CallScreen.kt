@@ -125,9 +125,8 @@ private val ICON_ON = Color(0xFF1C1B1F)
 private const val CONTROLS_HIDE_MS = 3_500L
 
 /**
- * Ecra de chamada (a chamar, a tocar, a chegar, atendida, terminada). Desenho da 0.9.38: o esboco
- * do Nuno so serviu de referencia de layout; logo e cores sao os da app (tema 0.9.11, claro e
- * escuro), com o "Sealer" em Manrope Bold, parado.
+ * Ecra de chamada (a chamar, a tocar, a chegar, atendida, terminada). Desenho da 0.9.38, com o logo
+ * e as cores da app (tema 0.9.11, claro e escuro) e o "Sealer" em Manrope Bold, parado.
  *
  *  * Com video: o video do outro enche o ecra e a minha camara fica num canto, com cantos
  *    arredondados. Enquanto o outro nao aceita, a minha camara enche o ecra com "A espera de

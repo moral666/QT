@@ -73,6 +73,8 @@
     <string name="t_enviar_ficheiro">Send file</string>
     <string name="t_o_ficheiro_tem_mais_de_25">The file is larger than 25 MB and cannot be sent.</string>
     <string name="t_vai_tal_como_esta_cifrado_no">Sent as is, encrypted on your phone before it leaves.</string>
+    <string name="file_photo_note">A photo sent as a file keeps its date and, if the camera saved it, the place where it was taken. Send it as a photo to leave that out.</string>
+    <string name="file_video_note">A video keeps its date and, if the camera saved it, the place where it was recorded.</string>
     <string name="t_n_pessoas">%1$s people</string>
     <string name="t_informacao_do_grupo">Group info</string>
     <string name="t_a_carregar_mensagens_anteriores">Loading earlier messages…</string>
@@ -377,7 +379,7 @@
     <string name="recovery_restored">Account recovered. Conversations restart by themselves.</string>
     <string name="premium_title">Sealer Premium</string>
     <string name="premium_title_on">Sealer Premium (active)</string>
-    <string name="premium_price">€6 per year</string>
+    <string name="premium_price">€12 per year</string>
     <string name="premium_active">Your Premium is active. Thank you for supporting Sealer.</string>
     <string name="premium_free_text">Text messages are and will always be free.</string>
     <string name="premium_unlocks">Premium unlocks:</string>

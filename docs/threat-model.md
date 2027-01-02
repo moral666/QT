@@ -39,7 +39,9 @@ Cada linha indica o mecanismo e **o teste que o demonstra** (corre com
 |---|---|---|
 | Relay lê o conteúdo | Double Ratchet; o relay só guarda envelopes opacos | `server/tests/two_clients_over_relay.rs` lê a base do relay e verifica que não há plaintext |
 | Relay descobre o remetente | Sealed Sender: identidade do remetente numa caixa selada para o destinatário; o cabeçalho PQXDH **não** contém a identidade; o relay não guarda o remetente (a ligação de quem envia é autenticada, por isso um relay mal-intencionado pode associá-la no momento) | `ffi/tests/client_flow.rs::sealed_sender_relay_nao_ve_plaintext_nem_remetente`; mesmo teste na base do relay |
+| Quem vê a fila junta as mensagens da mesma conversa | Desde a app 1.4.0 o envelope inteiro vai fechado para o destinatário, com os cabeçalhos do ratchet e do início de sessão: dois envelopes da mesma conversa não têm nada em comum (com uma app anterior do outro lado, só a identidade vai fechada) | `os_envelopes_nao_dizem_que_sao_da_mesma_conversa`, `envelope_inteiro_so_abre_para_o_destinatario_e_intacto` |
 | Relay substitui o bundle de outra pessoa | `start_session` verifica o bundle contra o QT Public ID (chaves de identidade) e a assinatura Ed25519, que cobre a signed pre-key **e** a chave ML-KEM (impede um relay de anular a proteção pós-quântica trocando-a); chaves ML-KEM validadas (tamanho e codificação canónica) | `bundles_invalidos_sao_rejeitados`, `relay_malicioso_nao_pode_substituir_a_chave_mlkem` |
+| Relay serve um bundle antigo de um contacto | A data está assinada. Recusado com mais de 90 dias, ou bem mais antigo do que outro já usado com esse contacto (desde a 1.4.0) | `bundle_antigo_ou_v3_e_recusado`, `um_relay_nao_consegue_voltar_a_chaves_velhas` |
 | Atacante passivo lê o tráfego | Noise XX (X25519, ChaChaPoly, SHA256) + E2EE por cima | `transport/` e `relay_hardening.rs` |
 | Atacante ativo corrompe, repete ou reordena frames de transporte | O Noise tem contador de nonce estrito: qualquer frame corrompido/repetido/fora de ordem faz o relay encerrar a sessão | `frame_noise_corrompido…`, `frame_noise_repetido…`, `frame_noise_fora_de_ordem…` |
 | Reutilização de uma assinatura de autenticação noutra sessão | A autenticação do relay assina `contexto ‖ hash do handshake Noise` (channel binding) | `assinatura_de_autenticacao_nao_serve_noutra_sessao` |
@@ -62,14 +64,16 @@ Cada linha indica o mecanismo e **o teste que o demonstra** (corre com
 | Public ID com uma metade errada (convite, lista de grupo ou de chamada) | A segunda metade só se usa, em denúncias e envios, depois de confirmada com o bundle assinado desse ID; para um contacto, só vale o ID que a pessoa guardou (desde a 1.3.0) | `a_segunda_metade_do_id_so_se_usa_depois_de_confirmada`, `para_um_contacto_so_vale_o_id_guardado` |
 | Pedido de entrada antigo muda o endereço de um lado da chamada | Número crescente por sala e por lado; o relay só aceita um maior do que o último | `pedidos_de_entrada_com_numero_so_contam_uma_vez`, `pedido_antigo_so_vale_para_quem_nunca_entrou_com_numero` |
 | Desconhecido ocupa a linha ou gasta dados | Ofertas de chamada só de contactos; anexos só se descarregam de conversas aceites; reenvio com limite por contacto | `quem_nao_e_contacto_nao_toca_nem_ocupa_a_linha`, `ficheiro_a_dois_chega_com_nome_e_tipo`, `reenvio_por_contacto_tem_limite_e_nao_perde_nada` |
+| Uma conta inventa identidades para encher a lista de conversas | No máximo 200 conversas por responder abertas por quem não é contacto (desde a 1.4.0) | `desconhecidos_a_mais_nao_abrem_conversa` |
+| O que os servidores só têm em memória acaba no disco | Os serviços não usam swap nem deixam ficheiros de core dump | `deploy/systemd/`, `deploy/aws/setup-ec2.sh` |
 | Membros de um grupo com listas diferentes sem darem por isso | Cada mensagem leva a versão e um resumo da lista; quem está atrasado recebe a atual | `quem_ficou_para_tras_recebe_a_lista_atual`, `duas_mudancas_ao_mesmo_tempo_acabam_na_mesma_lista` |
 | Membro de um grupo interfere com mensagens, id ou versão do grupo | Id do grupo ligado a quem o criou; mensagens com o mesmo id ficam as duas; saltos grandes de versão recusados; quem saiu só volta se aceitar | `o_id_de_um_grupo_novo_pertence_a_quem_o_criou`, `duas_mensagens_com_o_mesmo_id_ficam_as_duas`, `saltos_grandes_de_versao_sao_recusados`, `quem_saiu_so_volta_se_aceitar` |
 
 ### 3.1 Segurança pós-quântica: o que exatamente se afirma
 
 O segredo inicial da sessão é
-`HKDF-SHA256(DH1 ‖ DH2 ‖ DH3 [‖ DH4] ‖ ss_ML-KEM-768)`, com info `PQXDH_v1`,
-e depois alimenta a root key do Double Ratchet.
+`HKDF-SHA256(0xFF×32 ‖ DH1 ‖ DH2 ‖ DH3 [‖ DH4] ‖ ss_ML-KEM-768)`, com a transcrição do
+aperto de mão no info (`QT-PQXDH-v2`), e depois alimenta a root key do Double Ratchet.
 
 * **Afirmado:** *confidencialidade do segredo inicial contra harvest-now-
   decrypt-later*. Um adversário que quebre **só** X25519 (computador
@@ -111,7 +115,7 @@ e depois alimenta a root key do Double Ratchet.
 * **Ligação direta nas chamadas a dois** (automática desde o 0006, 23/10/2026): entre contactos mútuos e
   não bloqueados, já na primeira chamada e sem perguntar nada, **cada lado vê o IP do outro**
   (público e locais, com a porta), depois de atender. A app não tem janela de aviso nem opção para
-  o evitar (decisão do Nuno). Não há verificação de contactos: confia-se que o ID guardado é de
+  o evitar, por decisão de desenho. Não há verificação de contactos: confia-se que o ID guardado é de
   quem se pensa. Se um dos lados não tiver o outro nos contactos, ou o bloqueou, tudo passa pelo
   relay; bloquear, apagar ou tirar dos contactos a meio volta logo ao relay.
 * **Vídeo das chamadas (desde a 0.9.53): só pela ligação direta.** O vídeo nunca passa pelo relay,
@@ -218,13 +222,13 @@ e depois alimenta a root key do Double Ratchet.
 * **Comunidade (0.9.52):** a lista (índice e fotos) é cifrada com uma chave que vai dentro das
   apps (`COMMUNITY_KEY`). Protege a lista no armazenamento da AWS e de quem não tem o Sealer, mas
   **não de quem instala a app**: qualquer pessoa com a app (ou com a chave tirada dela) pode ver
-  as fotos e as medalhas de quem tem medalha. Isto está aceite (decisão do Nuno): a lista mostra
+  as fotos e as medalhas de quem tem medalha. Isto está aceite: a lista mostra
   só foto e medalha, sem nome nem ID, e é o mesmo que qualquer utilizador vê no ecrã. A
   autenticidade não depende desta chave: o índice é assinado com a chave das medalhas, que nunca
   sai do PC do operador. O relay vê o número da lista, quando cada conta a pede e quantas fotos
   pede, e que contas enviaram uma foto (só no momento e na contagem do dia, em memória).
   Quem tem uma foto de perfil igual nos contactos e na Comunidade pode ser reconhecido por um
-  contacto que já a conhece; por isso entram só pessoas com medalha, que o Nuno avisa fora da app.
+  contacto que já a conhece; por isso entram só pessoas com medalha, avisadas fora da app.
 * **Verificação de identidade fora de banda:** o QT Public ID tem de ser
   trocado por um canal autêntico (pessoalmente, o código QR resolve isto). As
   apps mostram um *safety number* de 60 dígitos para comparar por outro

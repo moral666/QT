@@ -44,7 +44,8 @@ fn fluxo_completo_alice_bob() {
         Some(&bob.one_time_pre_key),
         &alice_identity.public,
         &init_result.ephemeral_public,
-    );
+    )
+    .unwrap();
 
     assert_eq!(
         init_result.shared_secret, bob_shared_secret,
@@ -52,7 +53,7 @@ fn fluxo_completo_alice_bob() {
     );
 
     let mut alice_state =
-        RatchetState::init_as_initiator(init_result.shared_secret, bob.signed_pre_key.public);
+        RatchetState::init_as_initiator(init_result.shared_secret, bob.signed_pre_key.public).unwrap();
     let mut bob_state = RatchetState::init_as_responder(bob_shared_secret, bob.signed_pre_key);
 
     let mensagens = ["Ola Bob, tudo bem?", "Assinatura + one-time key ja funcionam.", "Terceira mensagem."];
@@ -109,10 +110,11 @@ fn mensagem_adulterada_deve_falhar() {
         Some(&bob.one_time_pre_key),
         &alice_identity.public,
         &init_result.ephemeral_public,
-    );
+    )
+    .unwrap();
 
     let mut alice_state =
-        RatchetState::init_as_initiator(init_result.shared_secret, bob.signed_pre_key.public);
+        RatchetState::init_as_initiator(init_result.shared_secret, bob.signed_pre_key.public).unwrap();
     let mut bob_state = RatchetState::init_as_responder(bob_shared_secret, bob.signed_pre_key);
 
     let mut msg = alice_state.encrypt(b"mensagem original").unwrap();
@@ -139,10 +141,11 @@ fn ratchet_sobrevive_export_e_import() {
         Some(&bob.one_time_pre_key),
         &alice_identity.public,
         &init_result.ephemeral_public,
-    );
+    )
+    .unwrap();
 
     let mut alice_state =
-        RatchetState::init_as_initiator(init_result.shared_secret, bob.signed_pre_key.public);
+        RatchetState::init_as_initiator(init_result.shared_secret, bob.signed_pre_key.public).unwrap();
     let mut bob_state = RatchetState::init_as_responder(bob_shared_secret, bob.signed_pre_key);
 
     // Troca inicial, antes de "desligar" o processo.
@@ -189,7 +192,8 @@ fn sem_one_time_pre_key_ainda_funciona() {
         None,
         &alice_identity.public,
         &init_result.ephemeral_public,
-    );
+    )
+    .unwrap();
 
     assert_eq!(init_result.shared_secret, bob_shared_secret);
 }

@@ -37,7 +37,7 @@ esperar() {
 
 # Um comando do relay, com o utilizador, o relay.env e a chave dele.
 comando() {
-  systemd-run --quiet --pipe --wait --collect -p User=qt -p Group=qt -p UMask=0077 -p LimitCORE=0 \
+  systemd-run --quiet --pipe --wait --collect -p User=qt -p Group=qt -p UMask=0077 -p LimitCORE=0 -p MemorySwapMax=0 \
     -p EnvironmentFile=/etc/qt/relay.env -p LoadCredential=contas-chave:/etc/qt/contas-chave "$PROGRAMA" "$1"
 }
 

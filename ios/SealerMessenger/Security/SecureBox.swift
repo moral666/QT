@@ -21,7 +21,7 @@ struct AppLockedError: Error {}
 ///    ficheiro do bloqueio da app ("QTL1") e pelos ficheiros antigos.
 ///  * `background`: tambem com o iPhone bloqueado, depois do primeiro desbloqueio desde que
 ///    ligou (`AfterFirstUnlockThisDeviceOnly`), para tocar uma chamada com a app fechada
-///    (decisao "1B" do Nuno). Quem quiser a protecao antiga usa o bloqueio da app.
+///    Quem quiser a protecao antiga usa o bloqueio da app.
 /// Nenhuma sai deste aparelho (sem backup, sem iCloud). No simulador (sem Secure Enclave)
 /// usa uma chave normal do Keychain, para testes.
 ///

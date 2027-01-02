@@ -85,7 +85,7 @@ async fn login(url: &str, s: &SigningKeyPair) -> Result<(Ws, NoiseTransport), St
     // So contas registadas (bundle + prova de trabalho) trocam mensagens no relay.
     let id = qt_core::primitives::DhKeyPair::generate();
     let spk = qt_core::primitives::DhKeyPair::generate();
-    let bundle_bytes = qt_core::identity::encode_bundle(&id.public, s, &spk.public, 1, &[7u8; qt_core::identity::PQ_PUBLIC_KEY_BYTES])
+    let bundle_bytes = qt_core::identity::encode_bundle_v4(&id.public, s, 1, &spk.public, 1, 1, &[7u8; qt_core::identity::PQ_PUBLIC_KEY_BYTES])
         .ok_or("bundle")?;
     let reg = ClientMessage::RegisterPreKeyBundle {
         user_id: user_id_from_signing_public(&s.verifying_key.to_bytes()),

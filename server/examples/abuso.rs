@@ -55,11 +55,11 @@ fn uid(s: &SigningKeyPair) -> String {
     user_id_from_signing_public(&s.verifying_key.to_bytes())
 }
 
-/// Bundle v3 válido (o relay só verifica a assinatura e o dono).
+/// Bundle válido (o relay só verifica o formato, a assinatura e o dono).
 fn bundle(s: &SigningKeyPair) -> Vec<u8> {
     let id = DhKeyPair::generate();
     let spk = DhKeyPair::generate();
-    qt_core::identity::encode_bundle(&id.public, s, &spk.public, 1, &[7u8; qt_core::identity::PQ_PUBLIC_KEY_BYTES])
+    qt_core::identity::encode_bundle_v4(&id.public, s, 1, &spk.public, 1, 1, &[7u8; qt_core::identity::PQ_PUBLIC_KEY_BYTES])
         .expect("bundle")
 }
 

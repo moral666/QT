@@ -35,6 +35,8 @@
 "core_voice_message" = "Message vocal";
 "err_contact_no_keys" = "Le contact n'a pas encore ouvert l'app SEALER (il doit l'ouvrir une fois).";
 "err_unknown_contact" = "Ce contact n'est plus dans votre liste.";
+"file_photo_note" = "Une photo envoyée comme fichier garde sa date et, si l'appareil l'a enregistré, le lieu où elle a été prise. Envoie-la comme photo pour ne pas les transmettre.";
+"file_video_note" = "Une vidéo garde sa date et, si l'appareil l'a enregistré, le lieu où elle a été filmée.";
 "full_screen_later" = "Plus tard";
 "full_screen_open" = "Ouvrir les réglages";
 "full_screen_text" = "Pour qu'un appel s'affiche en plein écran quand le téléphone est verrouillé, Android a besoin de votre autorisation. Sans elle, l'appel n'apparaît que sous forme de petite notification.";
@@ -94,7 +96,7 @@
 "premium_perk_groups" = "Créer des groupes";
 "premium_perk_media" = "Envoyer photos, GIF et fichiers jusqu'à 25 Mo";
 "premium_perk_receive" = "Sans Premium, tu envoies des messages texte et vocaux (jusqu'à 10 s), tu reçois tout et tu réponds aux appels";
-"premium_price" = "6 € par an";
+"premium_price" = "12 € par an";
 "premium_soon" = "Bientôt sur Google Play";
 "premium_title" = "Sealer Premium";
 "premium_title_on" = "Sealer Premium (actif)";

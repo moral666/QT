@@ -16,14 +16,11 @@ use sha2::{Digest, Sha512};
 use thiserror::Error;
 use x25519_dalek::PublicKey;
 
-/// Bundle v3 (apps ate a 0.9.2): ainda aceite pelo relay, ja nao publicado.
-pub const BUNDLE_VERSION: u8 = 3;
 pub const PQ_PUBLIC_KEY_BYTES: usize = 1184;
-/// [1 ver][32 identity][32 signing][32 signed_prekey][64 assinatura][4 pq_id BE][1184 pq_pub]
-pub const BUNDLE_LEN: usize = 1 + 32 + 32 + 32 + 64 + 4 + PQ_PUBLIC_KEY_BYTES;
 
 /// Bundle v4 (desde a app 0.9.3): a signed pre-key tem numero (para poder rodar) e o
-/// bundle tem a hora em que foi criado, tudo coberto pela assinatura.
+/// bundle tem a data em que ela foi criada, tudo coberto pela assinatura. E o unico que se
+/// publica e que se aceita: o v3, das apps ate a 0.9.2, nao tinha data nem assinava os numeros.
 pub const BUNDLE_VERSION_V4: u8 = 4;
 /// [1 ver=4][32 identity][32 signing][4 spk_id BE][32 signed_prekey][8 criado_em BE (s unix)]
 /// [64 assinatura][4 pq_id BE][1184 pq_pub]
@@ -56,32 +53,9 @@ pub fn bundle_signed_message(
     m
 }
 
-/// Serializa e ASSINA o bundle a publicar.
-pub fn encode_bundle(
-    identity_key: &PublicKey,
-    signing: &SigningKeyPair,
-    signed_pre_key: &PublicKey,
-    pq_pre_key_id: u32,
-    pq_pre_key_bytes: &[u8],
-) -> Option<Vec<u8>> {
-    if pq_pre_key_bytes.len() != PQ_PUBLIC_KEY_BYTES {
-        return None;
-    }
-    let sig = signing.sign(&bundle_signed_message(identity_key, signed_pre_key, pq_pre_key_bytes));
-    let mut out = Vec::with_capacity(BUNDLE_LEN);
-    out.push(BUNDLE_VERSION);
-    out.extend_from_slice(identity_key.as_bytes());
-    out.extend_from_slice(&signing.verifying_key.to_bytes());
-    out.extend_from_slice(signed_pre_key.as_bytes());
-    out.extend_from_slice(&sig.to_bytes());
-    out.extend_from_slice(&pq_pre_key_id.to_be_bytes());
-    out.extend_from_slice(pq_pre_key_bytes);
-    Some(out)
-}
-
-/// Mensagem assinada no bundle v4: alem do v3, cobre o numero da signed pre-key, a
-/// hora de criacao e o numero da prekey ML-KEM (um relay nao consegue servir uma
-/// signed pre-key antiga como se fosse recente, nem trocar os numeros).
+/// Mensagem assinada no bundle v4: cobre as chaves, o numero da signed pre-key, a data dela
+/// e o numero da prekey ML-KEM (um relay nao consegue servir uma signed pre-key antiga como
+/// se fosse recente, nem trocar os numeros).
 pub fn bundle_v4_signed_message(
     identity_key: &PublicKey,
     signed_pre_key_id: u32,
@@ -177,28 +151,13 @@ pub fn verify_bundle_v4(b: &BundleV4) -> Result<(), IdentityError> {
     verify_signature(&vk, &msg, &Signature::from_bytes(&b.signature)).map_err(|_| IdentityError::BadSignature)
 }
 
-/// Verifica formato, dono (chave Ed25519 == `expected_signing`) e assinatura.
-/// Aceita o bundle v4 (atual) e o v3 (apps ate a 0.9.2).
+/// Verifica formato (so o bundle v4), dono (chave Ed25519 == `expected_signing`) e assinatura.
 pub fn verify_published_bundle(bytes: &[u8], expected_signing: &[u8; 32]) -> Result<(), IdentityError> {
-    if bytes.first() == Some(&BUNDLE_VERSION_V4) {
-        let b = parse_bundle_v4(bytes)?;
-        if &b.signing != expected_signing {
-            return Err(IdentityError::WrongOwner);
-        }
-        return verify_bundle_v4(&b);
-    }
-    if bytes.len() != BUNDLE_LEN || bytes[0] != BUNDLE_VERSION {
-        return Err(IdentityError::BadFormat);
-    }
-    if &bytes[33..65] != expected_signing {
+    let b = parse_bundle_v4(bytes)?;
+    if &b.signing != expected_signing {
         return Err(IdentityError::WrongOwner);
     }
-    let identity: [u8; 32] = bytes[1..33].try_into().map_err(|_| IdentityError::BadFormat)?;
-    let spk: [u8; 32] = bytes[65..97].try_into().map_err(|_| IdentityError::BadFormat)?;
-    let sig: [u8; 64] = bytes[97..161].try_into().map_err(|_| IdentityError::BadFormat)?;
-    let vk = VerifyingKey::from_bytes(expected_signing).map_err(|_| IdentityError::BadFormat)?;
-    let msg = bundle_signed_message(&PublicKey::from(identity), &PublicKey::from(spk), &bytes[165..]);
-    verify_signature(&vk, &msg, &Signature::from_bytes(&sig)).map_err(|_| IdentityError::BadSignature)
+    verify_bundle_v4(&b)
 }
 
 /// Dados associados (AD) de uma sessao: identidades do iniciador e do
@@ -274,23 +233,6 @@ mod tests {
     }
 
     #[test]
-    fn bundle_assinado_valida_e_rejeita_dono_errado_e_adulteracao() {
-        let id = DhKeyPair::generate();
-        let spk = DhKeyPair::generate();
-        let sg = SigningKeyPair::generate();
-        let b = encode_bundle(&id.public, &sg, &spk.public, 1, &[7u8; PQ_PUBLIC_KEY_BYTES]).unwrap();
-        let me = sg.verifying_key.to_bytes();
-        assert_eq!(verify_published_bundle(&b, &me), Ok(()));
-        let outro = SigningKeyPair::generate().verifying_key.to_bytes();
-        assert_eq!(verify_published_bundle(&b, &outro), Err(IdentityError::WrongOwner));
-        // trocar a identidade X25519 (mantendo assinatura) tem de falhar
-        let mut t = b.clone();
-        t[1..33].copy_from_slice(DhKeyPair::generate().public.as_bytes());
-        assert_eq!(verify_published_bundle(&t, &me), Err(IdentityError::BadSignature));
-        assert_eq!(verify_published_bundle(&b[..100], &me), Err(IdentityError::BadFormat));
-    }
-
-    #[test]
     fn bundle_v4_assinado_cobre_numeros_e_data() {
         let id = DhKeyPair::generate();
         let spk = DhKeyPair::generate();
@@ -313,6 +255,22 @@ mod tests {
             t[pos] ^= 1;
             assert_eq!(verify_published_bundle(&t, &me), Err(IdentityError::BadSignature), "byte {pos}");
         }
-        assert_eq!(parse_bundle_v4(&b[..200]), Err(IdentityError::BadFormat));
+        // Trocar a identidade X25519 (mantendo a assinatura) tambem.
+        let mut t = b.clone();
+        t[1..33].copy_from_slice(DhKeyPair::generate().public.as_bytes());
+        assert_eq!(verify_published_bundle(&t, &me), Err(IdentityError::BadSignature));
+        assert_eq!(verify_published_bundle(&b[..200], &me), Err(IdentityError::BadFormat));
+        assert_eq!(verify_published_bundle(&[], &me), Err(IdentityError::BadFormat));
+    }
+
+    #[test]
+    fn bundle_v3_ja_nao_se_aceita() {
+        // Como as apps ate a 0.9.2 o publicavam: bem assinado, mas sem data nem numeros assinados.
+        let (id, spk, sg) = (DhKeyPair::generate(), DhKeyPair::generate(), SigningKeyPair::generate());
+        let pq = [7u8; PQ_PUBLIC_KEY_BYTES];
+        let sig = sg.sign(&bundle_signed_message(&id.public, &spk.public, &pq));
+        let me = sg.verifying_key.to_bytes();
+        let v3 = [&[3u8][..], id.public.as_bytes(), &me, spk.public.as_bytes(), &sig.to_bytes(), &1u32.to_be_bytes(), &pq].concat();
+        assert_eq!(verify_published_bundle(&v3, &me), Err(IdentityError::BadFormat));
     }
 }

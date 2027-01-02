@@ -1,15 +1,12 @@
-//! PQXDH: a mesma logica de x3dh.rs, estendida com um KEM pos-quantico
-//! (ML-KEM/Kyber, FIPS 203) combinado no HKDF final, para resistencia a um
-//! adversario com computador quantico que capture o trafego hoje e tente
-//! decifrar mais tarde ("harvest now, decrypt later").
+//! PQXDH: X25519 e um KEM pos-quantico (ML-KEM-768, FIPS 203) combinados no mesmo segredo, contra quem
+//! grave o trafego hoje para o abrir mais tarde com um computador quantico ("harvest now, decrypt
+//! later").
 //!
-//! Atras da feature "pq" porque o crate `ml-kem` depende de `hybrid-array`,
-//! que exige rustc >= 1.81 (o projeto suporta 1.75+ no core classico).
-//! Ativa com:
-//!   cargo build --features pq
-//!   cargo test --features pq
-//! Compilado e testado com sucesso com rustc 1.91.1 - ver
-//! core/tests/pqxdh_flow.rs (teste completo Alice<->Bob passando).
+//! As apps usam o v2 (`pqxdh_initiate_v2` e `pqxdh_respond_v2`). O v1 so recebe primeiras mensagens de
+//! sessoes iniciadas antes da 0.9.3.
+//!
+//! Esta atras da feature `pq`, ligada nas apps; o relay nao precisa dela. Testes:
+//! core/tests/pqxdh_flow.rs, pqxdh_persistence_negative.rs e limpeza_memoria.rs.
 
 use crate::identity::{bundle_signed_message, verify_bundle_v4, BundleV4};
 use crate::primitives::{dh, hkdf_derive, verify_signature, DhKeyPair, SigningKeyPair};
@@ -20,7 +17,7 @@ use ml_kem::kem::{Decapsulate, Encapsulate};
 use ml_kem::{Ciphertext, Encoded, EncodedSizeUser, KemCore, MlKem768};
 use rand_core::OsRng;
 use thiserror::Error;
-use x25519_dalek::PublicKey;
+use x25519_dalek::{PublicKey, StaticSecret};
 
 #[derive(Debug, Error)]
 pub enum PqxdhError {
@@ -185,7 +182,7 @@ pub fn pqxdh_initiate(
         .map(|opk| dh(&ephemeral.private, opk).map(Zeroizing::new))
         .transpose()?;
 
-    let (pq_ciphertext, pq_shared_secret) =
+    let (pq_ciphertext, mut pq_shared_secret) =
         their_bundle
             .pq_pre_key
             .encapsulate(&mut OsRng)
@@ -199,6 +196,7 @@ pub fn pqxdh_initiate(
         combined.extend_from_slice(&*d4);
     }
     combined.extend_from_slice(pq_shared_secret.as_slice());
+    pq_shared_secret.as_mut_slice().zeroize();
 
     let derived = Zeroizing::new(hkdf_derive(&combined, &[], b"PQXDH_v1", 32));
     let mut shared_secret = [0u8; 32];
@@ -221,7 +219,7 @@ pub fn pqxdh_respond(
     let dh3 = Zeroizing::new(dh(&my_signed_pre_key.private, their_ephemeral_pub)?);
     let dh4 = my_one_time_pre_key.map(|opk| dh(&opk.private, their_ephemeral_pub).map(Zeroizing::new)).transpose()?;
 
-    let pq_shared_secret = my_pq_pre_key
+    let mut pq_shared_secret = my_pq_pre_key
         .decapsulation_key
         .decapsulate(pq_ciphertext)
         .map_err(|_| PqxdhError::KemFailure)?;
@@ -234,6 +232,7 @@ pub fn pqxdh_respond(
         combined.extend_from_slice(&*d4);
     }
     combined.extend_from_slice(pq_shared_secret.as_slice());
+    pq_shared_secret.as_mut_slice().zeroize();
 
     let derived = Zeroizing::new(hkdf_derive(&combined, &[], b"PQXDH_v1", 32));
     let mut shared_secret = [0u8; 32];
@@ -281,8 +280,19 @@ fn transcript_v2(
     h.finalize().into()
 }
 
+/// DH1 a DH3, e DH4 quando ha one-time prekey, pela ordem recebida. O lugar e reservado de inicio:
+/// se a lista crescesse a meio, a copia antiga ficava por limpar na memoria devolvida. Sao limpas
+/// quando o chamador as larga, tambem se o aperto de mao falhar a meio.
+fn dh_outputs(pairs: &[(&StaticSecret, &PublicKey)]) -> Result<Zeroizing<Vec<[u8; 32]>>, PqxdhError> {
+    let mut out = Zeroizing::new(Vec::with_capacity(pairs.len()));
+    for (private, public) in pairs {
+        out.push(dh(private, public)?);
+    }
+    Ok(out)
+}
+
 fn kdf_v2(dhs: &[[u8; 32]], pq_shared_secret: &[u8], transcript: &[u8; 32]) -> Result<[u8; 32], PqxdhError> {
-    let mut ikm = Vec::with_capacity(32 * 6);
+    let mut ikm = Zeroizing::new(Vec::with_capacity(32 * (dhs.len() + 2)));
     ikm.extend_from_slice(&[0xFFu8; 32]);
     for d in dhs {
         ikm.extend_from_slice(d);
@@ -290,11 +300,8 @@ fn kdf_v2(dhs: &[[u8; 32]], pq_shared_secret: &[u8], transcript: &[u8; 32]) -> R
     ikm.extend_from_slice(pq_shared_secret);
     let mut info = KDF_V2_INFO.to_vec();
     info.extend_from_slice(transcript);
-    let mut derived = hkdf_derive(&ikm, &[0u8; 32], &info, 32);
-    ikm.zeroize();
-    let out: [u8; 32] = derived.as_slice().try_into().map_err(|_| PqxdhError::KemFailure)?;
-    derived.zeroize();
-    Ok(out)
+    let derived = Zeroizing::new(hkdf_derive(&ikm, &[0u8; 32], &info, 32));
+    derived.as_slice().try_into().map_err(|_| PqxdhError::KemFailure)
 }
 
 pub struct PqxdhV2Init {
@@ -320,15 +327,14 @@ pub fn pqxdh_initiate_v2(
     let spk = PublicKey::from(bundle.signed_pre_key);
     let ephemeral = DhKeyPair::generate();
 
-    let mut dhs = vec![
-        dh(&my_identity.private, &spk)?,
-        dh(&ephemeral.private, &their_identity)?,
-        dh(&ephemeral.private, &spk)?,
+    let mut pairs = vec![
+        (&my_identity.private, &spk),
+        (&ephemeral.private, &their_identity),
+        (&ephemeral.private, &spk),
     ];
-    if let Some(opk) = one_time_pre_key {
-        dhs.push(dh(&ephemeral.private, opk)?);
-    }
-    let (pq_ciphertext, pq_shared_secret) =
+    pairs.extend(one_time_pre_key.map(|opk| (&ephemeral.private, opk)));
+    let dhs = dh_outputs(&pairs)?;
+    let (pq_ciphertext, mut pq_shared_secret) =
         pq_pre_key.encapsulate(&mut OsRng).map_err(|_| PqxdhError::KemFailure)?;
     let t = transcript_v2(
         &my_identity.public,
@@ -340,7 +346,7 @@ pub fn pqxdh_initiate_v2(
         pq_ciphertext.as_slice(),
     );
     let shared_secret = kdf_v2(&dhs, pq_shared_secret.as_slice(), &t);
-    dhs.iter_mut().for_each(|d| d.zeroize());
+    pq_shared_secret.as_mut_slice().zeroize();
     Ok(PqxdhV2Init {
         shared_secret: shared_secret?,
         ephemeral_public: ephemeral.public,
@@ -361,15 +367,14 @@ pub fn pqxdh_respond_v2(
     their_ephemeral_pub: &PublicKey,
     pq_ciphertext: &Ciphertext<MlKem768>,
 ) -> Result<[u8; 32], PqxdhError> {
-    let mut dhs = vec![
-        dh(&my_signed_pre_key.private, their_identity_pub)?,
-        dh(&my_identity.private, their_ephemeral_pub)?,
-        dh(&my_signed_pre_key.private, their_ephemeral_pub)?,
+    let mut pairs = vec![
+        (&my_signed_pre_key.private, their_identity_pub),
+        (&my_identity.private, their_ephemeral_pub),
+        (&my_signed_pre_key.private, their_ephemeral_pub),
     ];
-    if let Some(opk) = my_one_time_pre_key {
-        dhs.push(dh(&opk.private, their_ephemeral_pub)?);
-    }
-    let pq_shared_secret = my_pq_pre_key
+    pairs.extend(my_one_time_pre_key.map(|opk| (&opk.private, their_ephemeral_pub)));
+    let dhs = dh_outputs(&pairs)?;
+    let mut pq_shared_secret = my_pq_pre_key
         .decapsulation_key
         .decapsulate(pq_ciphertext)
         .map_err(|_| PqxdhError::KemFailure)?;
@@ -383,6 +388,57 @@ pub fn pqxdh_respond_v2(
         pq_ciphertext.as_slice(),
     );
     let out = kdf_v2(&dhs, pq_shared_secret.as_slice(), &t);
-    dhs.iter_mut().for_each(|d| d.zeroize());
+    pq_shared_secret.as_mut_slice().zeroize();
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand_core::{CryptoRng, RngCore};
+
+    /// Os bytes que o vetor manda usar, no lugar do acaso.
+    struct Fixo(Vec<u8>);
+
+    impl RngCore for Fixo {
+        fn next_u32(&mut self) -> u32 {
+            unreachable!()
+        }
+        fn next_u64(&mut self) -> u64 {
+            unreachable!()
+        }
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            dest.copy_from_slice(&self.0);
+        }
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
+            self.fill_bytes(dest);
+            Ok(())
+        }
+    }
+
+    impl CryptoRng for Fixo {}
+
+    /// Os vetores do NIST (ACVP, FIPS 203): cifrar, abrir e reconhecer chaves estragadas. Um cifrado
+    /// alterado nao da erro, da outro segredo, e e esse que tem de sair.
+    #[test]
+    fn ml_kem_768_com_os_vetores_do_nist() {
+        for linha in include_str!("../tests/vetores/mlkem768.txt").lines().filter(|l| !l.starts_with('#')) {
+            let l: Vec<&str> = linha.split(' ').collect();
+            let b = |i: usize| hex::decode(l[i]).unwrap();
+            match l[0] {
+                "encapsular" => {
+                    let (c, k) = pq_public_key_from_bytes(&b(1)).unwrap().encapsulate(&mut Fixo(b(2))).unwrap();
+                    assert_eq!((hex::encode(c), hex::encode(k)), (l[3].to_string(), l[4].to_string()));
+                }
+                "abrir" => {
+                    let par = PqPreKeyPair::from_bytes(&b(1)).unwrap();
+                    let c = pq_ciphertext_from_bytes(&b(2)).unwrap();
+                    assert_eq!(hex::encode(par.decapsulation_key.decapsulate(&c).unwrap()), l[3]);
+                }
+                "publica" => assert_eq!(pq_public_key_from_bytes(&b(1)).is_ok(), l[2] == "sim"),
+                "privada" => assert_eq!(PqPreKeyPair::from_bytes(&b(1)).is_ok(), l[2] == "sim"),
+                outro => panic!("{outro}"),
+            }
+        }
+    }
 }

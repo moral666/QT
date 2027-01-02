@@ -3,15 +3,13 @@
 //! CONTEUDO das mensagens (`ciphertext` aqui e sempre o resultado do Double
 //! Ratchet em `core/` - o servidor so guarda e reencaminha bytes opacos).
 //!
-//! Serializado com JSON por simplicidade/legibilidade nesta fase do
-//! projeto. Antes de producao, considerar um formato binario mais compacto
-//! (bincode, protobuf) para reduzir overhead de banda em mobile.
+//! Vai em JSON, dentro do canal Noise. Cada lado ignora os campos que nao conhece: e
+//! assim que apps e relays de versoes diferentes se entendem.
 
 use serde::{Deserialize, Serialize};
 
-/// Identificador de utilizador. Nesta fase, uma string opaca (ex.: hash da
-/// chave de identidade publica - ver core/). O servidor nunca sabe o
-/// telefone/email de ninguem, apenas este identificador.
+/// Identificador de uma conta: a chave publica Ed25519 dela, em hexadecimal. O servidor
+/// nunca sabe o telefone nem o email de ninguem, apenas este identificador.
 pub type UserId = String;
 
 /// Marca da campainha de uma chamada de voz (`ClientMessage::SendMessage::wake`).

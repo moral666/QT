@@ -73,6 +73,8 @@
     <string name="t_enviar_ficheiro">إرسال ملف</string>
     <string name="t_o_ficheiro_tem_mais_de_25">حجم الملف أكبر من 25 ميغابايت ولا يمكن إرساله.</string>
     <string name="t_vai_tal_como_esta_cifrado_no">يُرسَل الملف كما هو، ويُشفَّر على هاتفك قبل إرساله.</string>
+    <string name="file_photo_note">الصورة المُرسَلة كملف تحتفظ بتاريخها، وبمكان التقاطها إن حفظته الكاميرا. أرسلها كصورة لتصل من دون ذلك.</string>
+    <string name="file_video_note">يحتفظ الفيديو بتاريخه، وبمكان تصويره إن حفظته الكاميرا.</string>
     <string name="t_n_pessoas">الأعضاء: %1$s</string>
     <string name="t_informacao_do_grupo">معلومات المجموعة</string>
     <string name="t_a_carregar_mensagens_anteriores">جارٍ تحميل الرسائل السابقة…</string>
@@ -375,7 +377,7 @@
     <string name="recovery_restored">تم استرداد الحساب. ستُستأنف الدردشات تلقائيًا.</string>
     <string name="premium_title">Sealer Premium</string>
     <string name="premium_title_on">‏Sealer Premium (مفعّل)</string>
-    <string name="premium_price">6 يورو سنويًا</string>
+    <string name="premium_price">12 يورو سنويًا</string>
     <string name="premium_active">اشتراك Premium مفعّل. شكرًا لدعمك Sealer.</string>
     <string name="premium_free_text">الرسائل النصية مجانية، وستبقى مجانية دائمًا.</string>
     <string name="premium_unlocks">يتيح Premium:</string>

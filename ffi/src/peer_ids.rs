@@ -16,6 +16,7 @@
 
 use crate::client::{bad, contact_to_identity, hex, parse_public_id, PeerBundle, QtClient, QtError};
 use crate::history::OutboxItem;
+use crate::prekeys;
 use qt_core::identity;
 use qt_storage as st;
 
@@ -26,6 +27,10 @@ const KV_OLD_CONTACT: &str = "signer_old:";
 const KV_SEEDED: &str = "signer_seeded";
 /// `contact_signer:<contacto>` = a segunda metade do Public ID que a pessoa guardou (32 bytes).
 const KV_SAVED: &str = "contact_signer:";
+/// `bundle_at:<contacto>` = a data do bundle mais recente com que se abriu sessao (8 bytes BE).
+const KV_BUNDLE_AT: &str = "bundle_at:";
+/// `sealed_v3:<contacto>`: a app dele abre envelopes fechados por inteiro (desde a 1.4.0).
+const KV_OPENS_V3: &str = "sealed_v3:";
 
 /// Erro de quem ainda nao foi confirmado: a app pede o bundle e chama `confirm_public_id`.
 pub const UNCONFIRMED: &str = "public_id_unconfirmed";
@@ -66,8 +71,42 @@ pub(crate) fn save_signer(c: &st::rusqlite::Connection, contact_id: &str, signin
 }
 
 pub(crate) fn forget_contact(c: &st::rusqlite::Connection, contact_id: &str) -> Result<(), QtError> {
-    st::kv_delete(c, &format!("{KV_SIGNER}{contact_id}"))?;
-    Ok(st::kv_delete(c, &format!("{KV_OLD_CONTACT}{contact_id}"))?)
+    for k in [KV_SIGNER, KV_OLD_CONTACT, KV_BUNDLE_AT, KV_OPENS_V3] {
+        st::kv_delete(c, &format!("{k}{contact_id}"))?;
+    }
+    Ok(())
+}
+
+/// A data de um bundle com que se vai abrir sessao. Recusado (`InvalidBundle`) se for de ha mais de
+/// `MAX_BUNDLE_AGE_SECS`, do futuro, ou bem mais antigo do que outro que ja se usou com este contacto:
+/// quem nao abre a app ha meses, ou um relay a servir chaves velhas.
+pub(crate) fn check_bundle_date(c: &st::rusqlite::Connection, contact_id: &str, created_at: u64) -> Result<(), QtError> {
+    let now = prekeys::now();
+    let key = format!("{KV_BUNDLE_AT}{contact_id}");
+    let newest = prekeys::get_u64(c, &key)?.unwrap_or(0);
+    if created_at.saturating_add(prekeys::MAX_BUNDLE_AGE_SECS) < now
+        || created_at > now.saturating_add(prekeys::MAX_BUNDLE_FUTURE_SECS)
+        || created_at.saturating_add(prekeys::MAX_BUNDLE_BACK_SECS) < newest
+    {
+        return Err(QtError::InvalidBundle);
+    }
+    Ok(st::kv_set(c, &key, &created_at.max(newest).to_be_bytes())?)
+}
+
+/// A app deste contacto abre envelopes fechados por inteiro?
+pub(crate) fn opens_v3(c: &st::rusqlite::Connection, contact_id: &str) -> Result<bool, QtError> {
+    Ok(st::kv_get(c, &format!("{KV_OPENS_V3}{contact_id}"))?.is_some())
+}
+
+/// O que se ficou a saber da app dele, pelo bundle, por um envelope ou pelo anuncio. Vale o ultimo:
+/// quem passa para uma app mais antiga volta a receber o formato que ela conhece.
+pub(crate) fn set_opens_v3(c: &st::rusqlite::Connection, contact_id: &str, yes: bool) -> Result<(), QtError> {
+    let key = format!("{KV_OPENS_V3}{contact_id}");
+    match (opens_v3(c, contact_id)?, yes) {
+        (false, true) => Ok(st::kv_set(c, &key, &[1])?),
+        (true, false) => Ok(st::kv_delete(c, &key)?),
+        _ => Ok(()),
+    }
 }
 
 /// O Public ID esta confirmado (as duas metades)?
@@ -180,6 +219,7 @@ impl QtClient {
             st::kv_set(&tx, &format!("{}{contact_id}", crate::history::KV_RESTART), &[1])?;
             self.open_session(&tx, &id_pub, &sign_pub, &bundle)?;
         }
+        set_opens_v3(&tx, &contact_id, bundle.pq_pre_key_id & prekeys::OPENS_SEALED_V3 != 0)?;
         save_signer(&tx, &contact_id, &sign_pub)?;
         Ok(tx.commit()?)
     }
@@ -386,5 +426,148 @@ mod tests {
         st::kv_set(&a.lock().unwrap(), &format!("{KV_SIGNER}{b_cid}"), &o_id.signing_public).unwrap();
         a.contact_ids_sync(contacts.clone()).unwrap();
         assert_eq!(a.public_ids_to_confirm(contacts.clone()).unwrap(), contacts);
+    }
+
+    /// Um bundle assinado, com a data e a marca que se quiser. As apps ate a 1.3.0 nao poem marca.
+    fn bundle_with(c: &QtClient, created_at: u64, mark: u32) -> PeerBundle {
+        let c = c.lock().unwrap();
+        let ident = st::load_identity(&c).unwrap();
+        let (spk, pq) = (prekeys::current_spk_id(&c).unwrap(), prekeys::current_pq_id(&c).unwrap());
+        let pq_public = st::load_pq_prekey(&c, pq).unwrap().unwrap().public_key_bytes();
+        let b = identity::encode_bundle_v4(
+            &ident.identity.public, &ident.identity_signing, spk, &ident.signed_pre_key.public, created_at, pq | mark, &pq_public,
+        );
+        peer_bundle_from_relay_bytes(b.unwrap()).unwrap()
+    }
+
+    fn old_bundle(c: &QtClient) -> PeerBundle {
+        bundle_with(c, prekeys::now(), 0)
+    }
+
+    /// Entrega o que `from` tem por enviar e devolve os envelopes, tal como o relay os ve.
+    fn route(from: &QtClient, to: &QtClient) -> Vec<Vec<u8>> {
+        from.prepare_delivery_receipts().unwrap();
+        let deliver = |i: OutboxItem| {
+            to.receive_sealed(i.blob.clone()).unwrap();
+            from.outbox_sent(i.outbox_id).unwrap();
+            i.blob
+        };
+        from.outbox().unwrap().into_iter().map(deliver).collect()
+    }
+
+    /// Ha 16 bytes seguidos iguais em dois envelopes? Chega para saber que sao da mesma conversa.
+    fn linked(envelopes: &[Vec<u8>]) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        envelopes.iter().any(|e| {
+            let parts: std::collections::HashSet<&[u8]> = e.windows(16).collect();
+            let hit = !seen.is_disjoint(&parts);
+            seen.extend(parts);
+            hit
+        })
+    }
+
+    fn versions(envelopes: &[Vec<u8>]) -> Vec<u8> {
+        let mut v: Vec<u8> = envelopes.iter().map(|e| e[0]).collect();
+        v.dedup();
+        v
+    }
+
+    fn say(c: &QtClient, to: &str, texts: &[&str]) {
+        for t in texts {
+            c.send_text(to.into(), t.to_string()).unwrap();
+        }
+    }
+
+    #[test]
+    fn os_envelopes_nao_dizem_que_sao_da_mesma_conversa() {
+        let ((a, a_id), (b, b_id)) = (client("v3_a"), client("v3_b"));
+        let (a_cid, b_cid) = (hex(&a_id.identity_public), hex(&b_id.identity_public));
+        a.start_session(b_id.public_id, bundle(&b)).unwrap();
+        // Logo desde a primeira, que leva o cabecalho do aperto de mao, e a seguir nos dois sentidos.
+        say(&a, &b_cid, &["um", "dois", "tres"]);
+        let mut all = route(&a, &b);
+        say(&b, &a_cid, &["quatro", "cinco"]);
+        all.extend(route(&b, &a));
+        say(&a, &b_cid, &["seis", "sete"]);
+        all.extend(route(&a, &b));
+        assert!(all.len() >= 8);
+        assert_eq!(versions(&all), [3]);
+        assert!(!linked(&all));
+        // Nem estragado num so byte se abre; o verdadeiro continua a abrir.
+        say(&a, &b_cid, &["oito"]);
+        let last = a.outbox().unwrap().remove(0);
+        for i in 0..last.blob.len() {
+            let mut t = last.blob.clone();
+            t[i] ^= 1;
+            assert!(matches!(b.receive_sealed(t), Err(QtError::InvalidEnvelope)), "byte {i}");
+        }
+        for cut in [0, 1, 32, 33, 60, 92, last.blob.len() - 1] {
+            assert!(matches!(b.receive_sealed(last.blob[..cut].to_vec()), Err(QtError::InvalidEnvelope)), "cortado em {cut}");
+        }
+        b.receive_sealed(last.blob).unwrap();
+    }
+
+    #[test]
+    fn quem_tem_uma_app_antiga_recebe_o_formato_dela() {
+        let ((a, a_id), (b, b_id)) = (client("v2_a"), client("v2_b"));
+        let (a_cid, b_cid) = (hex(&a_id.identity_public), hex(&b_id.identity_public));
+        a.start_session(b_id.public_id.clone(), old_bundle(&b)).unwrap();
+        say(&a, &b_cid, &["um", "dois"]);
+        let sent = route(&a, &b);
+        assert_eq!(versions(&sent), [2]);
+        assert!(linked(&sent), "no formato antigo a chave do ratchet fica a vista");
+        say(&b, &a_cid, &["tres"]);
+        assert_eq!(versions(&route(&b, &a)), [2], "a sessao foi aberta a moda antiga");
+
+        // B atualiza a app: o bundle novo dele traz a marca, e A passa a fechar tudo. B aprende com A.
+        a.confirm_public_id(b_id.public_id, bundle(&b)).unwrap();
+        say(&a, &b_cid, &["quatro"]);
+        assert_eq!(versions(&route(&a, &b)), [3]);
+        say(&b, &a_cid, &["cinco"]);
+        assert_eq!(versions(&route(&b, &a)), [3]);
+
+        // B muda para um telemovel com uma app antiga, com uma mensagem ainda a caminho: abre uma
+        // sessao nova no formato dela, e o que faltava entregar segue nesse formato.
+        say(&a, &b_cid, &["a caminho"]);
+        b.delete_contact_inner(a_cid.clone(), None).unwrap();
+        b.start_session(a_id.public_id, old_bundle(&a)).unwrap();
+        say(&b, &a_cid, &["seis"]);
+        assert_eq!(versions(&route(&b, &a)), [2]);
+        say(&a, &b_cid, &["sete"]);
+        assert_eq!(versions(&route(&a, &b)), [2]);
+        let texts: Vec<String> = b.messages_page(a_cid, None, 50).unwrap().into_iter().map(|m| m.text).collect();
+        assert!(["a caminho", "sete"].iter().all(|t| texts.iter().any(|x| x == t)), "{texts:?}");
+    }
+
+    #[test]
+    fn um_relay_nao_consegue_voltar_a_chaves_velhas() {
+        let ((a, _), (b, b_id)) = (client("back_a"), client("back_b"));
+        let b_cid = hex(&b_id.identity_public);
+        let open = |days: u64| {
+            crate::client::drop_session(&a.lock().unwrap(), &b_cid).unwrap();
+            a.start_session(b_id.public_id.clone(), bundle_with(&b, prekeys::now() - days * 86_400, 0)).map(|_| ())
+        };
+        // Sem ter visto outro, so conta a idade.
+        open(60).unwrap();
+        open(91).unwrap_err();
+        open(0).unwrap();
+        // Uma rotacao atras ainda passa (um relay que voltou de uma copia); mais do que isso, nao.
+        open(10).unwrap();
+        for _ in 0..2 {
+            assert!(matches!(open(20), Err(QtError::InvalidBundle)));
+        }
+        // A data so conta depois de a assinatura estar verificada.
+        crate::client::drop_session(&a.lock().unwrap(), &b_cid).unwrap();
+        let mut forged = bundle(&b);
+        forged.created_at += 80_000;
+        assert!(a.start_session(b_id.public_id.clone(), forged).is_err());
+        assert_eq!(st::kv_get(&a.lock().unwrap(), &format!("{KV_BUNDLE_AT}{b_cid}")).unwrap().map(|v| v.len()), Some(8));
+        open(13).unwrap();
+        // De um contacto apagado nao fica nada.
+        a.delete_contact_inner(b_cid.clone(), None).unwrap();
+        for k in [KV_BUNDLE_AT, KV_OPENS_V3, KV_SIGNER] {
+            assert!(st::kv_get(&a.lock().unwrap(), &format!("{k}{b_cid}")).unwrap().is_none());
+        }
+        open(20).unwrap();
     }
 }

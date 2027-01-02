@@ -94,10 +94,11 @@ async fn entrega_assincrona_atraves_do_relay() {
         Some(&bob_one_time_pre_key),
         &alice_identity.public,
         &init_result.ephemeral_public,
-    );
+    )
+    .unwrap();
 
     let mut alice_ratchet =
-        RatchetState::init_as_initiator(init_result.shared_secret, bob_signed_pre_key.public);
+        RatchetState::init_as_initiator(init_result.shared_secret, bob_signed_pre_key.public).unwrap();
     let mut bob_ratchet = RatchetState::init_as_responder(bob_shared_secret, bob_signed_pre_key);
 
     let mensagem_original = b"Bob, esta mensagem esperou por ti na fila do servidor.";

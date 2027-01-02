@@ -7,7 +7,7 @@ import UIKit
 /// bloqueado, atender, recusar, silenciar, auricular/Bluetooth. O audio, a cifra e a rede
 /// continuam no Rust (`CallAudio`); aqui so se fala com o sistema.
 ///
-/// Privacidade (decisao a partir das regras do Nuno):
+/// Privacidade:
 ///  * `includesCallsInRecents = false`: as chamadas NAO aparecem no historico do telefone
 ///    (que o iOS sincroniza com o iCloud).
 ///  * O "numero" mostrado ao sistema e sempre o mesmo ("SEALER"); o nome do contacto so vai

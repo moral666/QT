@@ -1,6 +1,6 @@
 # SEALER para Android (Kotlin / Jetpack Compose)
 
-**Versão 1.3.0, em acesso antecipado.** A 1.3.0 foi testada a 29/12/2026 (mensagens de texto e de voz e chamadas, com contas nos dois relays), a 1.2.0 a 24/12/2026 (mensagens, mensagens de voz, ficheiros e chamadas) e a 1.1.2 a 02/12/2026 com versões anteriores, sem erros. A 0.9.16 foi testada a 20/10/2026 com a app iPhone 0.9.15, sem erros (ver `docs/field-tests.md`); a 0.9.22 foi testada a 22/10/2026 (bloqueio da app, apps recentes e recuperação da conta); a 0.9.31 a 23/10/2026 (pedidos dos testadores e as dez línguas), sem erros.
+**Versão 1.4.0, em acesso antecipado.** A 1.3.0 foi testada a 29/12/2026 (mensagens de texto e de voz e chamadas, com contas nos dois relays), a 1.2.0 a 24/12/2026 (mensagens, mensagens de voz, ficheiros e chamadas) e a 1.1.2 a 02/12/2026 com versões anteriores, sem erros. A 0.9.16 foi testada a 20/10/2026 com a app iPhone 0.9.15, sem erros (ver `docs/field-tests.md`); a 0.9.22 foi testada a 22/10/2026 (bloqueio da app, apps recentes e recuperação da conta); a 0.9.31 a 23/10/2026 (pedidos dos testadores e as dez línguas), sem erros.
 Toda a criptografia está no Rust (`libqt_ffi.so`); o Kotlin só move bytes e desenha ecrãs.
 No telemóvel a app chama-se **SEALER**. O identificador na Play Store é `sealer.app` (desde a 0.9.0; antes `pt.qt.app`); o código Kotlin continua no pacote `pt.qt.app`.
 
@@ -28,6 +28,7 @@ Compose UI -> MainViewModel -> QtClient (UniFFI/Rust: identidade, PQXDH, ratchet
 | `Groups.kt` | Grupos (criar, membros, administradores) |
 | `Files.kt` | Ficheiros até 25 MB (abrir noutra app a partir da memória, guardar) |
 | `Voice.kt` | Mensagens de voz (até 10 s) |
+| `Keyboard.kt` | Pede ao teclado que não aprenda com o que se escreve (1.4.0) |
 | `Calls.kt`, `CallScreen.kt` | Chamadas de voz (serviço do microfone, notificação de ecrã inteiro) |
 | `Core.kt`, `Push.kt` | Núcleo em segundo plano e notificações (FCM) |
 | `Profile.kt`, `Badges.kt` | Foto de perfil e medalhas |

@@ -47,7 +47,7 @@ fn fluxo_completo_alice_bob_pqxdh() {
     );
 
     let mut alice_state =
-        RatchetState::init_as_initiator(init_result.shared_secret, bob_signed_pre_key.public);
+        RatchetState::init_as_initiator(init_result.shared_secret, bob_signed_pre_key.public).unwrap();
     let mut bob_state = RatchetState::init_as_responder(bob_shared_secret, bob_signed_pre_key);
 
     let enviado = alice_state.encrypt(b"mensagem pos-quantica").unwrap();

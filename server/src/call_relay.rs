@@ -1,6 +1,6 @@
 //! Relay das CHAMADAS DE VOZ: reencaminha os pacotes de audio (ja cifrados ponta a
-//! ponta pelos telemoveis) entre os dois lados de uma sala. Desenho aprovado pelo
-//! Nuno a 19/10/2026 (A1 + B1), ver docs/protocol-spec.md, seccao 18.
+//! ponta pelos telemoveis) entre os dois lados de uma sala. Ver docs/protocol-spec.md,
+//! seccao 18.
 //!
 //!   * SALAS ANONIMAS. Um telemovel entra com um pedido cifrado para a chave estatica
 //!     do relay (Noise_N, `qt_core::call`): o relay fica a saber o codigo da sala, o

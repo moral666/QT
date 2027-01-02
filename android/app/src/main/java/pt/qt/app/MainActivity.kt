@@ -221,14 +221,16 @@ class MainActivity : FragmentActivity() {
         bioPrompt = BiometricPrompt(this, ContextCompat.getMainExecutor(this), bioCallback)
         setContent {
             SealerTheme {
-                Surface(Modifier.fillMaxSize()) {
-                    AppRoot(
-                        vm,
-                        overLock = overLock.value,
-                        keyguardLocked = ::keyguardLocked,
-                        onLeaveLock = ::leaveLock,
-                        onDone = ::finishOverLock,
-                    )
+                PrivateKeyboard {
+                    Surface(Modifier.fillMaxSize()) {
+                        AppRoot(
+                            vm,
+                            overLock = overLock.value,
+                            keyguardLocked = ::keyguardLocked,
+                            onLeaveLock = ::leaveLock,
+                            onDone = ::finishOverLock,
+                        )
+                    }
                 }
             }
         }

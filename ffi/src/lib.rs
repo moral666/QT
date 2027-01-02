@@ -1,12 +1,11 @@
-//! Bindings FFI (uniffi) do nucleo criptografico. Desenho DELIBERADAMENTE
-//! funcional (bytes dentro, bytes fora, sem objetos com estado mutavel
-//! partilhado entre linguagens) - mais simples e mais robusto de gerar
-//! bindings corretos em Kotlin/Swift/Python do que passar referencias vivas
-//! de structs Rust complexas para o outro lado da fronteira FFI.
+//! A ponte entre o nucleo e as apps (UniFFI: Kotlin e Swift).
 //!
-//! O cliente movel (Android/iOS) e responsavel por guardar os bytes de
-//! estado (identidade, sessao) no seu proprio armazenamento seguro -
-//! exatamente o mesmo padrao que `storage/` ja usa no lado desktop/CLI.
+//! As apps usam um so objeto, o `QtClient` (`client.rs`): tem a base de dados cifrada e as chaves, e
+//! devolve so o que a app mostra ou envia. Nenhuma chave privada nem estado de sessao passa para
+//! Kotlin ou Swift, e `generate_bindings.sh` falha se aparecer alguma funcao que o faca.
+//!
+//! Neste ficheiro estao o canal Noise e a API antiga, de funcoes soltas que recebem as chaves em
+//! bytes: so se compila com a feature `legacy-api`, para os testes em Python.
 // Sem a feature `legacy-api` (build Android) varios imports ficam sem uso.
 #![cfg_attr(not(feature = "legacy-api"), allow(unused_imports, dead_code))]
 
@@ -30,7 +29,6 @@ pub mod call_audio;
 pub mod group_call;
 #[cfg(feature = "pq")]
 pub mod client;
-#[cfg(feature = "pq")]
 #[cfg(feature = "pq")]
 pub(crate) mod prekeys;
 pub mod groups;
@@ -137,15 +135,9 @@ pub fn x3dh_initiate(
         )?)
         .map_err(|_| FfiError::InvalidLength { field: "their_identity_signing_public".into() })?;
 
-    let signature_bytes = to_array32(&their_signed_pre_key_signature[0..32], "signature")
-        .map(|_| ())
-        .and_then(|_| {
-            let arr: [u8; 64] = their_signed_pre_key_signature
-                .as_slice()
-                .try_into()
-                .map_err(|_| FfiError::InvalidLength { field: "their_signed_pre_key_signature".into() })?;
-            Ok(arr)
-        })?;
+    let signature_bytes: [u8; 64] = their_signed_pre_key_signature
+        .try_into()
+        .map_err(|_| FfiError::InvalidLength { field: "their_signed_pre_key_signature".into() })?;
 
     let bundle = PreKeyBundle {
         identity_key: PublicKey::from(to_array32(&their_identity_public, "their_identity_public")?),
@@ -209,7 +201,8 @@ pub fn x3dh_respond(
         my_one_time_pre_key.as_ref(),
         &their_identity,
         &their_ephemeral,
-    );
+    )
+    .map_err(|e| FfiError::CryptoFailure { reason: e.to_string() })?;
 
     Ok(shared_secret.to_vec())
 }
@@ -224,7 +217,8 @@ pub fn x3dh_respond(
 pub fn ratchet_init_as_initiator(shared_secret: Vec<u8>, their_dh_public: Vec<u8>) -> Result<Vec<u8>, FfiError> {
     let secret = to_array32(&shared_secret, "shared_secret")?;
     let their_pub = PublicKey::from(to_array32(&their_dh_public, "their_dh_public")?);
-    let state = RatchetState::init_as_initiator(secret, their_pub);
+    let state = RatchetState::init_as_initiator(secret, their_pub)
+        .map_err(|e| FfiError::CryptoFailure { reason: e.to_string() })?;
     Ok(state.to_bytes().to_vec())
 }
 

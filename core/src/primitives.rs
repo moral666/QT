@@ -106,12 +106,6 @@ pub fn dh(private: &StaticSecret, public: &PublicKey) -> Result<[u8; 32], Crypto
     Ok(shared.to_bytes())
 }
 
-/// Como `dh`, sem verificar. So para chaves que ja passaram por `dh` no mesmo aperto de mao, e
-/// para o X3DH antigo (so nos testes: as apps usam PQXDH).
-pub(crate) fn dh_unverified(private: &StaticSecret, public: &PublicKey) -> [u8; 32] {
-    private.diffie_hellman(public).to_bytes()
-}
-
 /// HKDF-SHA256 generico: deriva `length` bytes a partir de `ikm`, com `salt` e `info`.
 ///
 /// INVARIANTE (por isso e `pub(crate)`): `length` e sempre uma constante do
@@ -194,3 +188,19 @@ pub fn aead_decrypt(key: &[u8; 32], blob: &[u8], aad: &[u8]) -> Result<Vec<u8>, 
 #[derive(Zeroize)]
 #[zeroize(drop)]
 pub struct EphemeralKey(pub [u8; 32]);
+
+#[cfg(test)]
+mod tests {
+    use super::hkdf_derive;
+
+    /// Os vetores do Wycheproof, ate 64 bytes de resultado (o maximo que o nucleo pede).
+    #[test]
+    fn hkdf_sha256_com_os_vetores_do_wycheproof() {
+        let b = |campo: &str| hex::decode(campo.trim_matches('-')).unwrap();
+        for linha in include_str!("../tests/vetores/hkdf_sha256.txt").lines().filter(|l| !l.starts_with('#')) {
+            let l: Vec<&str> = linha.split(' ').collect();
+            let esperado = b(l[3]);
+            assert_eq!(hkdf_derive(&b(l[0]), &b(l[1]), &b(l[2]), esperado.len()), esperado, "{linha}");
+        }
+    }
+}

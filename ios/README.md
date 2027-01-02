@@ -1,9 +1,9 @@
-# SEALER para iPhone (1.3.0)
+# SEALER para iPhone (1.4.0)
 
 **Testada a 0.9.15** (20/10/2026) com a app Android 0.9.16, sem erros: contactos, QR, partilha do
 ID, menus, mensagens de texto e voz, GIFs, ficheiros, bloquear, apagar conversas e chamadas
-(iPhone com iPhone e com Android). Ver `docs/field-tests.md`. A 1.2.0 e a 1.3.0 ainda não foram
-testadas num iPhone real.
+(iPhone com iPhone e com Android). Ver `docs/field-tests.md`. As versões 1.2.0 a 1.4.0 ainda não
+foram testadas num iPhone real.
 
 O projeto Xcode continua a chamar-se `SealerMessenger` por dentro (pastas, alvo e ficheiro
 `.xcodeproj`); o nome que aparece no iPhone é **SEALER**. Identificador: **`sealer.app`**, o mesmo da

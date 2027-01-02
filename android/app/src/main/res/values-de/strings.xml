@@ -73,6 +73,8 @@
     <string name="t_enviar_ficheiro">Datei senden</string>
     <string name="t_o_ficheiro_tem_mais_de_25">Die Datei ist größer als 25 MB und kann nicht gesendet werden.</string>
     <string name="t_vai_tal_como_esta_cifrado_no">Wird unverändert gesendet, auf deinem Handy verschlüsselt, bevor es rausgeht.</string>
+    <string name="file_photo_note">Ein als Datei gesendetes Foto enthält das Datum und, falls die Kamera ihn gespeichert hat, den Aufnahmeort. Sende es als Foto, damit beides wegfällt.</string>
+    <string name="file_video_note">Ein Video enthält das Datum und, falls die Kamera ihn gespeichert hat, den Aufnahmeort.</string>
     <string name="t_n_pessoas">%1$s Personen</string>
     <string name="t_informacao_do_grupo">Gruppeninfo</string>
     <string name="t_a_carregar_mensagens_anteriores">Ältere Nachrichten werden geladen…</string>
@@ -377,7 +379,7 @@
     <string name="recovery_restored">Konto wiederhergestellt. Die Unterhaltungen starten von selbst neu.</string>
     <string name="premium_title">Sealer Premium</string>
     <string name="premium_title_on">Sealer Premium (aktiv)</string>
-    <string name="premium_price">6 € pro Jahr</string>
+    <string name="premium_price">12 € pro Jahr</string>
     <string name="premium_active">Dein Premium ist aktiv. Danke, dass du Sealer unterstützt.</string>
     <string name="premium_free_text">Textnachrichten sind und bleiben immer kostenlos.</string>
     <string name="premium_unlocks">Premium schaltet frei:</string>

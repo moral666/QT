@@ -106,10 +106,11 @@ fn sessao_de_ratchet_sobrevive_a_fechar_e_reabrir() {
         Some(&bob_one_time_pre_key),
         &alice_identity.public,
         &init_result.ephemeral_public,
-    );
+    )
+    .unwrap();
 
     let mut alice_ratchet =
-        RatchetState::init_as_initiator(init_result.shared_secret, bob_signed_pre_key.public);
+        RatchetState::init_as_initiator(init_result.shared_secret, bob_signed_pre_key.public).unwrap();
 
     // Alice envia uma mensagem e GUARDA o estado da sua sessao logo a seguir.
     let msg1 = alice_ratchet.encrypt(b"mensagem antes de fechar a app").unwrap();

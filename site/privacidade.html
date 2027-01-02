@@ -43,7 +43,7 @@
     </header>
 
     <main class="legal">
-      <p class="legal__label" data-i18n="priv.1">Última atualização: 24 de dezembro de 2026</p>
+      <p class="legal__label" data-i18n="priv.1">Última atualização: 2 de janeiro de 2027</p>
       <h1 data-i18n="priv.2">Política de privacidade</h1>
       <p class="legal__lede" data-i18n="priv.3">
         Resumindo: não pedimos o teu número de telefone, nem email, nem nome. As tuas mensagens são cifradas no teu
@@ -56,17 +56,17 @@
         descritos aqui. Contacto: <a href="mailto:privacidade@sealerapp.com">privacidade@sealerapp.com</a>.
       </p>
       <p data-i18n="priv.6">
-        A app está em testes fechados: por agora, só testadores convidados têm acesso ao serviço.
+        A app está em acesso antecipado: por agora, entra-se por convite.
       </p>
 
       <h2 data-i18n="priv.7">O que fica só no teu telemóvel</h2>
-      <p data-i18n="priv.8">As tuas mensagens, imagens, mensagens de voz, ficheiros, contactos, a lista de pessoas que bloqueaste, a tua identidade (as tuas chaves) e as definições ficam guardados apenas no teu telemóvel, numa base de dados cifrada (SQLCipher) cuja chave está protegida pelo próprio telemóvel. Nós nunca recebemos estes dados em claro. Se perderes o telemóvel ou desinstalares a app, não os conseguimos recuperar (a cópia de recuperação, se a ligares, está explicada mais abaixo).</p>
+      <p data-i18n="priv.8">As tuas mensagens, imagens, mensagens de voz, ficheiros, contactos, a lista de pessoas que bloqueaste e a tua identidade (as tuas chaves) ficam guardados apenas no teu telemóvel, cifrados com chaves protegidas pelo próprio telemóvel. As definições da app (a língua, por exemplo) também ficam só lá. Nós nunca recebemos estes dados em claro. Se perderes o telemóvel ou desinstalares a app, não os conseguimos recuperar (a cópia de recuperação, se a ligares, está explicada mais abaixo).</p>
       <p data-i18n="priv.9">
         As chamadas de voz e as videochamadas não são gravadas, nem no telemóvel nem no servidor. A app só usa o
         microfone quando gravas uma mensagem de voz ou estás numa chamada, e a câmara só quando a ligas numa
         videochamada, sempre depois de lhe dares permissão.
       </p>
-      <p data-i18n="priv.10">Os grupos funcionam da mesma forma: cada mensagem é cifrada para cada membro e o servidor não sabe que o grupo existe. O estado "online" (podes desligá-lo nas Definições) é enviado só aos teus contactos, cifrado como uma mensagem, quando abres e fechas a app. Não fica guardado em lado nenhum, nem no servidor nem no telemóvel de quem o recebe.</p>
+      <p data-i18n="priv.10">Os grupos funcionam da mesma forma: cada mensagem é cifrada para cada membro e segue em separado. O servidor não recebe o nome do grupo nem a lista de membros. O estado "online" (podes desligá-lo nas Definições) é enviado só aos teus contactos, cifrado como uma mensagem, quando abres e fechas a app. Se um contacto estiver desligado, espera por ele no servidor, como qualquer mensagem. Ninguém guarda um registo de quando estiveste online.</p>
       <p data-i18n="priv.11">A foto de perfil, se escolheres uma, é reduzida no teu telemóvel e enviada só aos teus contactos, cifrada como uma mensagem. O servidor não sabe que é uma foto e só a guarda, cifrada, até o contacto a receber. Fica no telemóvel de cada contacto até ele te apagar dos contactos, ou até a tirares. As medalhas funcionam da mesma forma: o certificado da medalha vai cifrado só aos teus contactos e o servidor não sabe que é uma medalha.</p>
 
       <h2 data-i18n="priv.44">Chamadas e videochamadas</h2>
@@ -84,7 +84,10 @@
       <ul>
         <li data-i18n="priv.14">
           <strong>O teu ID</strong>: uma chave pública criada no teu telemóvel, que não diz quem és. Não está ligado a
-          nenhum telefone, email ou nome.
+          nenhum telefone, email ou nome. Junto a ele, o servidor guarda o último dia em que abriste a app (não a
+          hora), para apagar a conta quando deixas de a usar, e, só nos primeiros 30 dias, o momento em que a conta
+          foi criada, para limitar os abusos de contas novas. Pode guardar também notas técnicas da conta, como em
+          qual dos dois servidores ela está.
         </li>
         <li data-i18n="priv.15">
           <strong>As tuas chaves públicas</strong>: servem para outra pessoa poder começar uma conversa contigo de forma
@@ -103,7 +106,7 @@
           Também não sabe que contas estão a falar: vê só um código de sala aleatório e os endereços de rede dos dois
           telemóveis, que guarda em memória apenas enquanto a chamada dura.
         </li>
-        <li data-i18n="priv.18a"><strong>A cópia de recuperação</strong> (só se ligares a chave de recuperação, nas Definições): a tua identidade, os teus contactos (nome e ID), a lista de bloqueados e a tua medalha, cifrados no teu telemóvel com uma chave que sai das tuas 12 palavras. O servidor guarda a cópia sem a conseguir abrir, ligada ao teu ID. Não leva mensagens nem grupos. As 12 palavras nunca saem do telemóvel. Por isso, num telemóvel novo, as 12 palavras recuperam o teu ID e os contactos, mas nunca as mensagens antigas nem os grupos.</li>
+        <li data-i18n="priv.18a"><strong>A cópia de recuperação</strong> (só se ligares a chave de recuperação, nas Definições): a tua identidade, os teus contactos (nome e ID), a lista de bloqueados e a tua medalha, cifrados no teu telemóvel com uma chave que sai das tuas 12 palavras. O servidor guarda a cópia sem a conseguir abrir, ligada ao teu ID e com a hora em que foi feita. Não leva mensagens nem grupos. As 12 palavras nunca saem do telemóvel. Por isso, num telemóvel novo, as 12 palavras recuperam o teu ID e os contactos, mas nunca as mensagens antigas nem os grupos.</li>
         <li data-i18n="priv.18b"><strong>Denúncias</strong> (só se denunciares alguém): o motivo, o ID da conta denunciada e as mensagens que escolheres (até 20, sem anexos), cifrados no teu telemóvel para uma chave que só a equipa da SEALER tem. O servidor guarda a denúncia sem a conseguir ler e sem registar quem a fez; conta apenas quantas denúncias cada conta fez num dia, para evitar abusos.</li>
         <li data-i18n="priv.18c"><strong>Contas banidas</strong>: se uma conta for banida por não cumprir os <a href="./termos">termos</a>, o servidor guarda o ID dessa conta para recusar a ligação dela.</li>
         <li data-i18n="priv.18d"><strong>Comunidade</strong> (só se tiveres uma medalha): quem tem medalha aparece na Comunidade com foto e medalha, sem nome nem ID. A app envia a tua foto de perfil e a tua medalha cifradas no teu telemóvel para uma chave que só a equipa da SEALER tem; o servidor não as consegue ler e não regista quem as enviou. Uma vez por semana, a equipa publica nos servidores a lista cifrada, só com as fotos e as medalhas. Se tirares a foto de perfil, ela sai também da Comunidade na atualização seguinte. Se não quiseres aparecer, pede à equipa.</li>

@@ -8,11 +8,9 @@
 //! reinventamos cifra aqui, so orquestramos onde e como as chaves/sessoes
 //! de `core/` sao guardadas.
 //!
-//! NOTA DE SEGURANCA IMPORTANTE (documentada, nao escondida): nesta fase de
-//! desenvolvimento, a passphrase da base de dados e passada como argumento
-//! de funcao. Numa app real, esta passphrase NUNCA deve ser um literal no
-//! codigo nem escrita em disco em texto plano - deve vir do Android
-//! Keystore / iOS Secure Enclave (ver docs/protocol-spec.md secao 5).
+//! A chave vem de quem abre a base. Nas apps sao 32 bytes ao acaso, guardados com o
+//! Android Keystore ou no Keychain do iPhone; na CLI e uma passphrase pedida no
+//! terminal. Nunca esta no codigo nem em disco em claro (docs/protocol-spec.md, secao 5).
 
 pub mod messages;
 pub use rusqlite;
@@ -146,7 +144,8 @@ fn init_connection(conn: &Connection) -> Result<(), StorageError> {
         );
         CREATE TABLE IF NOT EXISTS one_time_prekeys (
             id INTEGER PRIMARY KEY,
-            private BLOB NOT NULL
+            private BLOB NOT NULL,
+            created_at INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS pq_prekeys (
             id INTEGER PRIMARY KEY,
@@ -187,17 +186,22 @@ fn init_connection(conn: &Connection) -> Result<(), StorageError> {
     // nada (corre a cada abertura, como o resto do esquema).
     conn.execute_batch("DROP TABLE IF EXISTS fichas; DELETE FROM kv WHERE k LIKE 'fichas:%';")?;
     // Bases anteriores a 0.9.74: os registos que ja la estao ficam como "com cabecalho" (nunca saem).
-    let has_header_col = conn
-        .prepare("SELECT 1 FROM pragma_table_info('seen_envelopes') WHERE name = 'had_header'")?
-        .exists([])?;
-    if !has_header_col {
-        conn.execute_batch("ALTER TABLE seen_envelopes ADD COLUMN had_header INTEGER NOT NULL DEFAULT 1")?;
-    }
+    add_column(conn, "seen_envelopes", "had_header", "INTEGER NOT NULL DEFAULT 1")?;
+    // Bases ate a 1.3.0: as one-time prekeys que ja la estao ficam sem hora (0) ate ao lote seguinte.
+    add_column(conn, "one_time_prekeys", "created_at", "INTEGER NOT NULL DEFAULT 0")?;
     // Historico de mensagens e outbox (ver messages.rs): o texto passou a ser
     // guardado, SEMPRE dentro desta base cifrada e na mesma transacao que o
     // avanco do ratchet, para nunca se perder uma mensagem ja decifrada.
     conn.execute_batch(messages::SCHEMA)?;
     messages::migrate(conn)?;
+    Ok(())
+}
+
+/// Junta uma coluna a uma tabela de uma base mais antiga. Se ja la estiver, nao faz nada.
+fn add_column(conn: &Connection, table: &str, column: &str, kind: &str) -> Result<(), StorageError> {
+    if !conn.prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?.exists([table, column])? {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?;
+    }
     Ok(())
 }
 
@@ -597,10 +601,35 @@ pub fn delete_one_time_prekey(conn: &Connection, id: u32) -> Result<(), StorageE
     Ok(())
 }
 
-/// Apaga as one-time prekeys com numero abaixo de `id` (lotes antigos que ja nao
-/// estao no relay e cujo prazo para uma primeira mensagem passou).
-pub fn delete_one_time_prekeys_below(conn: &Connection, id: u32) -> Result<usize, StorageError> {
-    Ok(conn.execute("DELETE FROM one_time_prekeys WHERE id < ?1", [id])?)
+/// Guarda uma one-time prekey do lote criado em `created_at` (segundos unix). `false`: ja havia uma
+/// com este numero, que fica como estava.
+pub fn add_one_time_prekey(conn: &Connection, id: u32, key: &DhKeyPair, created_at: u64) -> Result<bool, StorageError> {
+    let added = conn.execute(
+        "INSERT OR IGNORE INTO one_time_prekeys (id, private, created_at) VALUES (?1, ?2, ?3)",
+        rusqlite::params![id, Zeroizing::new(key.private.to_bytes()).as_slice(), created_at as i64],
+    )?;
+    Ok(added == 1)
+}
+
+/// As one-time prekeys por usar do lote criado em `created_at`, no maximo `limit`.
+pub fn one_time_prekeys_of(conn: &Connection, created_at: u64, limit: u32) -> Result<Vec<(u32, DhKeyPair)>, StorageError> {
+    let mut stmt = conn.prepare("SELECT id, private FROM one_time_prekeys WHERE created_at = ?1 LIMIT ?2")?;
+    let rows = stmt.query_map(rusqlite::params![created_at as i64, limit], |r| Ok((r.get(0)?, secret_column(r, 1)?)))?;
+    rows.map(|r| r.map_err(StorageError::from).and_then(|(id, private)| Ok((id, dh_from_private(&private)?)))).collect()
+}
+
+/// Apaga as one-time prekeys de lotes criados antes de `created_at` (ja nao estao no relay e o
+/// prazo para uma primeira mensagem com elas passou).
+pub fn delete_one_time_prekeys_before(conn: &Connection, created_at: u64) -> Result<usize, StorageError> {
+    Ok(conn.execute("DELETE FROM one_time_prekeys WHERE created_at < ?1", [created_at as i64])?)
+}
+
+/// Bases ate a 1.3.0: da a hora do lote as prekeys que ainda nao a tem, a partir do numero `from`.
+pub fn date_one_time_prekeys(conn: &Connection, from: u32, created_at: u64) -> Result<usize, StorageError> {
+    Ok(conn.execute(
+        "UPDATE one_time_prekeys SET created_at = ?2 WHERE created_at = 0 AND id >= ?1",
+        rusqlite::params![from, created_at as i64],
+    )?)
 }
 
 /// Consulta (sem registar) se um envelope ja foi processado.

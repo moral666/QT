@@ -568,7 +568,7 @@ final class GroupCallModel: ObservableObject {
         let on = ui?.camera == true
         if on, sender == nil {
             let vs = VideoSender(audio: a)
-            // Nunca um aviso no ecra sobre a camara (decisao do Nuno, 0.9.67): so o registo.
+            // Nunca um aviso no ecra sobre a camara (0.9.67): so o registo.
             vs.onError = { log("SealerVideo", "camara: falhou (grupo)") }
             vs.start(front: ui?.front != false)
             sender = vs

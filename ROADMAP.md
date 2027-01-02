@@ -85,6 +85,9 @@ está feito; este ficheiro mostra o que vem a seguir.
 - **Relays prontos para receber mais gente** (29/12/2026): mais lugares para contas novas a quem fizer uma prova
   de trabalho maior, prazo para acabar um envio, e só o dia, sem a hora, no que se renova ao abrir a app. O espaço
   das mensagens à espera e dos anexos passa a estar repartido entre contas novas e antigas.
+- **Envelope fechado por inteiro** (1.4.0, 01/01/2027): quem guarda ou transporta as mensagens não consegue saber
+  quais são da mesma conversa. As chaves publicadas dizem menos, as imagens vão só com o que é preciso para se verem,
+  e a memória dos relays não passa para o disco.
 
 ## A seguir: tornar isto usável no dia a dia
 

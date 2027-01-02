@@ -73,6 +73,8 @@
     <string name="t_enviar_ficheiro">ファイルを送信</string>
     <string name="t_o_ficheiro_tem_mais_de_25">ファイルが25 MBを超えているため、送信できません。</string>
     <string name="t_vai_tal_como_esta_cifrado_no">そのままの状態で送信されます。送信前にスマートフォン上で暗号化されます。</string>
+    <string name="file_photo_note">ファイルとして送る写真には、撮影日時と、カメラが記録していれば撮影場所が含まれます。写真として送れば含まれません。</string>
+    <string name="file_video_note">動画には、撮影日時と、カメラが記録していれば撮影場所が含まれます。</string>
     <string name="t_n_pessoas">%1$s人</string>
     <string name="t_informacao_do_grupo">グループ情報</string>
     <string name="t_a_carregar_mensagens_anteriores">以前のメッセージを読み込み中…</string>
@@ -375,7 +377,7 @@
     <string name="recovery_restored">アカウントを復元しました。チャットは自動的に再開されます。</string>
     <string name="premium_title">Sealer Premium</string>
     <string name="premium_title_on">Sealer Premium（有効）</string>
-    <string name="premium_price">年額6ユーロ</string>
+    <string name="premium_price">年額12ユーロ</string>
     <string name="premium_active">Premiumは有効です。Sealerを応援していただき、ありがとうございます。</string>
     <string name="premium_free_text">テキストメッセージは、今もこれからもずっと無料です。</string>
     <string name="premium_unlocks">Premiumで使えるようになる機能：</string>

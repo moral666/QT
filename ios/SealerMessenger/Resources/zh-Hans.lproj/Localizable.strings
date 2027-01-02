@@ -35,6 +35,8 @@
 "core_voice_message" = "语音消息";
 "err_contact_no_keys" = "对方还没有打开过SEALER应用（需要打开一次）。";
 "err_unknown_contact" = "此联系人已不在你的列表中。";
+"file_photo_note" = "以文件形式发送的照片会保留拍摄日期，如果相机保存了拍摄地点，也会一并保留。以照片形式发送则不会包含这些信息。";
+"file_video_note" = "视频会保留拍摄日期，如果相机保存了拍摄地点，也会一并保留。";
 "full_screen_later" = "以后再说";
 "full_screen_open" = "打开设置";
 "full_screen_text" = "要在手机锁定时全屏显示来电，Android需要你的授权。如果不授权，来电只会显示为一条小通知。";
@@ -94,7 +96,7 @@
 "premium_perk_groups" = "创建群组";
 "premium_perk_media" = "发送照片、GIF和最大25 MB的文件";
 "premium_perk_receive" = "没有Premium，你仍然可以发送文字和语音消息（最长10秒）、接收所有内容并接听来电";
-"premium_price" = "每年6欧元";
+"premium_price" = "每年12欧元";
 "premium_soon" = "即将登陆Google Play";
 "premium_title" = "Sealer Premium";
 "premium_title_on" = "Sealer Premium（已开通）";

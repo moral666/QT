@@ -18,7 +18,7 @@
 //! acordada, vai buscar tudo o que estiver na fila). Um token que a Google diga
 //! que ja nao existe (app desinstalada) e apagado do Redis.
 //!
-//! Chamadas de voz (desde a app 0.9.6, aprovado pelo Nuno a 19/10/2026): a oferta e o
+//! Chamadas de voz (desde a app 0.9.6): a oferta e o
 //! cancelamento antes de atender vem marcados (`WakeKind`) e a campainha leva essa marca
 //! (`"qt": "call"` / `"call_end"`), com prazo de 60 s. Assim uma app com o bloqueio ativo,
 //! que nao consegue decifrar nada, sabe que deve tocar ou parar. A Google fica a saber o

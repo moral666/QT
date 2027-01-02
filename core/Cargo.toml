@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.89"
 license = "AGPL-3.0-or-later"
-description = "Nucleo criptografico do mensageiro: X3DH + Double Ratchet"
+description = "Nucleo criptografico do mensageiro: PQXDH, Double Ratchet e remetente selado"
 
 [lib]
 name = "qt_core"
@@ -50,4 +50,8 @@ proptest = "1"
 
 [[test]]
 name = "pqxdh_persistence_negative"
+required-features = ["pq"]
+
+[[test]]
+name = "especificacao"
 required-features = ["pq"]

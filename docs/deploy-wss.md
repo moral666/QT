@@ -35,6 +35,11 @@ sudo RELAY_MAX_CONNECTIONS=15000 bash setup-ec2.sh
 sudo HAPROXY_MAXCONN=30000 HAPROXY_MAXSSLRATE=400 bash setup-ec2.sh
 ```
 
+O que os serviços só têm em memória (quem está ligado, os IPs das ligações, as chaves) não vai para o
+disco: o relay, o relay das chamadas, o Redis e o HAProxy correm sem swap (`MemorySwapMax=0`) e sem
+ficheiros de core dump. A swap de 2 GB que o script cria serve só para compilar. No fim, o script diz
+"Memoria dos servicos: nada na swap".
+
 Com outro proxy (nginx, por exemplo), usar `proxy_http_version 1.1;
 proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade";` e um
 `proxy_read_timeout` ≥ 300 s, igual ao `idle_timeout` do relay.

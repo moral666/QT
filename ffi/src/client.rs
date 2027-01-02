@@ -29,7 +29,7 @@ use qt_core::identity::{self, session_associated_data};
 use qt_core::primitives::{DhKeyPair, SigningKeyPair};
 use qt_core::removal::Removal;
 use qt_core::ratchet::{EncryptedMessage, RatchetState};
-use qt_core::sealed_sender::{seal_sender_identity_bound, unseal_sender_identity_bound};
+use qt_core::sealed_sender::{open_envelope, seal_envelope, seal_sender_identity_bound, unseal_sender_identity_bound};
 use sha2::{Digest, Sha256};
 use qt_storage as st;
 use crate::history::OutboxItem;
@@ -40,8 +40,11 @@ use zeroize::{Zeroize, Zeroizing};
 const ENV_VERSION_V2: u8 = 2;
 /// v3 (atual): como o v2, com enchimento do plaintext e cabecalho PQXDH v2.
 const ENV_VERSION: u8 = 3;
-/// Envelope selado (caixa com a identidade do remetente): formato igual desde a v2.
-const SEALED_VERSION: u8 = 2;
+/// Envelope selado das apps ate a 1.3.0: so a identidade do remetente vai fechada.
+const SEALED_VERSION_V2: u8 = 2;
+/// Envelope selado atual: vai tudo fechado, cabecalhos incluidos. So para quem o sabe abrir
+/// (`peer_ids::opens_v3`).
+const SEALED_VERSION: u8 = 3;
 const KIND_MSG: u8 = 0;
 /// Cabecalho PQXDH v1 (so a receber, ou sessoes iniciadas antes da 0.9.3).
 const KIND_PREKEY_MSG: u8 = 1;
@@ -382,7 +385,7 @@ impl QtClient {
         Ok(())
     }
 
-    /// Gera `count` one-time prekeys novas (ids nunca reutilizados) e devolve
+    /// Gera `count` one-time prekeys novas (com numeros ao acaso) e devolve
     /// o bundle publico a publicar no relay. As privadas ficam no storage.
     pub fn generate_prekey_bundle(&self, count: u32) -> Result<PublishedBundle, QtError> {
         if count > MAX_OTPK_BATCH {
@@ -393,7 +396,7 @@ impl QtClient {
         let pq_id = prekeys::current_pq_id(&c)?;
         let pq = st::load_pq_prekey(&c, pq_id)?.ok_or(QtError::Storage)?;
         let tx = c.unchecked_transaction()?;
-        let otpks = prekeys::new_one_time_prekeys(&tx, count)?
+        let otpks = prekeys::new_one_time_prekeys(&tx, count, prekeys::now())?
             .into_iter()
             .map(|(id, public)| OneTimePreKeyPublic { id, public: public.to_vec() })
             .collect();
@@ -486,7 +489,7 @@ impl QtClient {
             spk_id,
             &ident.signed_pre_key.public,
             created,
-            pq_id,
+            pq_id | prekeys::OPENS_SEALED_V3,
             &pq.public_key_bytes(),
         )
         .ok_or(QtError::Crypto)?;
@@ -750,27 +753,24 @@ impl QtClient {
         bundle: &PeerBundle,
     ) -> Result<(), QtError> {
         let v4 = crate::peer_ids::owned_bundle(id_pub, sign_pub, bundle)?;
-        // Bundle demasiado antigo (o contacto nao abre a app ha meses, ou um relay a
-        // servir chaves velhas) ou com data no futuro: recusado.
-        let t = prekeys::now();
-        if bundle.created_at.saturating_add(prekeys::MAX_BUNDLE_AGE_SECS) < t
-            || bundle.created_at > t.saturating_add(prekeys::MAX_BUNDLE_FUTURE_SECS)
-        {
-            return Err(QtError::InvalidBundle);
-        }
+        let contact_id = hex(id_pub);
         let (opk_id, opk_pub) = match &bundle.one_time_pre_key {
             Some(o) if o.id != 0 => (o.id, Some(PublicKey::from(arr32(&o.public, "one_time_pre_key")?))),
             Some(_) => return Err(QtError::InvalidBundle),
             None => (0, None),
         };
-        let contact_id = hex(id_pub);
         let ident = st::load_identity(tx)?;
         // Verifica a assinatura do bundle (chave Ed25519 = a do QT Public ID) e faz o PQXDH v2.
         let mut init = pqxdh_initiate_v2(&ident.identity, &v4, opk_pub.as_ref()).map_err(|_| QtError::InvalidBundle)?;
-        let ratchet = RatchetState::init_as_initiator(init.shared_secret, init.signed_pre_key).with_associated_data(
-            session_associated_data(&ident.identity.public, &PublicKey::from(*id_pub)),
-        );
+        let ad = session_associated_data(&ident.identity.public, &PublicKey::from(*id_pub));
+        let ratchet = RatchetState::init_as_initiator(init.shared_secret, init.signed_pre_key)
+            .and_then(|r| r.with_associated_data(ad))
+            .map_err(|_| QtError::Crypto);
         init.shared_secret.zeroize();
+        let ratchet = ratchet?;
+        // So depois de a assinatura, que cobre a data e a marca, estar verificada.
+        crate::peer_ids::check_bundle_date(tx, &contact_id, bundle.created_at)?;
+        crate::peer_ids::set_opens_v3(tx, &contact_id, bundle.pq_pre_key_id & prekeys::OPENS_SEALED_V3 != 0)?;
 
         let mut header = Vec::with_capacity(HEADER_V2_LEN);
         header.extend_from_slice(init.ephemeral_public.as_bytes());
@@ -843,7 +843,7 @@ impl QtClient {
         Ok(env)
     }
 
-    /// `encrypt_with` + caixa selada com a identidade do remetente.
+    /// `encrypt_with` + a caixa fechada para o destinatario, com a identidade do remetente.
     pub(crate) fn seal_with(&self, c: &st::rusqlite::Connection, contact_id: &str, plaintext: &[u8]) -> Result<Vec<u8>, QtError> {
         let recipient = contact_to_identity(contact_id)?;
         // Ponto unico por onde passa tudo o que sai (mensagens, imagens, recibos).
@@ -852,8 +852,12 @@ impl QtClient {
         }
         let env = self.encrypt_with(c, contact_id, plaintext)?;
         let me = st::load_identity(c)?.identity.public;
+        if crate::peer_ids::opens_v3(c, contact_id)? {
+            let sealed = seal_envelope(&me, &recipient, &env).map_err(|_| QtError::Crypto)?;
+            return Ok([&[SEALED_VERSION][..], &sealed].concat());
+        }
         let sealed = seal_sender_identity_bound(&me, &recipient, &envelope_binding(&env)).map_err(|_| QtError::Crypto)?;
-        let mut out = vec![SEALED_VERSION];
+        let mut out = vec![SEALED_VERSION_V2];
         out.extend_from_slice(&(sealed.len() as u16).to_be_bytes());
         out.extend_from_slice(&sealed);
         out.extend_from_slice(&env);
@@ -870,22 +874,16 @@ impl QtClient {
         sealed_envelope: &[u8],
         after: &mut AfterDecrypt<'_>,
     ) -> Result<(String, Vec<u8>), QtError> {
-        if sealed_envelope.len() < 3 || sealed_envelope.len() > MAX_ENVELOPE_LEN || sealed_envelope[0] != SEALED_VERSION {
-            return Err(QtError::InvalidEnvelope);
-        }
-        let len = u16::from_be_bytes([sealed_envelope[1], sealed_envelope[2]]) as usize;
-        if sealed_envelope.len() < 3 + len {
+        if sealed_envelope.len() > MAX_ENVELOPE_LEN {
             return Err(QtError::InvalidEnvelope);
         }
         let ident = st::load_identity(c)?;
-        let inner = &sealed_envelope[3 + len..];
         // A identidade selada e so uma PISTA para escolher a sessao. O remetente
         // so e dado como autenticado se o AEAD do ratchet (chaves + AD com as
         // duas identidades) passar com essa sessao.
-        let hint = unseal_sender_identity_bound(&ident.identity, &sealed_envelope[3..3 + len], &envelope_binding(inner))
-            .map_err(|_| QtError::InvalidEnvelope)?;
+        let (v3, hint, inner) = open_box(&ident.identity, sealed_envelope)?;
         let contact_id = hex(hint.as_bytes());
-        let plaintext = self.decrypt_locked_with(c, &contact_id, inner, after)?;
+        let plaintext = self.decrypt_locked_with(c, &contact_id, &inner, Some(v3), after)?;
         Ok((contact_id, plaintext))
     }
 
@@ -895,14 +893,16 @@ impl QtClient {
         contact_id: &str,
         env: &[u8],
     ) -> Result<Vec<u8>, QtError> {
-        self.decrypt_locked_with(c, contact_id, env, &mut |_, _, _, _| Ok(()))
+        self.decrypt_locked_with(c, contact_id, env, None, &mut |_, _, _, _| Ok(()))
     }
 
+    /// `sealed_v3`: o envelope veio numa caixa, e se ela fechava tudo (ver `open_box`).
     fn decrypt_locked_with(
         &self,
         c: &st::rusqlite::Connection,
         contact_id: &str,
         env: &[u8],
+        sealed_v3: Option<bool>,
         after: &mut AfterDecrypt<'_>,
     ) -> Result<Vec<u8>, QtError> {
         if env.len() < 2 {
@@ -956,6 +956,9 @@ impl QtClient {
                     }
                     return Err(QtError::UnknownSession);
                 };
+                if crate::history::requests_full(c, contact_id)? {
+                    return Err(QtError::UnknownSession);
+                }
                 let opened = self.establish_responder(c, contact_id, kind, h).and_then(|(mut s, opk)| {
                     let p = s.decrypt(&msg).map_err(|_| QtError::Crypto)?;
                     Ok((s, opk, p))
@@ -1041,6 +1044,11 @@ impl QtClient {
         let plaintext = if padded { unpad_plaintext(&plaintext).ok_or(QtError::InvalidEnvelope)? } else { plaintext };
 
         let tx = c.unchecked_transaction()?;
+        // Quem fecha o envelope inteiro tambem o abre assim; quem abre uma sessao nova no formato
+        // anterior tem uma app que nao o sabe fazer. Antes do que se reenvia mais abaixo.
+        if let Some(v3) = sealed_v3.filter(|v3| *v3 || new_session) {
+            crate::peer_ids::set_opens_v3(&tx, contact_id, v3)?;
+        }
         if let Some(state) = &state {
             st::save_session(&tx, contact_id, state)?;
             st::kv_delete(&tx, &format!("pending:{contact_id}"))?;
@@ -1131,10 +1139,11 @@ impl QtClient {
         let mut secret = respond(&ident.identity, &spk, &pq, opk.as_ref(), &their_identity, &eph, &ct)
             .map_err(|_| QtError::Crypto)?;
         let state = RatchetState::init_as_responder(secret, spk)
-            .with_associated_data(session_associated_data(&their_identity, &ident.identity.public));
+            .with_associated_data(session_associated_data(&their_identity, &ident.identity.public))
+            .map_err(|_| QtError::Crypto);
         secret.zeroize();
 
-        Ok((state, if opk_id == 0 { None } else { Some(opk_id) }))
+        Ok((state?, if opk_id == 0 { None } else { Some(opk_id) }))
     }
 }
 
@@ -1144,6 +1153,24 @@ pub(crate) fn drop_session(tx: &st::rusqlite::Connection, contact_id: &str) -> R
     st::kv_delete(tx, &format!("pending:{contact_id}"))?;
     st::kv_delete(tx, &format!("{KV_PEER_EPH}{contact_id}"))?;
     old_sessions::close_crossed(tx, contact_id)
+}
+
+/// Abre a caixa de fora: se veio tudo fechado (`SEALED_VERSION`) ou so a identidade, quem diz ser o
+/// remetente, e o envelope.
+fn open_box(me: &DhKeyPair, sealed: &[u8]) -> Result<(bool, PublicKey, Vec<u8>), QtError> {
+    let invalid = |_| QtError::InvalidEnvelope;
+    match sealed {
+        [SEALED_VERSION, rest @ ..] => {
+            let (hint, inner) = open_envelope(me, rest).map_err(invalid)?;
+            Ok((true, hint, inner))
+        }
+        [SEALED_VERSION_V2, a, b, rest @ ..] => {
+            let (sealed, inner) = rest.split_at_checked(u16::from_be_bytes([*a, *b]).into()).ok_or(QtError::InvalidEnvelope)?;
+            let hint = unseal_sender_identity_bound(me, sealed, &envelope_binding(inner)).map_err(invalid)?;
+            Ok((false, hint, inner.to_vec()))
+        }
+        _ => Err(QtError::InvalidEnvelope),
+    }
 }
 
 fn u32_at(header: &[u8], at: usize) -> Result<u32, QtError> {
@@ -1156,7 +1183,8 @@ fn init_of(kind: u8, header: &[u8]) -> Result<old_sessions::Init, QtError> {
         eph: arr32(header.get(..32).ok_or(QtError::InvalidEnvelope)?, "header")?,
         // v2: numero da signed pre-key no cabecalho. v1 (antes da rotacao): a primeira.
         spk_id: if kind == KIND_PREKEY_MSG_V2 { u32_at(header, 40)? } else { prekeys::FIRST_ID },
-        pq_id: u32_at(header, 36)?,
+        // O numero tal como foi publicado, com a marca (ver `prekeys::OPENS_SEALED_V3`).
+        pq_id: u32_at(header, 36)? & !prekeys::OPENS_SEALED_V3,
     })
 }
 

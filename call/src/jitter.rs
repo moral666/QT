@@ -620,7 +620,7 @@ mod tests {
 
     #[test]
     fn microfone_lento_no_arranque_nao_perde_nada() {
-        // O caso da chamada do Nuno (0.9.4): o outro telemovel envia 3 frames, o
+        // Visto numa chamada verdadeira (0.9.4): o outro telemovel envia 3 frames, o
         // microfone para ~200 ms e depois os frames retidos chegam de uma vez.
         let t0 = Instant::now();
         let mut j = JitterBuffer::new();

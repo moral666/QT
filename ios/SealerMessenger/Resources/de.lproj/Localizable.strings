@@ -35,6 +35,8 @@
 "core_voice_message" = "Sprachnachricht";
 "err_contact_no_keys" = "Der Kontakt hat die SEALER-App noch nicht geöffnet (er muss sie einmal öffnen).";
 "err_unknown_contact" = "Dieser Kontakt ist nicht mehr in deiner Liste.";
+"file_photo_note" = "Ein als Datei gesendetes Foto enthält das Datum und, falls die Kamera ihn gespeichert hat, den Aufnahmeort. Sende es als Foto, damit beides wegfällt.";
+"file_video_note" = "Ein Video enthält das Datum und, falls die Kamera ihn gespeichert hat, den Aufnahmeort.";
 "full_screen_later" = "Nicht jetzt";
 "full_screen_open" = "Einstellungen öffnen";
 "full_screen_text" = "Damit ein Anruf bei gesperrtem Handy im Vollbild erscheint, braucht Android deine Erlaubnis. Ohne sie erscheint der Anruf nur als kleine Benachrichtigung.";
@@ -94,7 +96,7 @@
 "premium_perk_groups" = "Gruppen erstellen";
 "premium_perk_media" = "Fotos, GIFs und Dateien bis 25 MB senden";
 "premium_perk_receive" = "Ohne Premium sendest du weiterhin Text- und Sprachnachrichten (bis 10 s), empfängst alles und nimmst Anrufe an";
-"premium_price" = "6 € pro Jahr";
+"premium_price" = "12 € pro Jahr";
 "premium_soon" = "Bald bei Google Play";
 "premium_title" = "Sealer Premium";
 "premium_title_on" = "Sealer Premium (aktiv)";

@@ -40,7 +40,9 @@ relay tests need Redis). Test names are in Portuguese, as they appear in the cod
 |---|---|---|
 | Relay reads the content | Double Ratchet; the relay only stores opaque envelopes | `server/tests/two_clients_over_relay.rs` reads the relay's database and checks there is no plaintext |
 | Relay learns the sender | Sealed Sender: the sender's identity travels in a box sealed to the recipient; the PQXDH header does **not** contain the identity; the relay does not store the sender (the sender's connection is authenticated, so a malicious relay can link it at that moment) | `ffi/tests/client_flow.rs::sealed_sender_relay_nao_ve_plaintext_nem_remetente`; same test on the relay's database |
+| Whoever sees the queue groups the messages of one conversation | Since app 1.4.0 the whole envelope is sealed to the recipient, including the ratchet and session-start headers: two envelopes from the same conversation have nothing in common (with an older app on the other side, only the identity is sealed) | `os_envelopes_nao_dizem_que_sao_da_mesma_conversa`, `envelope_inteiro_so_abre_para_o_destinatario_e_intacto` |
 | Relay replaces someone else's bundle | `start_session` checks the bundle against the QT Public ID (identity keys) and the Ed25519 signature, which covers the signed pre-key **and** the ML-KEM key (this stops a relay from removing post-quantum protection by swapping it); ML-KEM keys are validated (size and canonical encoding) | `bundles_invalidos_sao_rejeitados`, `relay_malicioso_nao_pode_substituir_a_chave_mlkem` |
+| Relay serves an old bundle of a contact | The date is signed. Refused when older than 90 days, or much older than another one already used with that contact (since 1.4.0) | `bundle_antigo_ou_v3_e_recusado`, `um_relay_nao_consegue_voltar_a_chaves_velhas` |
 | Passive attacker reads the traffic | Noise XX (X25519, ChaChaPoly, SHA256) with E2EE on top | `transport/` and `relay_hardening.rs` |
 | Active attacker corrupts, replays or reorders transport frames | Noise uses a strict nonce counter: any corrupted, repeated or out-of-order frame makes the relay end the session | `frame_noise_corrompido…`, `frame_noise_repetido…`, `frame_noise_fora_de_ordem…` |
 | Reuse of an authentication signature in another session | Relay authentication signs `context ‖ Noise handshake hash` (channel binding) | `assinatura_de_autenticacao_nao_serve_noutra_sessao` |
@@ -63,13 +65,15 @@ relay tests need Redis). Test names are in Portuguese, as they appear in the cod
 | Public ID with one wrong half (invite, group list or call list) | The second half is only used, for reports and sending, after being confirmed with that ID's signed bundle; for a contact, only the ID the person saved counts (since 1.3.0) | `a_segunda_metade_do_id_so_se_usa_depois_de_confirmada`, `para_um_contacto_so_vale_o_id_guardado` |
 | An old join request changes the address of one side of a call | Increasing number per room and per side; the relay only accepts one higher than the last | `pedidos_de_entrada_com_numero_so_contam_uma_vez`, `pedido_antigo_so_vale_para_quem_nunca_entrou_com_numero` |
 | A stranger ties up the line or uses up data | Call offers only from contacts; attachments are only downloaded from accepted conversations; resending is limited per contact | `quem_nao_e_contacto_nao_toca_nem_ocupa_a_linha`, `ficheiro_a_dois_chega_com_nome_e_tipo`, `reenvio_por_contacto_tem_limite_e_nao_perde_nada` |
+| One account invents identities to fill the conversation list | At most 200 unanswered conversations opened by people who are not contacts (since 1.4.0) | `desconhecidos_a_mais_nao_abrem_conversa` |
+| What the servers only hold in memory ends up on disk | The services use no swap and leave no core dump files | `deploy/systemd/`, `deploy/aws/setup-ec2.sh` |
 | Group members hold different member lists without noticing | Each message carries the list's version and a digest; whoever is behind receives the current one | `quem_ficou_para_tras_recebe_a_lista_atual`, `duas_mudancas_ao_mesmo_tempo_acabam_na_mesma_lista` |
 | A group member interferes with messages, the group's id or its version | The group id is bound to its creator; messages with the same id are both kept; large version jumps are refused; whoever left only returns if they accept | `o_id_de_um_grupo_novo_pertence_a_quem_o_criou`, `duas_mensagens_com_o_mesmo_id_ficam_as_duas`, `saltos_grandes_de_versao_sao_recusados`, `quem_saiu_so_volta_se_aceitar` |
 
 ### 3.1 Post-quantum security: exactly what is claimed
 
-The session's initial secret is `HKDF-SHA256(DH1 ‖ DH2 ‖ DH3 [‖ DH4] ‖ ss_ML-KEM-768)`, with info
-`PQXDH_v1`, and it then feeds the Double Ratchet's root key.
+The session's initial secret is `HKDF-SHA256(0xFF×32 ‖ DH1 ‖ DH2 ‖ DH3 [‖ DH4] ‖ ss_ML-KEM-768)`, with the
+handshake transcript in the info (`QT-PQXDH-v2`), and it then feeds the Double Ratchet's root key.
 
 * **Claimed:** *confidentiality of the initial secret against harvest now, decrypt later*. An adversary who
   breaks **only** X25519 (quantum computer) but **not** ML-KEM-768 does not obtain the initial secret; one

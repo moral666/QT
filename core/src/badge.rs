@@ -1,6 +1,5 @@
 //! Badges (Founder, Co-founder, Dev, Tester, Contributor, Bug Hunter, Support, Troll e Legacy):
-//! certificados assinados pelo
-//! emissor (o Nuno), sem nada guardado no servidor.
+//! certificados assinados pelo emissor, sem nada guardado no servidor.
 //!
 //!   * O emissor tem uma chave Ed25519 so dele (fora do servidor e do git). A chave
 //!     PUBLICA esta fixa em `ISSUER_PUBLIC_KEY` e e igual no Android e no iPhone.
@@ -14,7 +13,7 @@
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
-/// Chave publica do emissor (Ed25519, 32 bytes). Gerada pelo Nuno com
+/// Chave publica do emissor (Ed25519, 32 bytes). Gerada com
 /// `cargo run -p qt_server --example badge -- chave`. Com zeros nenhum badge e aceite.
 pub const ISSUER_PUBLIC_KEY: [u8; 32] = [0xf7, 0x78, 0x3e, 0x99, 0x63, 0x45, 0x75, 0xa7, 0x87, 0x53, 0x1b, 0x63, 0xfe, 0x75, 0xc0, 0x2a, 0x50, 0xe0, 0xa4, 0xf4, 0x9c, 0xe9, 0x8f, 0x42, 0xb8, 0xa7, 0xa1, 0xe8, 0xc1, 0x9b, 0xab, 0xc6];
 

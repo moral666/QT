@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Ecra da chamada de GRUPO (0.9.64), igual ao do Android: a minha camara no quadrado grande em
 /// cima (desde a 0.9.66) e os outros numa grelha de 2, com o nome e o icone do microfone ou da
-/// camara. Cores e logo da app (o esboco do Nuno so serviu de referencia de layout). Com video,
+/// camara. Cores e logo da app. Com video,
 /// o topo e os botoes desaparecem ao fim de 3,5 s sem toques; um toque mostra-os outra vez.
 struct GroupCallScreen: View {
     let g: GroupCallUi

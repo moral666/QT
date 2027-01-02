@@ -35,6 +35,8 @@
 "core_voice_message" = "رسالة صوتية";
 "err_contact_no_keys" = "لم تفتح جهة الاتصال تطبيق SEALER بعد (يلزم فتحه مرة واحدة).";
 "err_unknown_contact" = "لم تعد جهة الاتصال هذه في قائمتك.";
+"file_photo_note" = "الصورة المُرسَلة كملف تحتفظ بتاريخها، وبمكان التقاطها إن حفظته الكاميرا. أرسلها كصورة لتصل من دون ذلك.";
+"file_video_note" = "يحتفظ الفيديو بتاريخه، وبمكان تصويره إن حفظته الكاميرا.";
 "full_screen_later" = "ليس الآن";
 "full_screen_open" = "فتح الإعدادات";
 "full_screen_text" = "لكي تظهر المكالمة بملء الشاشة عندما يكون الهاتف مقفلًا، يحتاج Android إلى إذنك. ومن دونه، تظهر المكالمة كإشعار صغير فقط.";
@@ -94,7 +96,7 @@
 "premium_perk_groups" = "إنشاء المجموعات";
 "premium_perk_media" = "إرسال الصور وGIF والملفات حتى 25 ميغابايت";
 "premium_perk_receive" = "دون Premium يمكنك مواصلة إرسال الرسائل النصية والصوتية (حتى 10 ثوانٍ) واستلام كل شيء والرد على المكالمات";
-"premium_price" = "6 يورو سنويًا";
+"premium_price" = "12 يورو سنويًا";
 "premium_soon" = "قريبًا على Google Play";
 "premium_title" = "Sealer Premium";
 "premium_title_on" = "‏Sealer Premium (مفعّل)";

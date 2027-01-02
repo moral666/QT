@@ -1,51 +1,33 @@
-# Especificação do Protocolo (v0.1: congelado para testes)
+# Especificação do protocolo
 
-> **Formatos atuais.** As secções 8–14 no fim deste ficheiro descrevem os
-> formatos e fluxos **atuais** usados pela API `QtClient`, pelas apps e pelo
-> relay autenticado; onde divergem das secções 3, 4 e 6 (escritas para a v0.1),
-> **prevalecem as secções 8–14**. Mudanças de formato desde a v0.1, cada uma
-> motivada por um problema real: (1) o bundle PQXDH passou a ser assinado
-> *incluindo a chave ML-KEM* (bundle v2) e depois também a identidade X25519
-> (bundle v3); (2) o relay exige autenticação e entrega *at-least-once* com
-> `AckMessages`; (3) `DeliveredMessage` ganhou `id`; (4) `RatchetState::decrypt`
-> é transacional (sem mudança de formato); (5) envelope v2, com `PN` no
-> cabeçalho do ratchet e a caixa selada ligada ao envelope; (6) anexos (secção 14).
+Os formatos e os fluxos que as apps e os relays usam hoje, byte a byte. Serve para quem quer rever o
+projeto ou escrever outra implementação.
 
-## Estado deste documento
+* As secções 1 a 7 apresentam cada camada: o que faz, onde está no código e que testes a cobrem.
+* As secções 8 a 27 dão os formatos e as regras exatas. Se houver diferenças, valem estas.
+* O que está protegido, e o que **não** está, é assunto do [modelo de ameaças](threat-model.md) e das
+  [limitações conhecidas](known-limitations.md).
 
-Rascunho inicial. Cobre o que já está implementado, **compilado e testado**
-em `core/`, e o que falta antes de qualquer uso real. Não é ainda uma
-especificação formal revisada por pares.
+## Mudar um formato
 
-## Nota sobre estabilidade do formato
+Os telemóveis não se atualizam todos no mesmo dia. Por isso, uma mudança nos bytes trocados entre duas
+apps, ou entre uma app e o relay:
 
-Os formatos de fio descritos aqui (X3DH/PQXDH, mensagens do Double
-Ratchet, envelope do sealed sender, bundle serializado em
-`cli/src/wire_format.rs`) estão **congelados nesta versão (v0.1)**
-enquanto decorre a bateria de testes de robustez e fuzzing. Qualquer mudança ao formato de bytes trocados entre
-cliente e servidor, ou entre dois clientes, deve:
-
-1. Ser justificada por um problema real encontrado (bug de segurança,
-   limitação genuína), não por preferência estética
-2. Incluir um número de versão explícito no formato afetado, para que
-   clientes antigos e novos consigam, no mínimo, detetar a incompatibilidade
-   em vez de falhar de forma confusa
-3. Ser registada aqui e no `CHANGELOG.md`
-
-Isto existe para que o trabalho de testes (`docs/threat-model.md`,
-`core/fuzz/`) tenha um alvo estável, em vez de estar sempre a testar um
-formato que já mudou outra vez.
+1. resolve um problema concreto, e não uma preferência;
+2. tem um número de versão no próprio formato, e quem recebe continua a ler o anterior enquanto houver
+   apps que o enviem;
+3. fica registada aqui e no `CHANGELOG.md`.
 
 ## Índice
 
-1. [Handshake inicial](#1-handshake-inicial-implementado-e-testado): X3DH e PQXDH
-2. [Double Ratchet](#2-double-ratchet-implementado): cifra contínua, forward secrecy
-3. [Camada de transporte](#3-camada-de-transporte-implementada-e-testada): Noise sobre WebSocket
-4. [Servidor/relay](#4-servidorrelay-implementado-e-testado): fila de mensagens e contas no disco
-5. [Armazenamento local](#5-armazenamento-local-no-cliente-implementado-e-testado): SQLCipher
-6. [Bindings FFI](#6-bindings-ffi-androidiospython-implementado-e-testado): Kotlin/Swift/Python
-7. [Sealed sender](#7-sealed-sender-implementado-e-testado): esconder o remetente do servidor
-8. a 27. Formatos atuais (no fim do ficheiro): qual fluxo estabelece a sessão, bundle v4,
+1. [Início de sessão](#1-início-de-sessão): PQXDH
+2. [Double Ratchet](#2-double-ratchet): uma chave por mensagem
+3. [Transporte](#3-transporte): Noise dentro de WebSocket, dentro de TLS
+4. [Relay](#4-relay): contas, filas de mensagens e bundles
+5. [Armazenamento no telemóvel](#5-armazenamento-no-telemóvel): SQLCipher
+6. [Ponte para as apps](#6-ponte-para-as-apps): UniFFI
+7. [Remetente selado](#7-remetente-selado): esconder do servidor quem envia
+8. a 27. Formatos e regras (no fim do ficheiro): que fluxo estabelece a sessão, bundle v4,
    envelope v3, protocolo do relay, mensagem dentro do ratchet, sessões cruzadas e
    eliminação, anexos (imagens, GIFs, voz e ficheiros), grupos, presença, notificações,
    chamadas de voz e vídeo, foto de perfil, badges, denúncias, recuperação, acesso por conta,
@@ -55,89 +37,72 @@ formato que já mudou outra vez.
 o [`README.md`](../README.md). Este
 documento aqui é a referência técnica detalhada, não a porta de entrada.)*
 
-## 1. Handshake inicial: implementado e testado
+## 1. Início de sessão
 
-Duas variantes, ambas em `core/`, ambas com testes de integração a passar:
+As apps usam sempre o **PQXDH** (`core/src/pqxdh.rs`): X25519 e ML-KEM-768 (FIPS 203) combinados no
+mesmo segredo, para que quem grave o tráfego hoje não o consiga abrir com um computador quântico mais
+tarde. Derivação: §8. Chaves publicadas: §9.
 
-**X3DH clássico** (`core/src/x3dh.rs`): 3-4x Diffie-Hellman (X25519) via
-HKDF-SHA256, com:
-- Assinatura Ed25519 da signed pre-key, verificada pelo iniciador antes de
-  confiar nela (protege contra um servidor malicioso substituir a chave).
-- One-time pre-key opcional (DH4), com degradação graciosa quando o
-  servidor não tem nenhuma disponível.
-- Testado em `core/tests/full_flow.rs` (4 testes, incluindo casos que
-  devem falhar: assinatura adulterada, mensagem adulterada).
+* O bundle de quem recebe é assinado (Ed25519). Quem inicia confirma a assinatura e confirma que as duas
+  chaves de identidade são as do QT Public ID do contacto, antes de qualquer conta com elas.
+* One-time prekey (DH4) quando o relay ainda tem alguma dessa conta. Sem ela a sessão começa na mesma,
+  sem essa proteção extra na primeira mensagem.
+* Todos os DH recusam chaves públicas de ordem pequena.
+* As saídas dos DH e o segredo do ML-KEM são limpos da memória, também quando o início falha a meio.
 
-**PQXDH** (`core/src/pqxdh.rs`, atrás da feature `pq`): a mesma estrutura,
-com um encapsulamento ML-KEM-768 (Kyber, FIPS 203) combinado no HKDF final,
-para resistência a "colher agora, decifrar depois" por um adversário com
-computador quântico futuro. Exige Rust 1.81+ (dependência `hybrid-array`).
-Testado em `core/tests/pqxdh_flow.rs`.
+O **X3DH** clássico (`core/src/x3dh.rs`) existe para os testes do núcleo e para a demonstração no
+terminal. Nenhuma app o usa.
 
-**Pendente**: nenhum dos dois expõe ainda uma API para o servidor consumir
-one-time pre-keys de um pool (isso é lógica de servidor, fora do escopo de
-`core/`; ver secção 4 do roadmap geral do projeto).
+Testes: `core/tests/pqxdh_flow.rs`, `pqxdh_persistence_negative.rs`, `full_flow.rs` e
+`limpeza_memoria.rs`; `ffi/tests/client_flow.rs`.
 
-## 2. Double Ratchet: implementado
+**Vetores** (`core/tests/vetores/`): o X25519, o Ed25519, o ChaCha20-Poly1305, o HKDF-SHA256 e o
+ML-KEM-768 são conferidos com os do NIST e do Wycheproof. Há também uma primeira mensagem inteira, com
+chaves fixas, feita por um programa em Python que só segue este documento: `primeira_mensagem.py`.
 
-Implementado em `core/src/ratchet.rs`, seguindo a especificação de Perrin/
-Marlinspike (Signal, 2016): symmetric-key ratchet (uma chave nova por
-mensagem, via `kdf_chain_key`) + DH ratchet (nova geração de chaves a cada
-"turno" da conversa, via `kdf_root_key`).
+## 2. Double Ratchet
 
-Garantias já cobertas por teste (`core/tests/full_flow.rs`):
-- Mensagens em sequência decifram corretamente
-- DH ratchet step ocorre corretamente quando o outro lado responde
-- Mensagens fora de ordem (chegada atrasada) decifram via `skipped_keys`
-- Ciphertext adulterado é rejeitado (autenticação do AEAD)
+`core/src/ratchet.rs`, segundo a especificação de Perrin e Marlinspike (Signal, 2016): uma chave nova por
+mensagem (`kdf_chain_key`) e chaves DH novas a cada mudança de sentido na conversa (`kdf_root_key`).
 
-**Limite de segurança já implementado**: `MAX_SKIP = 1000` em `ratchet.rs`
-evita que um atacante force acumulação indefinida de chaves puladas em
-memória (mitigação de DoS).
+```
+raiz nova ‖ cadeia  = HKDF-SHA256(ikm = X25519(a minha chave DH, a do outro), salt = raiz,
+                                  info = "DoubleRatchet_RootKDF_v1", 64 bytes)
+chave da mensagem   = HKDF-SHA256(ikm = cadeia, sem salt, info = "DoubleRatchet_MsgKey_v1", 32 bytes)
+cadeia seguinte     = HKDF-SHA256(ikm = cadeia, sem salt, info = "DoubleRatchet_ChainKey_v1", 32 bytes)
+```
 
-**Pendente**: persistência do `RatchetState` em disco (via SQLCipher, ver
-seção 4). Atualmente o estado só existe em memória durante o processo.
+* Cifrar e decifrar são transacionais: o estado só avança quando a operação corre bem. Uma mensagem
+  forjada, repetida ou estragada deixa tudo como estava.
+* As mensagens fora de ordem abrem-se com as chaves guardadas das que faltam: no máximo 1000 por salto e
+  2000 ao todo (as mais antigas saem). Ninguém consegue fazer crescer essa lista sem limite.
+* As duas identidades entram nos dados autenticados de cada mensagem (§10).
+* O estado fica na base de dados cifrada, na mesma transação que a mensagem (§12). Ao ler, só se aceita o
+  formato exato.
 
-## 3. Camada de transporte: implementada e testada
+Testes: `core/tests/forward_secrecy.rs`, `kdf_vectors.rs`, `proptest_ratchet.rs` e `ratchet_estado.rs`.
 
-Noise Protocol Framework (`Noise_XX_25519_ChaChaPoly_SHA256`) sobre
-WebSocket, implementado em `transport/` (crate `qt_transport`),
-usando `snow` (Noise) + `tokio-tungstenite` (WebSocket) + `tokio` (runtime
-async). Mantém-se agnóstica de conteúdo: só vê bytes já cifrados pelo
-Double Ratchet, nunca decifra a camada de aplicação.
+## 3. Transporte
 
-Testado de ponta a ponta em `demo/tests/e2e_over_real_websocket.rs`: um
-servidor WebSocket real sobe em `localhost`, um cliente liga-se, os dois
-fazem o handshake Noise, e uma mensagem já cifrada pelo Double Ratchet
-viaja através da ligação, e a decifragem em ambas as camadas (Noise e
-depois Double Ratchet) é verificada no final.
+`transport/`: `Noise_XX_25519_ChaChaPoly_SHA256` (crate `snow`) dentro de um WebSocket, dentro de TLS
+(`wss://`, TLS 1.2 ou mais recente, no HAProxy). São duas camadas independentes: a do TLS depende das
+autoridades de certificação, a do Noise não. Nenhuma das duas vê o conteúdo das mensagens, que já vem
+cifrado.
 
-**Pendente antes de produção:**
+* **Chave do relay fixada na app:** o cliente diz à partida que chave espera
+  (`NoiseHandshake::new_initiator_to`; na FFI, `relay_noise_session(relay_public_key)`, 32 bytes) e o
+  núcleo compara-a logo que lê a 2.ª mensagem. Se for outra, para aí: a 3.ª mensagem, que leva a chave
+  estática do cliente, nunca é escrita. Não depende do código Kotlin nem Swift.
+* **Entre relays** (§25): o mesmo `Noise_XX`, com a chave do par fixada.
+* `ws://` sem TLS só serve nos testes, em `localhost`. Nas apps publicadas não há forma de o usar.
 
-- **TLS (`wss://`)**: o transporte atual usa `ws://` puro (sem TLS),
-  adequado apenas para testes locais. Em produção, `wss://` deve ser a
-  primeira camada de defesa de rede, com o Noise por cima como segunda
-  camada de autenticação mútua independente da CA/PKI do TLS.
-- **Padrão Noise_IK**: a federação (secção 25) usa o mesmo `Noise_XX` das apps,
-  com a chave do par fixada. Como a chave estática do destino já é conhecida,
-  `Noise_IK` pouparia um round-trip em cada ligação entre relays.
-- **Pinning da chave estática Noise (lado cliente)**: feito. O cliente diz à
-  partida que chave espera (`NoiseHandshake::new_initiator_to`; na FFI,
-  `relay_noise_session(relay_public_key)`, 32 bytes) e o núcleo compara-a logo
-  que lê a 2.ª mensagem do handshake. Se for outra, para aí: a 3.ª mensagem,
-  que leva a chave estática do cliente, nunca é escrita. Não depende do código
-  Kotlin nem Swift. Testes: `transport/src/noise_session.rs`.
-- **Servidor/relay real**: o teste atual simula ambos os lados (cliente e
-  "servidor") no mesmo processo de teste. Falta um binário de servidor
-  real, com fila de mensagens e lógica de entrega assíncrona (ver secção
-  seguinte do roadmap geral do projeto).
+Testes: `transport/src/noise_session.rs` e `demo/tests/e2e_over_real_websocket.rs`.
 
-## 4. Servidor/relay: implementado e testado
+## 4. Relay
 
 Implementado em `server/` (crate `qt_server`): fila de
 mensagens + diretório de pre-keys públicas **persistidos no disco**, em
-SQLCipher (desde 25/12/2026; antes, em Redis), comunicando através do
-canal Noise/WebSocket já validado na secção anterior. O relay só responde
+SQLCipher (desde 25/12/2026; antes, em Redis). O relay só responde
 `Ack` depois de a escrita estar no disco (fsync) ou de o destinatário a confirmar
 (entrega direta, §11), e uma one-time prekey é
 tirada e apagada na mesma transação, antes de sair. No Redis fica o que é
@@ -145,191 +110,73 @@ de todos ou dura pouco: denúncias, Comunidade, contagem dos anexos, ordens
 do operador já vistas, medalhas retiradas e provas de trabalho já usadas. As filas têm TTL automático de 30 dias sem
 serem levantadas, renovado a cada nova mensagem.
 
-Protocolo de aplicação (`server/src/protocol.rs`, serializado em JSON por
-simplicidade nesta fase):
-- `RegisterPreKeyBundle` / `FetchPreKeyBundle`: diretório de pre-keys
-- `SendMessage { to, sealed_from, ciphertext }` / `FetchMessages`: fila de
-  entrega assíncrona. O servidor sabe `to` (precisa disso para rotear),
-  mas **já não sabe quem enviou**: `sealed_from` é um envelope selado
-  (ver secção 7) que só o destinatário consegue abrir.
+* **Quem pode o quê:** cada ligação começa por uma assinatura Ed25519 sobre o hash do handshake Noise,
+  que prova a posse da conta e só vale nessa ligação. Uma conta só publica o seu próprio bundle, com a
+  assinatura dele verificada, e uma conta nova traz uma prova de trabalho (Argon2id). Só contas
+  registadas enviam e recebem. Há limites por conta para cada tipo de pedido.
+* **O que sabe de uma mensagem:** para quem é, quando chegou e um de quatro tamanhos. O remetente vai
+  dentro da parte cifrada (§7).
+* **Protocolo** (`server/src/protocol.rs`): JSON dentro do canal Noise (§11). Um campo que o outro lado
+  não conhece é ignorado, e é assim que apps e relays de versões diferentes se entendem.
+* **Federação** fechada entre os relays da mesma lista (§25).
 
-Testado em `server/tests/relay_flow.rs` contra uma base de dados e um Redis reais (não mockados),
-incluindo o caso mais importante de um relay: **entrega assíncrona real**.
-Alice liga-se, envia, desliga-se; só depois Bob se liga (ligação TCP
-separada) e recebe da fila, decifrando corretamente com o Double Ratchet
-do lado dele.
+**Chaves do relay.** A chave estática Noise está em `NOISE_KEY_PATH` (ficheiro `0600`), criada no
+primeiro arranque. A chave das contas é do `root` e chega ao serviço pelo systemd, em memória
+(`docs/deploy-wss.md`). Nenhuma das duas abre mensagens.
 
-**Persistência**: `server/tests/contas_no_disco.rs` mata o relay (SIGKILL) a meio
-de envios e confirma que tudo o que teve `Ack` está lá quando ele volta. A
-primeira confirmação, ainda com o Redis, foi feita à mão: registado o bundle de Bob → processo do servidor morto com `kill -9` →
-confirmado no Redis (`redis-cli KEYS`) que os dados continuavam lá →
-subido um servidor completamente novo (chave estática Noise diferente,
-novo processo) → Alice conseguiu enviar uma mensagem a Bob sem ninguém se
-ter registado outra vez, e Bob recebeu-a corretamente.
+Testes: `server/tests/`, contra uma base de dados e um Redis verdadeiros. `contas_no_disco.rs` mata o
+relay (SIGKILL) a meio de envios e confirma que tudo o que teve `Ack` está lá quando ele volta;
+`app_e2e.rs` põe clientes inteiros a falar por um relay a sério.
 
-**Pendente antes de produção:**
+## 5. Armazenamento no telemóvel
 
-- **Federação**: feita (29/10/2026), federação fechada entre os relays da mesma
-  lista, fases 1 a 4 (ver secção 25).
-- **Rate limiting / autenticação de registo**: neste momento qualquer
-  ligação pode registar um bundle para qualquer `user_id`; falta lógica
-  de autenticação (ex.: provar posse da identity key correspondente antes
-  de aceitar um `RegisterPreKeyBundle`).
+`storage/` (crate `qt_storage`): SQLCipher, com a biblioteca incluída na app. Lá dentro estão a
+identidade, as prekeys, as sessões, o histórico e o que falta enviar.
 
-**Chave estática Noise do servidor (implementada e testada)**: já não é
-gerada de novo a cada arranque. `server/src/bin/relay_server.rs` carrega-a
-de um ficheiro local (`NOISE_KEY_PATH`, por omissão `relay_noise_key.bin`,
-permissões `0600`), gerando-a apenas no primeiro arranque. Testado matando
-o processo com `kill -9` e arrancando um novo: a chave pública impressa
-foi exatamente a mesma nos dois arranques. A função de reconstrução
-(`static_keypair_from_private_bytes`, em `transport/src/noise_session.rs`)
-deriva a chave pública X25519 a partir dos bytes privados guardados.
+* **A chave** são 32 bytes ao acaso, guardados com o Android Keystore ou no Keychain do iPhone, só para
+  esse aparelho. Com o bloqueio da app ativo, é preciso também o código. Na CLI é uma palavra-passe,
+  pedida no terminal.
+* Receber uma mensagem é uma só transação: avança o ratchet, marca o envelope como visto e guarda a
+  mensagem. Enviar também. Se a app morrer a meio, ou ficou tudo ou não ficou nada.
+* Cada one-time prekey serve uma vez, e só é apagada depois de a primeira mensagem autenticar.
+* `PRAGMA secure_delete = ON`, confirmado a cada abertura: o que se apaga é escrito por cima.
+* A base fica fora das cópias de segurança do Android e do iPhone.
 
-Nota de segurança documentada no próprio binário: a chave fica em texto
-simples no disco (só protegida por permissões do sistema de ficheiros),
-aceitável para um servidor com acesso físico controlado, mas não é o
-nível de proteção usado para chaves de utilizador final (essas usam
-SQLCipher, ver secção 5).
+Testes: `storage/tests/` e `ffi/tests/history_flow.rs`. As bases de versões anteriores são abertas em
+`ffi/tests/base_1_1_2.rs` e `base_1_2_0.rs`.
 
-## 5. Armazenamento local (no cliente): implementado e testado
+## 6. Ponte para as apps
 
-Implementado em `storage/` (crate `qt_storage`): SQLCipher
-(ligado à biblioteca do sistema `libsqlcipher`, não uma reimplementação
-própria de cifra), guardando:
-- A identidade do utilizador (`core::primitives::DhKeyPair` de identidade,
-  `SigningKeyPair`, signed pre-key, one-time pre-key)
-- Sessões de Double Ratchet por contacto, usando `RatchetState::to_bytes()`/
-  `from_bytes()` (adicionado a `core/` especificamente para permitir esta
-  persistência sem acoplar `core/` a nenhuma biblioteca de serialização)
+`ffi/` (crate `qt_ffi`), com [uniffi](https://mozilla.github.io/uniffi-rs/). As apps usam um objeto, o
+`QtClient`, que tem a base de dados e as chaves do lado do Rust e devolve só o que a app mostra ou envia.
+Nenhuma chave privada nem estado de sessão passa para Kotlin ou Swift: `ffi/generate_bindings.sh` falha
+se aparecer alguma função que o faça. A API está em [`ffi-api.md`](ffi-api.md).
 
-Testado em `storage/tests/persistence.rs`: identidade e sessão sobrevivem a
-fechar e reabrir a ligação à base de dados; uma passphrase errada não
-consegue ler os dados; confirmado manualmente (fora do teste automatizado)
-que o ficheiro em disco não contém a assinatura padrão do SQLite nem
-nenhum conteúdo legível.
+A API antiga, de funções soltas que recebem chaves em bytes, só se compila com a feature `legacy-api`,
+para os testes em Python.
 
-**Integração completa testada**: `cli/src/bin/messenger.rs` liga tudo isto
-- `identity`, `register`, `send`, `receive` como comandos completamente
-separados (processos reais distintos, não simulados). Testado manualmente:
-Bob cria identidade → publica bundle → Alice cria identidade → envia
-mensagem (X3DH automático, primeira sessão) → Bob recebe e decifra num
-processo separado → segunda mensagem confirma que a sessão persistida
-continua corretamente. O wire format da primeira mensagem de uma sessão
-inclui um pequeno cabeçalho extra (identity key + ephemeral key do X3DH,
-ver `cli/src/bin/messenger.rs` para o formato exato) para o destinatário
-conseguir completar o handshake de forma completamente assíncrona.
+## 7. Remetente selado
 
-**Pendente antes de produção:**
+`core/src/sealed_sender.rs`. O envelope é fechado para a chave de identidade do destinatário com uma
+chave efémera nova por mensagem (X25519, HKDF-SHA256 e ChaCha20-Poly1305). Desde a app 1.4.0 vai lá dentro
+**o envelope inteiro**, com a identidade do remetente e os cabeçalhos do ratchet e do início de sessão:
+quem guarda ou transporta as mensagens não consegue saber quais são da mesma conversa. Com um contacto que
+ainda tem uma app anterior, só a identidade vai fechada. Formatos e a passagem de um para o outro: §10.
 
-- **Origem da passphrase**: atualmente é um argumento de linha de
-  comandos. Numa app real, tem de vir do Android Keystore / iOS Secure
-  Enclave, nunca um literal no código nem passada por argumento (fica no
-  histórico do shell).
-- **One-time pre-key reutilizada**: o CLI atual usa sempre a mesma
-  one-time pre-key para todos os handshakes recebidos (simplificação
-  documentada). Em produção, cada uma deve ser consumida uma única vez e
-  substituída por uma nova.
-- **`PRAGMA secure_delete = ON`** já está ativo (relevante para mensagens
-  que desaparecem não deixarem resíduos recuperáveis), mas ainda não há
-  lógica de TTL/expiração de mensagens implementada.
+A identidade lá dentro é uma pista para escolher a sessão. Quem autentica o remetente é a sessão.
 
-## 6. Bindings FFI (Android/iOS/Python): implementado e testado
+O relay continua a saber para quem é a mensagem, quando chegou e um de quatro tamanhos, e vê a ligação de
+quem envia no momento em que envia (não a guarda). Isto não é anonimato de rede: o IP e a hora não ficam
+escondidos.
 
-Implementado em `ffi/` (crate `qt_ffi`), usando
-[uniffi](https://mozilla.github.io/uniffi-rs/) (a mesma ferramenta usada
-pelo Signal e por vários projetos Mozilla). Desenho **maioritariamente
-funcional**: a generalidade das funções expostas recebem e devolvem
-bytes/records simples, sem estado partilhado entre a fronteira FFI: o
-cliente móvel guarda os bytes de estado (identidade, sessão) exatamente
-como o `storage/` já faz no lado desktop, só que no armazenamento seguro
-nativo do SO (Keystore no Android, Secure Enclave no iOS).
+Testes: `core/tests/sealed_sender_flow.rs`, `ffi/src/peer_ids.rs` e `server/tests/relay_flow.rs`.
 
-**API do núcleo** (funcional, bytes dentro/fora): geração de chaves
-DH/assinatura, `sign_signed_pre_key`, `x3dh_initiate`/`x3dh_respond`,
-`ratchet_init_as_initiator`/`init_as_responder`/`encrypt`/`decrypt`,
-`seal_sender`/`unseal_sender`.
-
-**API de transporte** (`NoiseSession`, objeto com estado): ao contrário do
-resto, o handshake Noise é interativo (várias trocas de mensagens), por
-isso é exposto como um objeto com estado (`uniffi::Object`) em vez de
-funções puras: `new_initiator`/`new_responder`, `write_step`/`read_step`
-(o handshake propriamente dito), `is_finished`, e depois de terminado,
-`encrypt`/`decrypt` para as mensagens de aplicação. O envio/receção real
-dos bytes pela rede continua do lado Kotlin/Swift (usando uma biblioteca
-de WebSocket normal, ex.: OkHttp); o `NoiseSession` só trata da parte
-criptográfica.
-
-Gerados e testados bindings para **Kotlin**, **Swift**, e **Python**
-(`ffi/generate_bindings.sh`). Testado com 7 testes reais a partir do
-Python (`ffi/tests/test_ffi_bindings.py`) cobrindo X3DH, Double Ratchet e
-sealed sender através da fronteira FFI, e mais um teste dedicado ao
-`NoiseSession` (`ffi/tests/test_noise_session.py`): handshake completo
-entre duas sessões + troca de mensagens cifradas nos dois sentidos.
-
-**Testado também num Android real** (emulador): uma app mínima em Kotlin,
-consumindo os bindings gerados, correu o fluxo completo (geração de
-identidade, X3DH, Double Ratchet, sealed sender), tudo dentro do
-telemóvel, com resultado visível no ecrã.
-
-**Pendente antes de produção:**
-
-- **App Android/iOS completa**: o que existe é uma demo de um ecrã (prova
-  que o FFI funciona no dispositivo), não ainda uma app com ecrã de
-  conversa, lista de contactos, ou ligação de rede real a um servidor.
-- **Empacotamento para Android**: as bibliotecas nativas (`.so`) já são
-  geradas via `cargo-ndk` para arm64-v8a/armeabi-v7a/x86_64, mas ainda não
-  empacotadas num `.aar` publicável.
-- **Empacotamento para iOS**: falta gerar um `XCFramework` a partir da
-  biblioteca estática, para consumo direto no Xcode (ainda não testado em
-  iOS, só Android).
-- **`storage/` (SQLCipher) não é exposto via FFI**, de propósito: uma
-  app móvel real deve usar o armazenamento seguro nativo do próprio SO
-  (Keystore/EncryptedSharedPreferences no Android, Secure Enclave no iOS),
-  não SQLCipher cross-compilado, que traria complexidade extra sem
-  necessidade.
-
-## 7. Sealed sender: implementado e testado
-
-Implementado em `core/src/sealed_sender.rs`: cifra anónima (estilo ECIES)
-contra a chave pública de identidade do destinatário. O remetente gera um
-par de chaves efémero por mensagem, faz DH com a chave pública do
-destinatário, deriva uma chave via HKDF, e cifra a sua própria chave de
-identidade pública com ChaCha20-Poly1305. Só quem tem a chave privada
-correspondente ao destinatário consegue reproduzir o DH e abrir o envelope.
-
-O servidor continua a saber `to` (necessário para rotear a mensagem para a
-fila certa). Isto não é anonimato de rede completo (não esconde IP nem
-timing), apenas remove a identidade do remetente do protocolo de
-aplicação. Anonimato de rede mais forte (ex.: mixnet, Tor) fica fora do
-escopo atual.
-
-Testado a três níveis:
-- `core/tests/sealed_sender_flow.rs`: destinatário certo abre o envelope;
-  qualquer outra chave privada não consegue reconstruir a identidade
-  correta; envelope adulterado falha a decifrar (deteção do AEAD).
-- `server/tests/relay_flow.rs`: confirma que o campo guardado/entregue
-  pela fila não é a string em bruto do remetente, e que só a chave privada
-  do destinatário consegue abrir o envelope recebido através do servidor real.
-- `cli/src/bin/messenger_demo.rs`: a demo de terminal mostra explicitamente
-  "remetente ainda selado" no momento da entrega, e só depois de Bob abrir
-  o envelope é que a identidade de Alice é confirmada.
-
-**Pendente antes de produção:**
-
-- **Metadados de timing/tamanho**: sealed sender esconde a identidade do
-  remetente, mas não esconde quando uma mensagem foi enviada nem o seu
-  tamanho aproximado: um adversário observando o servidor ainda pode
-  correlacionar padrões de tráfego. Padding de tamanho fixo e jitter no
-  envio são melhorias futuras (ver conversa de arquitetura original).
-- **Autenticação de registo**: ver nota na secção 4; falta impedir que
-  alguém publique um bundle a fingir ser outra identidade.
-
-## 8. Qual fluxo estabelece a sessão? X3DH vs PQXDH vs Double Ratchet (v0.2)
+## 8. Que fluxo estabelece a sessão
 
 Três peças, em camadas:
 
 1. **X3DH** (`core/src/x3dh.rs`): acordo de chave clássico (X25519). Mantido
-   no core, usado pela API legacy e pela CLI de demonstração. **Não** é usado
+   no core, usado pela API legacy e pela demonstração no terminal. **Não** é usado
    pela API `QtClient`.
 2. **PQXDH** (`core/src/pqxdh.rs`, feature `pq`): **é o mecanismo de
    estabelecimento de sessão da API `QtClient`/Android.** Igual ao X3DH mais
@@ -351,7 +198,7 @@ Três peças, em camadas:
 3. **Double Ratchet** (`core/src/ratchet.rs`): `SK` é a root key inicial
    (Alice: `init_as_initiator(SK, SPK_B)`; Bob: `init_as_responder(SK, SPK_B_keypair)`).
    Daí em diante cada mensagem usa uma chave de mensagem de uso único
-   (ChaCha20-Poly1305, AAD = chave DH ‖ n).
+   (ChaCha20-Poly1305; os dados autenticados estão em §10).
 
 Fluxo ponta a ponta da app:
 ```
@@ -368,29 +215,33 @@ confidencialidade do segredo inicial; autenticação, cura e transporte são cl�
 Binário (1361 bytes):
 `[4][IK 32][IK_sign 32][spk_id u32 BE][SPK 32][criado_em u64 BE][sig 64][pq_prekey_id u32 BE][ML-KEM-768 pub 1184]`,
 com `sig = Ed25519(IK_sign, "QT-PQXDH-v4-bundle" ‖ IK ‖ spk_id ‖ SPK ‖ criado_em ‖ pq_prekey_id ‖ ML-KEM pub)`.
-`criado_em` é a hora (segundos unix) em que a signed pre-key foi criada.
+`criado_em` é o dia em que a signed pre-key foi criada: segundos unix, às 00:00 UTC desde a app 1.4.0
+(antes, com a hora).
+
+O bit mais alto de `pq_prekey_id` é uma marca, desde a 1.4.0: esta app abre envelopes selados v3 (§10).
+A assinatura cobre-o, por isso um relay não a consegue tirar. Quem inicia devolve o número tal como veio,
+e quem recebe ignora a marca; é o que as apps anteriores já faziam.
 
 * **Rotação:** ao publicar (sempre que a app abre), se a signed pre-key tiver mais de
   7 dias, o telemóvel cria uma nova (`spk_id` seguinte) e uma prekey ML-KEM nova. As 5
   anteriores de cada ficam guardadas (cerca de 35 dias) para primeiras mensagens ainda
   a caminho; o cabeçalho PQXDH v2 diz qual foi usada (§10).
-* **Validade:** quem inicia recusa um bundle com mais de 90 dias ou com data mais de
-  um dia no futuro. Um relay não consegue servir uma signed pre-key velha como
-  recente (a data está assinada).
+* **Validade:** quem inicia recusa um bundle com mais de 90 dias, com data mais de
+  um dia no futuro ou, desde a 1.4.0, mais de 14 dias mais antigo do que outro que já usou
+  com o mesmo contacto. Um relay não consegue servir uma signed pre-key velha como
+  recente (a data está assinada). A folga de 14 dias é para um relay que voltou de uma cópia.
 * **One-time prekeys:** não estão no bundle. Uma vez por dia o telemóvel envia um
   lote de 100 no `RegisterPreKeyBundle` (§11); o relay entrega uma, e apaga-a, a cada
   `FetchPreKeyBundle`. As privadas ficam no telemóvel até serem usadas ou até 35 dias
   depois do lote. Não são assinadas (como no Signal): um relay que as troque só
-  consegue que a sessão comece sem essa proteção extra.
+  consegue que a sessão comece sem essa proteção extra. Desde a 1.4.0 os números são ao acaso e a
+  ordem de entrega não é a deles: seguidos, diziam quantas já tinham saído.
 
-O relay ainda aceita o **bundle v3** (1349 bytes, apps até à 0.9.2), descrito a seguir;
-as apps 0.9.3 já não iniciam sessões com ele (o contacto tem de atualizar).
-
-Binário v3 (1349 bytes):
-`[3][IK 32][IK_sign 32][SPK 32][sig 64][pq_prekey_id u32 BE][ML-KEM-768 pub 1184]`.
-`sig = Ed25519(IK_sign, "QT-PQXDH-v2-bundle" ‖ IK ‖ SPK ‖ ML-KEM pub)`. A
-assinatura cobre a identidade X25519 (`IK`), por isso a chave Ed25519 **atesta**
+A assinatura cobre a identidade X25519 (`IK`), por isso a chave Ed25519 **atesta**
 a X25519 e nenhuma das duas pode ser trocada isoladamente.
+
+O **bundle v3** (1349 bytes, apps até à 0.9.2) não tinha data e não assinava os números. As apps não o
+aceitam desde a 0.9.3, e o relay também deixou de o aceitar.
 
 * **Relay:** só aceita `RegisterPreKeyBundle` se `user_id` = utilizador
   autenticado, `IK_sign` do bundle = a chave Ed25519 autenticada na ligação e a
@@ -417,12 +268,29 @@ Cabeçalho v2  = [32: EK_A pública][4: opk_id BE (0 = nenhuma)][4: pq_prekey_id
   tamanho dos envelopes (o relay) só distingue esses 4 tamanhos: um recibo, uma
   presença e uma mensagem curta ficam iguais. Quem recebe retira o enchimento
   depois de decifrar; um formato errado conta como envelope inválido.
-* O resto (mensagem de ratchet, AD, deduplicação, envelope selado) é igual ao v2
-  abaixo. A caixa selada continua com versão 2.
+* O resto (mensagem de ratchet, AD, deduplicação) é igual ao v2 abaixo.
 * As apps 0.9.3 ainda **recebem** o v2 (tipos 0 e 1, sem enchimento), e enviam-no só
   para a primeira mensagem de uma sessão iniciada antes da atualização.
 
-### Envelope v2 (apps até à 0.9.2)
+### Envelope selado v3 (desde a app 1.4.0)
+
+```
+Selado v3 = [1: versão=3][32: efémera pública][nonce 12 ‖ AEAD(IK_remetente 32 ‖ Envelope) ‖ tag 16]
+chave     = HKDF-SHA256(ikm = X25519(efémera, IK_destinatário), salt = efémera ‖ IK_destinatário,
+                        info = "QT-SEALED-ENVELOPE-v3", 32 bytes)
+AAD       = efémera ‖ IK_destinatário
+```
+* O envelope inteiro vai lá dentro. De fora vê-se a versão, uma chave que só serve para essa mensagem e o
+  tamanho. No selado v2 (abaixo) a chave DH do ratchet e os números ficavam à vista, e com eles dava para
+  juntar as mensagens da mesma conversa.
+* **Quem o recebe:** só quem se sabe que o abre. A app fica a sabê-lo pela marca no bundle (§9), por ter
+  recebido um, ou pelo anúncio da op 7 (§18), e guarda-o em `sealed_v3:<contact_id>`. Se o contacto abrir
+  uma sessão nova com um selado v2 (mudou para um telemóvel com uma app anterior), volta ao v2, e o que
+  estava por entregar segue nesse formato.
+* As primeiras mensagens de uma sessão, até haver resposta, levam o cabeçalho PQXDH e têm mais 1132 bytes.
+  Pelo tamanho percebe-se que uma conversa ainda não teve resposta, mas não qual.
+
+### Envelope v2 (apps até à 0.9.2) e selado v2 (apps até à 1.3.0)
 
 ```
 Envelope      = [1: versão=2][1: tipo][se tipo=1: Cabeçalho][Mensagem de ratchet]
@@ -452,7 +320,7 @@ Caixa selada  = [32: efémera pública][nonce ‖ AEAD(IK_remetente, AAD = efém
   autenticar. Falhas nunca alteram o estado persistido.
 * Limite de plaintext: 10 000 bytes.
 
-## 11. Protocolo do relay (v0.2)
+## 11. Protocolo do relay
 
 Transporte: WebSocket (`wss://` em produção) → Noise `XX_25519_ChaChaPoly_SHA256`
 → mensagens JSON (`serde`, enum externamente etiquetado) cifradas pelo Noise.
@@ -998,7 +866,7 @@ para uma versão antiga mostrar "atualiza a app" uma só vez por chamada. Corpo 
 | 3 | desligar | `[1 motivo]`: 1 desligou, 2 recusou, 3 ocupado, 4 sem resposta, 5 cancelou | só "cancelou" e "sem resposta" de quem liga, marcada `CallEnd` (desde a 0.9.6) |
 | 5 | posso ligar direto | vazio (só depois de atender) | não |
 | 6 | endereços | `[1 n, 1 a 5][n × 19 endereço]` | não |
-| 7 | capacidades | `[1 bit0 vídeo, bit1 videochamada]` (ver "Vídeo") | não |
+| 7 | capacidades | `[1 bit0 vídeo, bit1 videochamada, bit2 abre o envelope selado v3]` (ver "Vídeo" e §10) | não |
 | 8 | estado do vídeo | `[2 seq BE][1 câmara, aceito, recusei]` (ver "Vídeo") | não |
 
 * Uma chamada de cada vez. Uma oferta que chegue com mais de 45 s (`sent_at`, limitado à hora
@@ -1100,7 +968,7 @@ para a ligação direta só são trocados depois de atender, dentro do ratchet (
   logo na primeira chamada. As respostas da antiga janela (`call:direct:<contact_id>`, 0005) são
   apagadas no `call_contacts_sync` e não contam para nada.
 * **Cada lado vê o IP do outro** (público e locais, com a porta) nas chamadas entre contactos
-  mútuos: é o preço da ligação direta, sem pergunta nem forma de o evitar na app (decisão do Nuno,
+  mútuos: é o preço da ligação direta, sem pergunta nem forma de o evitar na app (decisão de desenho,
   23/10/2026). Quem não é contacto mútuo, ou está bloqueado, nunca vê o IP.
 * Quem cumpre a regra envia "posso" (op 5, sem endereços) ao atender. Só quem enviou "posso" E
   recebeu o "posso" do outro envia os seus endereços (op 6). Os endereços recebidos só vão para o
@@ -1173,7 +1041,7 @@ com uma imagem completa. Assim o vídeo não pesa no servidor. A chamada começa
   chamada o guarda. Uma chamada atendida de 10 s ou mais sem a op 7 do outro apaga-o (passou para
   um telemóvel sem vídeo). O botão da videochamada só aparece para estes contactos
   (`call_video_contacts`, vazio numa build sem vídeo). Uma app com chamadas ignora o anúncio (não
-  é a chamada atual).
+  é a chamada atual). Desde a 1.4.0 leva também o bit2, para as conversas que já existiam.
 * Consentimento: o vídeo de A só sai quando B aceitou ver ("[Nome] quer mostrar vídeo": Ver, Ligar a
   minha câmara, Agora não). Quem recebe nem lê pacotes de vídeo que não aceitou. Ligar a própria câmara
   aceita o vídeo do outro. Uma câmara que volta a ligar é um pedido novo.
@@ -1734,8 +1602,3 @@ As limitações estão em [`known-limitations.md`](known-limitations.md) (47).
   obrigatória antes de avaliar este projeto tecnicamente
 - [`../ROADMAP.md`](../ROADMAP.md): o plano, por fases
 - [`../CHANGELOG.md`](../CHANGELOG.md): histórico do que já mudou
-
-Ainda por escrever: `architecture-decisions/0001-escolha-x3dh-vs-pqxdh.md`,
-`architecture-decisions/0002-uniffi-ffi.md` (registos formais de decisões
-de arquitetura; por agora, essas decisões estão documentadas de forma
-menos formal ao longo das secções acima).

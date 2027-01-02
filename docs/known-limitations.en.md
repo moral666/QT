@@ -155,8 +155,9 @@ the Portuguese version, so they are not always in sequence.
     malicious relay could. Whoever has the `blob_id` can read (encrypted) and delete the file. An attachment not
     downloaded within 24 hours is lost. There is no thumbnail before the download yet, no videos, and the iPhone app
     only receives GIFs from the keyboard by pasting them.
-    The image's size and dimensions travel inside the encrypted message; the photo's location is removed when it is
-    recompressed (original PNG/WebP/GIF files are sent as they are).
+    The image's size and dimensions travel inside the encrypted message. The photo's location is removed when it is
+    recompressed. Images sent without recompressing (PNG, WebP and GIF) keep only the blocks needed to display them:
+    texts, dates, EXIF, XMP and the image's origin are removed.
 37. **Groups (since 0.8.0).** Text, reactions and, since 0.9.0, photos, GIFs, voice and files. No delivered or read
     receipts. Group attachments stay on the relay (encrypted) for up to 24 hours, even after everyone has downloaded
     them: recipients do not delete them, because other members may still be downloading. Writing to the group needs a
@@ -185,7 +186,8 @@ the Portuguese version, so they are not always in sequence.
     one envelope goes out to each contact (like a burst of small messages). Only "online" is shown: there is no "last
     seen".
 40. **Files (since 0.9.0).** PDFs, documents and other files up to 25 MB are sent as they are (no compression or
-    metadata cleaning, unlike photos). The name and type travel inside the encrypted message. The app never displays a
+    metadata cleaning, unlike photos): a photo sent this way keeps its date and place, if the camera saved them. The
+    app says so before sending. The name and type travel inside the encrypted message. The app never displays a
     file: it opens it in another app, which reads it from SEALER's memory (no decrypted copy on disk, for up to 10
     minutes or until the app locks), or saves it where the user chooses. In both cases, from then on the copy is
     outside SEALER and the other app can keep it. Versions 0.8 and earlier show "update the app" in place of a file.
@@ -203,7 +205,8 @@ the Portuguese version, so they are not always in sequence.
     it: a modified app can make messages up. The SEALER team reads the report but cannot confirm the content. The
     reported ID is confirmed with its bundle, so it is not possible to report someone who no longer has an account on
     the relay. Attachments are not included. A ban refuses that ID, but without a phone number the person can create a
-    new one (with the proof of work).
+    new one (with the proof of work). The report is encrypted with X25519 to the team's key: it is not post-quantum, and
+    the same goes for the photo and badge sent to the Community.
 44. **Recovery key (since 0.9.19).** Whoever has the 12 words recovers the account on another phone and starts receiving
     its messages (an account only works on one phone at a time). The words have 128 bits and go through Argon2id (64
     MiB), so guessing them is not feasible, but a photograph or a lost piece of paper is enough. The relay keeps the
@@ -221,3 +224,22 @@ the Portuguese version, so they are not always in sequence.
     each other. It is rare. With the app lock on, people cannot be added during a call (it would mean showing the
     contact list). A signal to someone on the list who is not a contact only goes out after their ID has been confirmed
     with the relay.
+49. **What the bundle shows.** Anyone who has an account's Public ID can ask the relay for its bundle. They see the day
+    on which this week's key was created and its number, that is, that the app was opened on that day and roughly how
+    many weeks old the account is. Since 1.4.0 they do not see the time, nor how many one-time prekeys have been used.
+50. **Unanswered requests (since 1.4.0).** There is room for 200 conversations opened by people who are not contacts
+    and have not had a reply yet. When that space is full, someone writing for the first time does not appear, and the
+    user is not told, until they accept, answer, block or delete a request. Contacts and group members do not count.
+51. **The keyboard is another app.** What is typed goes through it before reaching Sealer. On Android, since 1.4.0, the
+    app asks it not to learn from that text, but cannot force it. On iPhone, a third-party keyboard with full access can
+    send out what is typed; Apple's keyboard is the safest choice.
+52. **Ratchet headers visible to the relay (up to 1.3.0).** Before 1.4.0, the Double Ratchet headers were visible to
+    the relay, although the connection to it was already encrypted. An operator, or someone with access to the relay,
+    could link messages of the same conversation through the DH public key and the counters, without being able to
+    decrypt the content. Since 1.4.0, the whole envelope, with those headers, is sealed to the recipient. This only
+    applies when both sides have a compatible version; between group members who are not contacts, it may only start
+    with a new session. The seal uses X25519 and the recipient's identity key: it is not post-quantum and does not
+    protect if that private key is obtained later. Whoever kept the envelopes and obtains it can open the seal and
+    recover the sender's identity, the headers and the Double Ratchet ciphertext. The content is still protected by the
+    Double Ratchet keys. The relay still knows the recipient, the IP of the connection, the size of the envelope and
+    the time of transmission, so some statistical analysis and timing correlation of the traffic remain possible.

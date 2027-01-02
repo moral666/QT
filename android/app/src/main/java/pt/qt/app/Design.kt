@@ -237,7 +237,7 @@ fun IdChip(publicId: String, onClick: () -> Unit) {
 
 /**
  * Cabecalho do ecra inicial: o logo a rodar como um piao (so aqui), "Sealer", a minha foto
- * com a engrenagem das Definicoes, o titulo e o meu ID. Sem estado da ligacao (decisao do Nuno).
+ * com a engrenagem das Definicoes, o titulo e o meu ID. Sem estado da ligacao.
  */
 @Composable
 fun HomeHeader(ui: UiState, onSettings: () -> Unit, onMyId: () -> Unit) {

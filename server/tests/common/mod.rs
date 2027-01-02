@@ -134,11 +134,12 @@ pub fn fast_cfg() -> ServerConfig {
     }
 }
 
-/// Bundle v3 VALIDO (assinado) para a identidade de `signing`; `tag` varia o conteudo.
+/// Bundle VALIDO (assinado) para a identidade de `signing`; `tag` varia o conteudo.
 pub fn valid_bundle(signing: &qt_core::primitives::SigningKeyPair, tag: u8) -> Vec<u8> {
     let id = qt_core::primitives::DhKeyPair::generate();
     let spk = qt_core::primitives::DhKeyPair::generate();
-    qt_core::identity::encode_bundle(&id.public, signing, &spk.public, 1, &[tag; qt_core::identity::PQ_PUBLIC_KEY_BYTES]).unwrap()
+    let pq = [tag; qt_core::identity::PQ_PUBLIC_KEY_BYTES];
+    qt_core::identity::encode_bundle_v4(&id.public, signing, 1, &spk.public, 1, 1, &pq).unwrap()
 }
 
 /// Da um bundle a `user_id` diretamente na base do relay de teste (sem prova de
